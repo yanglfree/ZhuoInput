@@ -59,6 +59,8 @@ xcodebuild build \
 APP_PATH="$BUILD_DIR/DerivedData/Build/Products/Release/ZhuoInput.app"
 echo "[macos] verifying bundle Info.plist & signature..."
 plutil -lint "$APP_PATH/Contents/Info.plist"
+plutil -extract ComponentInputModeDict xml1 -o - "$APP_PATH/Contents/Info.plist" >/dev/null
+test -f "$APP_PATH/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
 codesign --force --deep --sign - "$APP_PATH"
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 ls -lh "$APP_PATH/Contents/Resources/system.zdict"

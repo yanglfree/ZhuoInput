@@ -17,19 +17,16 @@ targets:
     platform: macOS
     sources:
       - path: Sources
-      - path: Resources/MenuIcon.pdf
+      - path: Resources
+        excludes:
+          - "Info.plist"
         buildPhase: resources
-      - path: Resources/AppIcon.icns
-        buildPhase: resources
-      - path: Resources/system.zdict
-        buildPhase: resources
-    info:
-      path: Resources/Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.youdroid.inputmethod.zhuo
         PRODUCT_NAME: ZhuoInput
         INFOPLIST_FILE: Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
         SWIFT_INCLUDE_PATHS: "$(PROJECT_DIR)/../../crates/zhuo-ffi/include"
         LIBRARY_SEARCH_PATHS: "$(PROJECT_DIR)/../../target/release"
         OTHER_LDFLAGS:
