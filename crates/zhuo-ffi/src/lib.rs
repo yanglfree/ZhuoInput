@@ -1,0 +1,633 @@
+// All `extern "C"` entrypoints validate null pointers and wrap execution in `catch_unwind`.
+#![allow(clippy::missing_safety_doc)]
+
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
+use std::panic::catch_unwind;
+use std::ptr;
+use std::sync::Arc;
+use zhuo_core::{
+    from_harmony_keycode, from_macos_keycode, from_windows_vk, CharsetMode, EngineConfig,
+    InputMode, InputSession, KeyEvent, KeyEventKind, KeyOutcome, Modifiers, PunctuationMode,
+    ZhuoEngineCore,
+};
+
+pub struct ZhuoEngine {
+    core: Arc<ZhuoEngineCore>,
+}
+
+pub struct ZhuoSession {
+    inner: InputSession,
+    strings: Vec<CString>,
+    cands: Vec<ZhuoCandidateC>,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ZhuoKeyEvent {
+    pub platform: u8,
+    pub kind: u8,
+    pub raw_keycode: u32,
+    pub unicode: u32,
+    pub modifiers: u32,
+    pub timestamp_ms: u64,
+    pub tz_offset_minutes: i16,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ZhuoCandidateC {
+    pub text: *const c_char,
+    pub comment: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ZhuoKeyResult {
+    pub consumed: bool,
+    pub has_commit: bool,
+    pub commit_text: *const c_char,
+    pub preedit_text: *const c_char,
+    pub preedit_caret_utf16: u32,
+    pub candidates: *const ZhuoCandidateC,
+    pub candidate_count: u32,
+    pub highlighted_index: u32,
+    pub page_index: u32,
+    pub total_pages: u32,
+    pub has_prev_page: bool,
+    pub has_next_page: bool,
+    pub input_mode: u8,
+    pub punctuation_mode: u8,
+    pub charset_mode: u8,
+    pub hud_badge: *const c_char,
+}
+
+impl Default for ZhuoKeyResult {
+    fn default() -> Self {
+        Self {
+            consumed: false,
+            has_commit: false,
+            commit_text: ptr::null(),
+            preedit_text: ptr::null(),
+            preedit_caret_utf16: 0,
+            candidates: ptr::null(),
+            candidate_count: 0,
+            highlighted_index: 0,
+            page_index: 0,
+            total_pages: 0,
+            has_prev_page: false,
+            has_next_page: false,
+            input_mode: 0,
+            punctuation_mode: 0,
+            charset_mode: 0,
+            hud_badge: ptr::null(),
+        }
+    }
+}
+
+impl ZhuoSession {
+    fn alloc_str(&mut self, s: &str) -> *const c_char {
+        let sanitized = if s.as_bytes().contains(&0) {
+            s.replace('\0', "")
+        } else {
+            s.to_string()
+        };
+        let cs = CString::new(sanitized).unwrap_or_default();
+        let p = cs.as_ptr();
+        self.strings.push(cs);
+        p
+    }
+
+    fn fill_result(&mut self, outcome: KeyOutcome, out: &mut ZhuoKeyResult) {
+        self.strings.clear();
+        self.cands.clear();
+
+        let commit_ptr = match outcome.commit_text.as_deref() {
+            Some(t) => self.alloc_str(t),
+            None => ptr::null(),
+        };
+        let preedit_ptr = self.alloc_str(&outcome.preedit_text);
+        let hud_ptr = match outcome.hud_badge.as_deref() {
+            Some(b) => self.alloc_str(b),
+            None => ptr::null(),
+        };
+
+        for c in &outcome.candidates {
+            let text_ptr = self.alloc_str(&c.text);
+            let comment_ptr = self.alloc_str(&c.comment);
+            self.cands.push(ZhuoCandidateC {
+                text: text_ptr,
+                comment: comment_ptr,
+            });
+        }
+
+        *out = ZhuoKeyResult {
+            consumed: outcome.consumed,
+            has_commit: outcome.commit_text.is_some(),
+            commit_text: commit_ptr,
+            preedit_text: preedit_ptr,
+            preedit_caret_utf16: outcome.preedit_caret_utf16,
+            candidates: if self.cands.is_empty() {
+                ptr::null()
+            } else {
+                self.cands.as_ptr()
+            },
+            candidate_count: self.cands.len() as u32,
+            highlighted_index: outcome.highlighted_in_page as u32,
+            page_index: outcome.page_index as u32,
+            total_pages: outcome.total_pages as u32,
+            has_prev_page: outcome.has_prev_page,
+            has_next_page: outcome.has_next_page,
+            input_mode: match outcome.input_mode {
+                InputMode::Chinese => 0,
+                InputMode::Ascii => 1,
+            },
+            punctuation_mode: match outcome.punctuation_mode {
+                PunctuationMode::Chinese => 0,
+                PunctuationMode::English => 1,
+            },
+            charset_mode: match outcome.charset {
+                CharsetMode::Simplified => 0,
+                CharsetMode::Traditional => 1,
+            },
+            hud_badge: hud_ptr,
+        };
+    }
+}
+
+unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> Option<&'a str> {
+    if ptr.is_null() {
+        return None;
+    }
+    CStr::from_ptr(ptr).to_str().ok()
+}
+
+fn into_c_string(s: String) -> *mut c_char {
+    CString::new(s)
+        .map(CString::into_raw)
+        .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_new(
+    system_dict_path: *const c_char,
+    user_data_dir: *const c_char,
+) -> *mut ZhuoEngine {
+    catch_unwind(|| {
+        let Some(dict_path) = cstr_to_str(system_dict_path) else {
+            return ptr::null_mut();
+        };
+        let Some(user_dir) = cstr_to_str(user_data_dir) else {
+            return ptr::null_mut();
+        };
+        match ZhuoEngineCore::open_from_paths(dict_path, user_dir) {
+            Ok(core) => Box::into_raw(Box::new(ZhuoEngine {
+                core: Arc::new(core),
+            })),
+            Err(_) => ptr::null_mut(),
+        }
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_free(engine: *mut ZhuoEngine) {
+    let _ = catch_unwind(|| {
+        if !engine.is_null() {
+            drop(Box::from_raw(engine));
+        }
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_get_config_json(engine: *const ZhuoEngine) -> *mut c_char {
+    catch_unwind(|| {
+        if engine.is_null() {
+            return ptr::null_mut();
+        }
+        let eng = &*engine;
+        let cfg = eng.core.config.read().unwrap().clone();
+        serde_json::to_string(&cfg)
+            .map(into_c_string)
+            .unwrap_or(ptr::null_mut())
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_set_config_json(
+    engine: *mut ZhuoEngine,
+    json: *const c_char,
+) -> bool {
+    catch_unwind(|| {
+        if engine.is_null() {
+            return false;
+        }
+        let Some(j) = cstr_to_str(json) else {
+            return false;
+        };
+        let Ok(parsed) = serde_json::from_str::<EngineConfig>(j) else {
+            return false;
+        };
+        let eng = &*engine;
+        *eng.core.config.write().unwrap() = parsed;
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_reload_custom_phrases(
+    engine: *mut ZhuoEngine,
+    tsv_content: *const c_char,
+) -> bool {
+    catch_unwind(|| {
+        if engine.is_null() {
+            return false;
+        }
+        let Some(tsv) = cstr_to_str(tsv_content) else {
+            return false;
+        };
+        let eng = &*engine;
+        eng.core.reload_custom_phrases_tsv(tsv);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_import_file(
+    engine: *mut ZhuoEngine,
+    file_path: *const c_char,
+    now_ms: u64,
+) -> *mut c_char {
+    catch_unwind(|| {
+        if engine.is_null() {
+            return ptr::null_mut();
+        }
+        let Some(path) = cstr_to_str(file_path) else {
+            return ptr::null_mut();
+        };
+        let eng = &*engine;
+        match eng.core.import_lexicon_file(path, now_ms) {
+            Ok((info, count)) => {
+                let val = serde_json::json!({
+                    "ok": true,
+                    "title": info.title,
+                    "category": info.category,
+                    "importedCount": count,
+                });
+                into_c_string(val.to_string())
+            }
+            Err(e) => {
+                let val = serde_json::json!({
+                    "ok": false,
+                    "error": e.to_string(),
+                });
+                into_c_string(val.to_string())
+            }
+        }
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_get_stats_json(engine: *const ZhuoEngine) -> *mut c_char {
+    catch_unwind(|| {
+        if engine.is_null() {
+            return ptr::null_mut();
+        }
+        let eng = &*engine;
+        let (sys_entries, sys_bigrams, user_stats) = eng.core.stats();
+        let val = serde_json::json!({
+            "systemEntries": sys_entries,
+            "systemBigrams": sys_bigrams,
+            "userWords": user_stats.unique_words,
+            "userCommits": user_stats.total_commits,
+            "userBigrams": user_stats.bigram_count,
+            "suppressedWords": user_stats.suppressed_count,
+            "customPhrases": user_stats.custom_phrases,
+        });
+        into_c_string(val.to_string())
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_export_user_tsv(engine: *const ZhuoEngine) -> *mut c_char {
+    catch_unwind(|| {
+        if engine.is_null() {
+            return ptr::null_mut();
+        }
+        let eng = &*engine;
+        let tsv = eng.core.user_lexicon.read().unwrap().export_tsv();
+        into_c_string(tsv)
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_reset_user_dict(engine: *mut ZhuoEngine) -> bool {
+    catch_unwind(|| {
+        if engine.is_null() {
+            return false;
+        }
+        let eng = &*engine;
+        eng.core.user_lexicon.write().unwrap().reset().is_ok()
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_flush_user_dict(engine: *mut ZhuoEngine) -> bool {
+    catch_unwind(|| {
+        if engine.is_null() {
+            return false;
+        }
+        let eng = &*engine;
+        eng.core.user_lexicon.write().unwrap().compact().is_ok()
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_string_free(ptr: *mut c_char) {
+    let _ = catch_unwind(|| {
+        if !ptr.is_null() {
+            drop(CString::from_raw(ptr));
+        }
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_new(engine: *mut ZhuoEngine) -> *mut ZhuoSession {
+    catch_unwind(|| {
+        if engine.is_null() {
+            return ptr::null_mut();
+        }
+        let eng = &*engine;
+        Box::into_raw(Box::new(ZhuoSession {
+            inner: eng.core.create_session(),
+            strings: Vec::with_capacity(32),
+            cands: Vec::with_capacity(16),
+        }))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_free(session: *mut ZhuoSession) {
+    let _ = catch_unwind(|| {
+        if !session.is_null() {
+            drop(Box::from_raw(session));
+        }
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_process_key(
+    session: *mut ZhuoSession,
+    event: *const ZhuoKeyEvent,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || event.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let ev = &*event;
+        let kind = match ev.kind {
+            1 => KeyEventKind::KeyUp,
+            2 => KeyEventKind::FlagsChanged,
+            _ => KeyEventKind::KeyDown,
+        };
+        let key = match ev.platform {
+            1 => from_windows_vk(ev.raw_keycode, ev.unicode),
+            2 => from_harmony_keycode(ev.raw_keycode as i32, ev.unicode),
+            _ => from_macos_keycode(ev.raw_keycode as u16, ev.unicode),
+        };
+        let outcome = sess.inner.process_key(KeyEvent {
+            kind,
+            key,
+            unicode: char::from_u32(ev.unicode),
+            modifiers: Modifiers::from_bits_truncate(ev.modifiers),
+            timestamp_ms: ev.timestamp_ms,
+            tz_offset_minutes: ev.tz_offset_minutes,
+        });
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_activate(
+    session: *mut ZhuoSession,
+    app_id: *const c_char,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let app = cstr_to_str(app_id).unwrap_or("");
+        let outcome = sess.inner.on_activate(app);
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_deactivate(session: *mut ZhuoSession) -> *mut c_char {
+    catch_unwind(|| {
+        if session.is_null() {
+            return ptr::null_mut();
+        }
+        let sess = &mut *session;
+        match sess.inner.on_deactivate() {
+            Some(text) => into_c_string(text),
+            None => ptr::null_mut(),
+        }
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_reset(session: *mut ZhuoSession) {
+    let _ = catch_unwind(|| {
+        if !session.is_null() {
+            (&mut *session).inner.reset_composition();
+        }
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_select_candidate(
+    session: *mut ZhuoSession,
+    index_in_page: u32,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let outcome = sess.inner.select_candidate_in_page(index_in_page as usize);
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_step_page(
+    session: *mut ZhuoSession,
+    forward: bool,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let outcome = sess.inner.step_page(forward);
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_toggle_input_mode(
+    session: *mut ZhuoSession,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let outcome = sess.inner.toggle_input_mode();
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_toggle_charset(
+    session: *mut ZhuoSession,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let outcome = sess.inner.toggle_charset();
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_toggle_punctuation(
+    session: *mut ZhuoSession,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let outcome = sess.inner.toggle_punctuation_mode();
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_set_t9(session: *mut ZhuoSession, enabled: bool) {
+    let _ = catch_unwind(|| {
+        if !session.is_null() {
+            (&mut *session).inner.set_t9_mode(enabled);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zhuo_dict::{parse_tsv_entries, DictBuilder};
+
+    #[test]
+    fn ffi_end_to_end_session_and_utf16_caret() {
+        let tmp_dir = std::env::temp_dir().join(format!("zhuo_ffi_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let dict_path = tmp_dir.join("test.zdict");
+        let mut b = DictBuilder::new();
+        b.add_entries(parse_tsv_entries(include_str!(
+            "../../../data/seed/seed_chars_words.tsv"
+        )));
+        b.write_to_file(&dict_path).unwrap();
+
+        let c_dict = CString::new(dict_path.to_str().unwrap()).unwrap();
+        let c_dir = CString::new(tmp_dir.to_str().unwrap()).unwrap();
+
+        unsafe {
+            let eng = zhuo_engine_new(c_dict.as_ptr(), c_dir.as_ptr());
+            assert!(!eng.is_null());
+
+            let sess = zhuo_session_new(eng);
+            assert!(!sess.is_null());
+
+            let mut res = ZhuoKeyResult::default();
+            for ch in ['n', 'i', 'h', 'a', 'o'] {
+                let ev = ZhuoKeyEvent {
+                    platform: 0,
+                    kind: 0,
+                    raw_keycode: 0,
+                    unicode: ch as u32,
+                    modifiers: 0,
+                    timestamp_ms: 1_764_050_000_000,
+                    tz_offset_minutes: 480,
+                };
+                assert!(zhuo_session_process_key(sess, &ev, &mut res));
+            }
+            assert!(res.candidate_count >= 1);
+            let first = CStr::from_ptr((*res.candidates).text).to_str().unwrap();
+            assert_eq!(first, "你好");
+            assert_eq!(res.preedit_caret_utf16, 6);
+
+            let space_ev = ZhuoKeyEvent {
+                platform: 0,
+                kind: 0,
+                raw_keycode: 49,
+                unicode: b' ' as u32,
+                modifiers: 0,
+                timestamp_ms: 1_764_050_000_000,
+                tz_offset_minutes: 480,
+            };
+            assert!(zhuo_session_process_key(sess, &space_ev, &mut res));
+            assert!(res.has_commit);
+            assert_eq!(CStr::from_ptr(res.commit_text).to_str().unwrap(), "你好");
+
+            let stats_ptr = zhuo_engine_get_stats_json(eng);
+            assert!(!stats_ptr.is_null());
+            let stats_str = CStr::from_ptr(stats_ptr).to_str().unwrap().to_string();
+            assert!(stats_str.contains("systemEntries"));
+            zhuo_string_free(stats_ptr);
+
+            zhuo_session_free(sess);
+            zhuo_engine_free(eng);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

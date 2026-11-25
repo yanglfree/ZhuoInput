@@ -1,0 +1,19 @@
+{
+  "string": [
+    { "name": "app_name", "value": "卓输入法" },
+    { "name": "module_desc", "value": "卓输入法拼音输入法扩展" },
+    { "name": "ime_label", "value": "卓输入法" },
+    { "name": "ime_desc", "value": "纯粹、极速、无广告的本地拼音输入法" },
+    { "name": "mode_zh", "value": "中" },
+    { "name": "mode_en", "value": "英" },
+    { "name": "key_space", "value": "空格" },
+    { "name": "key_enter", "value": "完成" },
+    { "name": "key_shift", "value": "中/英" },
+    { "name": "key_backspace", "value": "退格" },
+    { "name": "key_t9", "value": "九键" },
+    { "name": "key_qwerty", "value": "全键" },
+    { "name": "page_prev", "value": "‹" },
+    { "name": "page_next", "value": "›" },
+    { "name": "empty_candidates_hint", "value": "卓输入法就绪" }
+  ]
+}

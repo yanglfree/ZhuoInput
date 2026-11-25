@@ -1,0 +1,8 @@
+{
+  "name": "entry",
+  "version": "0.1.0",
+  "description": "ZhuoInput IME Entry Module",
+  "dependencies": {
+    "libzhuo_napi.so": "file:./src/main/cpp/types/libzhuo_napi"
+  }
+}

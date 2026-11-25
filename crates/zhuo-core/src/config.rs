@@ -1,0 +1,127 @@
+use serde::{Deserialize, Serialize};
+use zhuo_pinyin::{FuzzyFlags, PinyinSchema};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InputMode {
+    #[default]
+    Chinese,
+    Ascii,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CharsetMode {
+    #[default]
+    Simplified,
+    Traditional,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PunctuationMode {
+    #[default]
+    Chinese,
+    English,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShiftToggleAction {
+    #[default]
+    CommitRawAscii,
+    CommitCandidate,
+    DiscardPreedit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateOrientation {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateTheme {
+    #[default]
+    SystemVibrancy,
+    SogouBlue,
+    InkDark,
+    WarmPaper,
+}
+
+mod fuzzy_bits {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use zhuo_pinyin::FuzzyFlags;
+
+    pub fn serialize<S: Serializer>(flags: &FuzzyFlags, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u32(flags.bits())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<FuzzyFlags, D::Error> {
+        let bits = u32::deserialize(d)?;
+        Ok(FuzzyFlags::from_bits_truncate(bits))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EngineConfig {
+    pub pinyin_schema: PinyinSchema,
+    #[serde(with = "fuzzy_bits")]
+    pub fuzzy_flags: FuzzyFlags,
+    pub charset: CharsetMode,
+    pub punctuation_mode: PunctuationMode,
+    pub smart_numeric_punct: bool,
+    pub page_size: usize,
+    pub shift_toggle_action: ShiftToggleAction,
+    pub auto_english_camelcase: bool,
+    pub enable_v_mode: bool,
+    pub enable_macros: bool,
+    pub enable_abbrev_pinyin: bool,
+    pub ascii_default_apps: Vec<String>,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            pinyin_schema: PinyinSchema::FullPinyin,
+            fuzzy_flags: FuzzyFlags::empty(),
+            charset: CharsetMode::Simplified,
+            punctuation_mode: PunctuationMode::Chinese,
+            smart_numeric_punct: true,
+            page_size: 7,
+            shift_toggle_action: ShiftToggleAction::CommitRawAscii,
+            auto_english_camelcase: true,
+            enable_v_mode: true,
+            enable_macros: true,
+            enable_abbrev_pinyin: true,
+            ascii_default_apps: vec![
+                "com.apple.Terminal".to_string(),
+                "com.googlecode.iterm2".to_string(),
+                "com.youdroid.xTerm".to_string(),
+                "dev.warp.Warp-Stable".to_string(),
+                "net.kovidgoyal.kitty".to_string(),
+                "com.mitchellh.ghostty".to_string(),
+                "com.microsoft.VSCode".to_string(),
+                "com.jetbrains.intellij".to_string(),
+            ],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_json_roundtrips_u32_fuzzy_flags() {
+        let json = r#"{"pinyin_schema":"xiaohe","fuzzy_flags":5,"charset":"traditional"}"#;
+        let cfg: EngineConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(cfg.pinyin_schema, PinyinSchema::Xiaohe);
+        assert_eq!(cfg.fuzzy_flags.bits(), 5);
+        assert_eq!(cfg.charset, CharsetMode::Traditional);
+    }
+}

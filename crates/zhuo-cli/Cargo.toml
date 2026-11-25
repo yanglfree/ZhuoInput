@@ -1,0 +1,11 @@
+[package]
+name = "zhuo-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+zhuo-core = { path = "../zhuo-core" }
+zhuo-dict = { path = "../zhuo-dict" }
+zhuo-pinyin = { path = "../zhuo-pinyin" }

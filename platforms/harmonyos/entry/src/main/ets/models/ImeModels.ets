@@ -1,0 +1,39 @@
+export interface CandidateItemModel {
+  index: number;
+  text: string;
+  comment: string;
+}
+
+export interface EngineKeyOutcome {
+  consumed: boolean;
+  hasCommit: boolean;
+  commitText: string;
+  preeditText: string;
+  preeditCaretUtf16: number;
+  candidates: CandidateItemModel[];
+  highlightedIndex: number;
+  pageIndex: number;
+  totalPages: number;
+  hasPrevPage: boolean;
+  hasNextPage: boolean;
+  isChineseMode: boolean;
+  isChinesePunct: boolean;
+  isTraditional: boolean;
+  hudBadge: string;
+}
+
+export enum SoftKeyboardLayout {
+  QWERTY = 0,
+  T9 = 1
+}
+
+export interface KeyboardUiState {
+  preeditText: string;
+  candidates: CandidateItemModel[];
+  highlightedIndex: number;
+  hasPrevPage: boolean;
+  hasNextPage: boolean;
+  isChineseMode: boolean;
+  layoutMode: SoftKeyboardLayout;
+  hudBadge: string;
+}

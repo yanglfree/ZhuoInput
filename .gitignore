@@ -1,0 +1,33 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Xcode / macOS
+/build/
+/DerivedData/
+platforms/macos/ZhuoInput.xcodeproj/
+platforms/macos/Resources/system.zdict
+*.xcuserstate
+*.xcscmblueprint
+
+# Dictionary raw downloads and compiled binary artifacts
+data/raw/
+data/compiled/
+
+# HarmonyOS / DevEco
+.hvigor/
+platforms/harmonyos/.hvigor/
+platforms/harmonyos/oh_modules/
+platforms/harmonyos/entry/oh_modules/
+platforms/harmonyos/entry/build/
+platforms/harmonyos/.cxx/
+
+# Windows CMake build
+platforms/windows/build/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/

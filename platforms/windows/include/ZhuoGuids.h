@@ -1,0 +1,17 @@
+#pragma once
+
+#ifdef _WIN32
+#include <guiddef.h>
+
+// {8E4C7A21-5A9F-4C2B-9E31-1A7B6D9E2001}
+static const CLSID CLSID_ZhuoTextService = {
+    0x8E4C7A21, 0x5A9F, 0x4C2B, {0x9E, 0x31, 0x1A, 0x7B, 0x6D, 0x9E, 0x20, 0x01}
+};
+
+// {8E4C7A21-5A9F-4C2B-9E31-1A7B6D9E2002}
+static const GUID GUID_ZhuoChineseProfile = {
+    0x8E4C7A21, 0x5A9F, 0x4C2B, {0x9E, 0x31, 0x1A, 0x7B, 0x6D, 0x9E, 0x20, 0x02}
+};
+
+static const unsigned short ZHUO_LANGID_ZH_CN = 0x0804;
+#endif

@@ -1,0 +1,4 @@
+module CZhuoFFI {
+    header "zhuo_ffi.h"
+    export *
+}

@@ -1,0 +1,235 @@
+import Cocoa
+import InputMethodKit
+import XCTest
+@testable import ZhuoInput
+
+final class MockIMKClient: ZhuoTextClient, @unchecked Sendable {
+    var insertedStrings: [String] = []
+    var markedText: String = ""
+    var markedSelectionRange: NSRange = NSRange(location: 0, length: 0)
+    var mockBundleId: String = "com.apple.TextEdit"
+    var mockCaretRect: NSRect = NSRect(x: 300, y: 500, width: 2, height: 18)
+
+    func zhuoInsertText(_ string: String) {
+        insertedStrings.append(string)
+    }
+
+    func zhuoSetMarkedText(_ string: String, caretUTF16: Int) {
+        markedText = string
+        markedSelectionRange = NSRange(location: caretUTF16, length: 0)
+    }
+
+    func zhuoCaretRect() -> NSRect? {
+        mockCaretRect
+    }
+
+    func zhuoBundleIdentifier() -> String {
+        mockBundleId
+    }
+}
+
+final class ZhuoInputTests: XCTestCase, @unchecked Sendable {
+    private var tempDir: URL!
+    private var controller: ZhuoInputController!
+    private var client: MockIMKClient!
+
+    override func setUp() {
+        super.setUp()
+        MainActor.assumeIsolated {
+            tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ZhuoInputXCTest_\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+            let dictPath = resolveTestDictPath()
+            XCTAssertTrue(FileManager.default.fileExists(atPath: dictPath), "Missing system.zdict at \(dictPath)")
+            ZhuoEngineBridge.shared.configureForTesting(dictPath: dictPath, userDirectory: tempDir)
+
+            client = MockIMKClient()
+            controller = ZhuoInputController(server: nil, delegate: nil, client: nil)
+            controller.activateServer(client)
+        }
+    }
+
+    override func tearDown() {
+        MainActor.assumeIsolated {
+            ZhuoCandidatePanel.shared.hide()
+            controller = nil
+            client = nil
+            if let tempDir {
+                try? FileManager.default.removeItem(at: tempDir)
+            }
+        }
+        super.tearDown()
+    }
+
+    private func resolveTestDictPath() -> String {
+        if let bundled = Bundle.main.path(forResource: "system", ofType: "zdict"),
+           FileManager.default.fileExists(atPath: bundled)
+        {
+            return bundled
+        }
+        let repoDict = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // macos
+            .deletingLastPathComponent() // platforms
+            .deletingLastPathComponent() // repo root
+            .appendingPathComponent("data/compiled/system.zdict")
+        return repoDict.path
+    }
+
+    private func sendKey(char: String, keyCode: UInt16 = 0, modifiers: NSEvent.ModifierFlags = []) -> Bool {
+        let ev = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0,
+            context: nil,
+            characters: char,
+            charactersIgnoringModifiers: char.lowercased(),
+            isARepeat: false,
+            keyCode: keyCode
+        )!
+        return controller.handle(ev, client: client)
+    }
+
+    private func sendFlags(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) {
+        let ev = NSEvent.keyEvent(
+            with: .flagsChanged,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0,
+            context: nil,
+            characters: "",
+            charactersIgnoringModifiers: "",
+            isARepeat: false,
+            keyCode: keyCode
+        )!
+        _ = controller.handle(ev, client: client)
+    }
+
+    private func typeAscii(_ str: String) {
+        for ch in str {
+            _ = sendKey(char: String(ch))
+        }
+    }
+
+    @MainActor
+    func testFullPinyinWordAndSentenceCommit() {
+        typeAscii("nihao")
+        XCTAssertTrue(ZhuoCandidatePanel.shared.isVisible)
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "你好")
+        XCTAssertFalse(ZhuoCandidatePanel.shared.isVisible)
+
+        typeAscii("jintiantianqizhenbucuo")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "今天天气真不错")
+    }
+
+    @MainActor
+    func testAmbiguousXianAndXiAn() {
+        typeAscii("xi'an")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "西安")
+    }
+
+    @MainActor
+    func testAbbreviatedPinyin() {
+        typeAscii("zhrmghg")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "中华人民共和国")
+    }
+
+    @MainActor
+    func testProgressiveSegmentSelectionAndUTF16Caret() {
+        typeAscii("jintiantianqi")
+        XCTAssertEqual(client.markedSelectionRange.location, client.markedText.utf16.count)
+        // Candidate 1 is "今天天气"; Candidate 2 is "今天" (prefix lock)
+        XCTAssertTrue(sendKey(char: "2"))
+        XCTAssertTrue(client.markedText.contains("今天"))
+        XCTAssertEqual(client.markedSelectionRange.location, client.markedText.utf16.count)
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "今天天气")
+    }
+
+    @MainActor
+    func testXiaoheShuangpinAndVModeAndTraditional() {
+        let prefs = ZhuoEngineBridge.shared.preferences!
+        prefs.config.pinyin_schema = .xiaohe
+        prefs.saveAndSyncConfig()
+        typeAscii("vsgo")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "中国")
+
+        // Restore Full Pinyin & test v-mode calculator
+        prefs.config.pinyin_schema = .fullPinyin
+        prefs.saveAndSyncConfig()
+        typeAscii("v(12+34)*5")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "230")
+
+        // Test Simplified -> Traditional phrase disambiguation ("头发" -> "頭髮")
+        prefs.config.charset = "traditional"
+        prefs.saveAndSyncConfig()
+        typeAscii("toufa")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "頭髮")
+
+        prefs.config.charset = "simplified"
+        prefs.saveAndSyncConfig()
+    }
+
+    @MainActor
+    func testBareShiftToggleCommitsAsciiPreeditAndSwitchesMode() {
+        typeAscii("hello")
+        // Shift down (keyCode 56 = left shift)
+        sendFlags(keyCode: 56, modifiers: [.shift])
+        // Shift up without intervening keyDown
+        sendFlags(keyCode: 56, modifiers: [])
+
+        XCTAssertEqual(client.insertedStrings.last, "hello")
+
+        // Now in English mode: typing 'a' should NOT be consumed
+        let consumedInAscii = sendKey(char: "a")
+        XCTAssertFalse(consumedInAscii)
+
+        // Toggle back to Chinese with bare Shift
+        sendFlags(keyCode: 56, modifiers: [.shift])
+        sendFlags(keyCode: 56, modifiers: [])
+        let consumedInChinese = sendKey(char: "n")
+        XCTAssertTrue(consumedInChinese)
+    }
+
+    @MainActor
+    func testSmartNumericPunctuationAndPerAppAscii() {
+        // Simulated digit '3' followed by '.' stays ASCII '.' (unconsumed)
+        XCTAssertFalse(sendKey(char: "3"))
+        XCTAssertFalse(sendKey(char: "."))
+
+        // Chinese word followed by '.' becomes Chinese '。'
+        typeAscii("ni")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertTrue(sendKey(char: "."))
+        XCTAssertEqual(client.insertedStrings.last, "。")
+
+        // Per-app rule: Terminal starts in Ascii mode
+        client.mockBundleId = "com.apple.Terminal"
+        controller.activateServer(client)
+        XCTAssertFalse(sendKey(char: "l"))
+    }
+
+    @MainActor
+    func testScreenEdgePanelClamping() {
+        let screen = NSRect(x: 0, y: 25, width: 1440, height: 875)
+        let nearBottomRight = NSRect(x: 1380, y: 30, width: 2, height: 18)
+        let frame = ZhuoCandidatePanel.computePanelFrame(
+            size: NSSize(width: 340, height: 50),
+            caretRect: nearBottomRight,
+            visibleScreenFrame: screen
+        )
+        XCTAssertLessThanOrEqual(frame.maxX, screen.maxX)
+        XCTAssertGreaterThanOrEqual(frame.minY, nearBottomRight.maxY)
+    }
+}

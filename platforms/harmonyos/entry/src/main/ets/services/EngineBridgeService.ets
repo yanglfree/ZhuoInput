@@ -1,0 +1,110 @@
+import zhuoNapi, { NativeCandidate, NativeKeyResult } from 'libzhuo_napi.so';
+import { ImeConstants } from '../constants/ImeConstants';
+import { CandidateItemModel, EngineKeyOutcome } from '../models/ImeModels';
+import { Logger } from '../utils/Logger';
+
+export class EngineBridgeService {
+  private isInitialized: boolean = false;
+
+  public init(dictPath: string, userDir: string): boolean {
+    try {
+      this.isInitialized = zhuoNapi.initEngine(dictPath, userDir);
+      Logger.info(`Engine initialized: ${this.isInitialized}`);
+      return this.isInitialized;
+    } catch (err) {
+      Logger.error(`Engine init failed: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
+  public processKey(
+    kind: number,
+    keycode: number,
+    unicode: number,
+    modifiers: number
+  ): EngineKeyOutcome {
+    if (!this.isInitialized) {
+      return this.emptyOutcome();
+    }
+    const nowMs: number = Date.now();
+    const tzMinutes: number = -new Date().getTimezoneOffset();
+    const raw: NativeKeyResult = zhuoNapi.processKey(kind, keycode, unicode, modifiers, nowMs, tzMinutes);
+    return this.mapOutcome(raw);
+  }
+
+  public selectCandidate(indexInPage: number): EngineKeyOutcome {
+    if (!this.isInitialized) {
+      return this.emptyOutcome();
+    }
+    return this.mapOutcome(zhuoNapi.selectCandidate(indexInPage));
+  }
+
+  public stepPage(forward: boolean): EngineKeyOutcome {
+    if (!this.isInitialized) {
+      return this.emptyOutcome();
+    }
+    return this.mapOutcome(zhuoNapi.stepPage(forward));
+  }
+
+  public toggleInputMode(): EngineKeyOutcome {
+    if (!this.isInitialized) {
+      return this.emptyOutcome();
+    }
+    return this.mapOutcome(zhuoNapi.toggleInputMode());
+  }
+
+  public setT9Mode(enabled: boolean): void {
+    if (this.isInitialized) {
+      zhuoNapi.setT9Mode(enabled);
+    }
+  }
+
+  private mapOutcome(raw: NativeKeyResult): EngineKeyOutcome {
+    const candidates: CandidateItemModel[] = raw.candidates.map((c: NativeCandidate, idx: number) => {
+      const item: CandidateItemModel = {
+        index: idx,
+        text: c.text,
+        comment: c.comment
+      };
+      return item;
+    });
+
+    return {
+      consumed: raw.consumed,
+      hasCommit: raw.hasCommit,
+      commitText: raw.commitText,
+      preeditText: raw.preeditText,
+      preeditCaretUtf16: raw.preeditCaretUtf16,
+      candidates: candidates,
+      highlightedIndex: raw.highlightedIndex,
+      pageIndex: raw.pageIndex,
+      totalPages: raw.totalPages,
+      hasPrevPage: raw.hasPrevPage,
+      hasNextPage: raw.hasNextPage,
+      isChineseMode: raw.inputMode === ImeConstants.INPUT_MODE_CHINESE,
+      isChinesePunct: raw.punctuationMode === 0,
+      isTraditional: raw.charsetMode === 1,
+      hudBadge: raw.hudBadge
+    };
+  }
+
+  private emptyOutcome(): EngineKeyOutcome {
+    return {
+      consumed: false,
+      hasCommit: false,
+      commitText: '',
+      preeditText: '',
+      preeditCaretUtf16: 0,
+      candidates: [],
+      highlightedIndex: 0,
+      pageIndex: 0,
+      totalPages: 0,
+      hasPrevPage: false,
+      hasNextPage: false,
+      isChineseMode: true,
+      isChinesePunct: true,
+      isTraditional: false,
+      hudBadge: ''
+    };
+  }
+}

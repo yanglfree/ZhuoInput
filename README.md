@@ -1,0 +1,49 @@
+# 卓输入法 (ZhuoInput)
+
+**卓输入法 (`com.youdroid.inputmethod.zhuo`)** 是一款纯粹、极速、隐私优先的全平台本地拼音输入法，致力于替代商业输入法（如搜狗输入法）中的广告弹窗、后台守护进程与云端追踪等臃肿功能，同时完整保留并打磨所有核心打字体验。
+
+## 核心特性
+
+- **全拼与整句解码**：基于 `rime-ice`（55 万+ 现代词库）与 `mmap` 零拷贝二进制词库（`.zdict` v1），结合有向无环图（DAG）音节切分与 Beam-Search Viterbi 整句模型，支持 `'` 分词、简拼/超级简拼（如 `nh`、`zhrmghg`）及渐进式分段锁词。
+- **双拼与模糊音**：内置全拼及 5 种双拼方案（小鹤、自然码、搜狗、微软、智能ABC），支持 12 组声/韵母模糊音，并在内核预置 9 键 T9 映射底座。
+- **本地自学习与搜狗迁移**：纯 Rust 崩溃安全预写日志（`user_lexicon.wal` + `user_lexicon.zusr`），支持词频与近因加权、上下文 Bigram 学习、候选词删除屏蔽（`Ctrl/Cmd+Backspace`），以及搜狗 `.scel` 细胞词库与 Rime `.dict.yaml` 一键导入。
+- **效率与开发者友好**：裸按 `Shift` 快速切换中/英（默认提交未上屏字母并显示浮动 HUD）、智能数字标点（`3.14` / `14:30` 在中文模式下保持半角）、分应用自动切换英文模式（Terminal / iTerm2 / xTerm / VSCode 等）、`v` 模式计算器与大写金额（`v(12+34)*5`、`v1234.56`）、动态日期时间宏（`rq`/`sj`/`xq`）、OpenCC 词组级简繁转换（`Ctrl+Shift+F`）。
+- **零臃肿与零多余权限**：无广告、无弹窗、无账号体系、无后台驻留守护进程、无需辅助功能或屏幕录制权限。
+
+## 全平台架构
+
+```text
++-------------------------------------------------------------------+
+| macOS (Swift 6 InputMethodKit) | Windows (TSF) | HarmonyOS IMEKit |
++-------------------------------------------------------------------+
+                         |  Zero-Alloc C-ABI (zhuo_ffi.h)
++-------------------------------------------------------------------+
+| crates/zhuo-ffi  ->  crates/zhuo-core (Decoder + InputSession)    |
+|                      ├── crates/zhuo-pinyin (DAG/Shuangpin/Fuzzy) |
+|                      └── crates/zhuo-dict (.zdict mmap + WAL + .scel)|
++-------------------------------------------------------------------+
+```
+
+- **macOS (`platforms/macos/`)**：生产级原生客户端（`IMKServer` + 毛玻璃候选条 + SwiftUI 偏好设置）。
+- **Windows (`platforms/windows/`)**：同步规划与 TSF 双进程隔离脚手架（AppContainer 安全的 `zhuo_tip.dll` + 命名管道后端 `ZhuoBroker.exe`）。
+- **HarmonyOS NEXT (`platforms/harmonyos/`)**：同步规划与 Stage 模型 `@kit.IMEKit` (`InputMethodExtensionAbility`) + N-API C++ 桥接脚手架（同时适配 2-in-1 硬件键盘与触控软键盘，构建命令 `hvigorw assembleHap`）。
+
+## 构建、测试与安装（macOS）
+
+```bash
+# 1. 下载词库并编译 55w+ 词条 system.zdict
+./scripts/fetch_and_build_dict.sh
+
+# 2. 运行 Rust 内核单测、Clippy 与准确率/延迟基准
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo run --release -p zhuo-cli -- eval --dict data/compiled/system.zdict
+
+# 3. 编译 macOS Release 应用并运行端到端 XCTest
+./scripts/build_macos.sh --test
+
+# 4. 安装到当前用户目录（绝不触碰系统 /Library/Input Methods/SogouInput.app）
+./scripts/install_macos.sh
+```
+
+安装完成后，在 **系统设置 -> 键盘 -> 输入法 -> 编辑 -> 添加** 中选择 **卓输入法** 即可启用。

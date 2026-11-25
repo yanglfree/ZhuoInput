@@ -1,0 +1,854 @@
+use crate::config::{CharsetMode, EngineConfig, InputMode, PunctuationMode, ShiftToggleAction};
+use crate::decoder::{Candidate, LatticeDecoder};
+use crate::keymap::{KeyCode, KeyEvent, KeyEventKind, Modifiers};
+use crate::punctuation::PunctuationState;
+use std::sync::{Arc, RwLock};
+use zhuo_dict::{
+    import_auto_file, parse_custom_phrases, DictError, ImportedLexicon, SystemDict, UserLexicon,
+    UserLexiconStats,
+};
+use zhuo_pinyin::{format_preedit_with_apostrophes, SyllableId};
+
+#[derive(Debug, Clone)]
+pub struct CandidateView {
+    pub index_in_page: usize,
+    pub text: String,
+    pub comment: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct KeyOutcome {
+    pub consumed: bool,
+    pub commit_text: Option<String>,
+    pub preedit_text: String,
+    pub preedit_caret_utf16: u32,
+    pub candidates: Vec<CandidateView>,
+    pub highlighted_in_page: usize,
+    pub page_index: usize,
+    pub total_pages: usize,
+    pub has_prev_page: bool,
+    pub has_next_page: bool,
+    pub input_mode: InputMode,
+    pub punctuation_mode: PunctuationMode,
+    pub charset: CharsetMode,
+    pub hud_badge: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct LockedSegment {
+    text: String,
+    raw_slice: String,
+    syllables: Vec<SyllableId>,
+}
+
+pub struct ZhuoEngineCore {
+    pub system_dict: Arc<SystemDict>,
+    pub user_lexicon: Arc<RwLock<UserLexicon>>,
+    pub config: Arc<RwLock<EngineConfig>>,
+}
+
+impl ZhuoEngineCore {
+    pub fn new(
+        system_dict: SystemDict,
+        user_lexicon: UserLexicon,
+        config: EngineConfig,
+    ) -> Self {
+        Self {
+            system_dict: Arc::new(system_dict),
+            user_lexicon: Arc::new(RwLock::new(user_lexicon)),
+            config: Arc::new(RwLock::new(config)),
+        }
+    }
+
+    pub fn open_from_paths<P: AsRef<std::path::Path>>(
+        system_dict_path: P,
+        user_dir: P,
+    ) -> Result<Self, DictError> {
+        let system_dict = SystemDict::open_mmap(system_dict_path)?;
+        let user_lexicon = UserLexicon::open_or_create(&user_dir)?;
+        let config_path = user_dir.as_ref().join("config.json");
+        let config = if config_path.exists() {
+            std::fs::read_to_string(&config_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<EngineConfig>(&s).ok())
+                .unwrap_or_default()
+        } else {
+            EngineConfig::default()
+        };
+        Ok(Self::new(system_dict, user_lexicon, config))
+    }
+
+    pub fn import_lexicon_file<P: AsRef<std::path::Path>>(
+        &self,
+        path: P,
+        now_ms: u64,
+    ) -> Result<(ImportedLexicon, usize), DictError> {
+        let imported = import_auto_file(path)?;
+        let rows: Vec<(String, Vec<SyllableId>, u32)> = imported
+            .entries
+            .iter()
+            .map(|e| (e.word.clone(), e.syllables.clone(), e.weight as u32))
+            .collect();
+        let count = {
+            let mut lex = self.user_lexicon.write().unwrap();
+            lex.import_entries(&rows, now_ms)
+        };
+        Ok((imported, count))
+    }
+
+    pub fn stats(&self) -> (u32, u32, UserLexiconStats) {
+        let lex = self.user_lexicon.read().unwrap();
+        (
+            self.system_dict.entry_count(),
+            self.system_dict.bigram_count(),
+            lex.stats(),
+        )
+    }
+
+    pub fn reload_custom_phrases_tsv(&self, tsv: &str) {
+        let phrases = parse_custom_phrases(tsv);
+        let mut lex = self.user_lexicon.write().unwrap();
+        lex.set_custom_phrases(phrases);
+    }
+
+    pub fn create_session(self: &Arc<Self>) -> InputSession {
+        InputSession::new(Arc::clone(self))
+    }
+}
+
+pub struct InputSession {
+    engine: Arc<ZhuoEngineCore>,
+    input_mode: InputMode,
+    raw_input: String,
+    locked_segments: Vec<LockedSegment>,
+    candidates: Vec<Candidate>,
+    best_boundaries: Vec<(u16, u16)>,
+    highlighted: usize,
+    shift_down_alone: bool,
+    punct_state: PunctuationState,
+    last_committed_word: Option<String>,
+    active_app_id: String,
+    last_ts_ms: u64,
+    last_tz_offset: i16,
+    is_t9: bool,
+}
+
+impl InputSession {
+    pub fn new(engine: Arc<ZhuoEngineCore>) -> Self {
+        Self {
+            engine,
+            input_mode: InputMode::Chinese,
+            raw_input: String::new(),
+            locked_segments: Vec::new(),
+            candidates: Vec::new(),
+            best_boundaries: Vec::new(),
+            highlighted: 0,
+            shift_down_alone: false,
+            punct_state: PunctuationState::default(),
+            last_committed_word: None,
+            active_app_id: String::new(),
+            last_ts_ms: 0,
+            last_tz_offset: 0,
+            is_t9: false,
+        }
+    }
+
+    pub fn set_t9_mode(&mut self, enabled: bool) {
+        self.is_t9 = enabled;
+        self.reset_composition();
+    }
+
+    pub fn input_mode(&self) -> InputMode {
+        self.input_mode
+    }
+
+    pub fn on_activate(&mut self, app_id: &str) -> KeyOutcome {
+        self.active_app_id = app_id.to_string();
+        let cfg = self.engine.config.read().unwrap().clone();
+        if cfg.ascii_default_apps.iter().any(|id| id == app_id) {
+            self.input_mode = InputMode::Ascii;
+        } else {
+            self.input_mode = InputMode::Chinese;
+        }
+        self.reset_composition();
+        self.build_outcome(false, None, None)
+    }
+
+    pub fn on_deactivate(&mut self) -> Option<String> {
+        let flushed = if !self.raw_input.is_empty() || !self.locked_segments.is_empty() {
+            let mut text: String = self
+                .locked_segments
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect();
+            text.push_str(&self.raw_input);
+            Some(text)
+        } else {
+            None
+        };
+        self.reset_composition();
+        if let Ok(mut lex) = self.engine.user_lexicon.write() {
+            let _ = lex.compact();
+        }
+        flushed
+    }
+
+    pub fn reset_composition(&mut self) {
+        self.raw_input.clear();
+        self.locked_segments.clear();
+        self.candidates.clear();
+        self.best_boundaries.clear();
+        self.highlighted = 0;
+    }
+
+    pub fn toggle_input_mode(&mut self) -> KeyOutcome {
+        let mut commit_text = None;
+        if self.input_mode == InputMode::Chinese && !self.is_empty() {
+            let action = self.engine.config.read().unwrap().shift_toggle_action;
+            match action {
+                ShiftToggleAction::CommitRawAscii => {
+                    let mut out: String = self
+                        .locked_segments
+                        .iter()
+                        .map(|s| s.text.as_str())
+                        .collect();
+                    out.push_str(&self.raw_input);
+                    commit_text = Some(out);
+                }
+                ShiftToggleAction::CommitCandidate => {
+                    if let Some(c) = self.candidates.get(self.highlighted).cloned() {
+                        let mut out: String = self
+                            .locked_segments
+                            .iter()
+                            .map(|s| s.text.as_str())
+                            .collect();
+                        out.push_str(&c.text);
+                        commit_text = Some(out);
+                    }
+                }
+                ShiftToggleAction::DiscardPreedit => {}
+            }
+            self.reset_composition();
+        }
+        self.input_mode = match self.input_mode {
+            InputMode::Chinese => InputMode::Ascii,
+            InputMode::Ascii => InputMode::Chinese,
+        };
+        let badge = match self.input_mode {
+            InputMode::Chinese => "中",
+            InputMode::Ascii => "英",
+        };
+        self.build_outcome(true, commit_text, Some(badge.to_string()))
+    }
+
+    pub fn toggle_charset(&mut self) -> KeyOutcome {
+        let new_charset = {
+            let mut cfg = self.engine.config.write().unwrap();
+            cfg.charset = match cfg.charset {
+                CharsetMode::Simplified => CharsetMode::Traditional,
+                CharsetMode::Traditional => CharsetMode::Simplified,
+            };
+            cfg.charset
+        };
+        if !self.raw_input.is_empty() {
+            self.redecode();
+        }
+        let badge = match new_charset {
+            CharsetMode::Simplified => "简",
+            CharsetMode::Traditional => "繁",
+        };
+        self.build_outcome(true, None, Some(badge.to_string()))
+    }
+
+    pub fn toggle_punctuation_mode(&mut self) -> KeyOutcome {
+        let new_pm = {
+            let mut cfg = self.engine.config.write().unwrap();
+            cfg.punctuation_mode = match cfg.punctuation_mode {
+                PunctuationMode::Chinese => PunctuationMode::English,
+                PunctuationMode::English => PunctuationMode::Chinese,
+            };
+            cfg.punctuation_mode
+        };
+        let badge = match new_pm {
+            PunctuationMode::Chinese => "中标点",
+            PunctuationMode::English => "英标点",
+        };
+        self.build_outcome(true, None, Some(badge.to_string()))
+    }
+
+    pub fn select_candidate_in_page(&mut self, index_in_page: usize) -> KeyOutcome {
+        let page_size = self.engine.config.read().unwrap().page_size.clamp(5, 9);
+        let page = self.highlighted / page_size;
+        let abs_idx = page * page_size + index_in_page;
+        self.commit_candidate_at(abs_idx)
+    }
+
+    pub fn step_page(&mut self, forward: bool) -> KeyOutcome {
+        if self.candidates.is_empty() {
+            return self.build_outcome(false, None, None);
+        }
+        let page_size = self.engine.config.read().unwrap().page_size.clamp(5, 9);
+        let cur_page = self.highlighted / page_size;
+        let total_pages = self.candidates.len().div_ceil(page_size);
+        let new_page = if forward {
+            if cur_page + 1 < total_pages {
+                cur_page + 1
+            } else {
+                cur_page
+            }
+        } else {
+            cur_page.saturating_sub(1)
+        };
+        self.highlighted = new_page * page_size;
+        self.build_outcome(true, None, None)
+    }
+
+    pub fn process_key(&mut self, event: KeyEvent) -> KeyOutcome {
+        self.last_ts_ms = event.timestamp_ms;
+        self.last_tz_offset = event.tz_offset_minutes;
+
+        // 1. Handle FlagsChanged for bare Shift press/release toggle
+        if event.kind == KeyEventKind::FlagsChanged {
+            if matches!(event.key, KeyCode::ShiftLeft | KeyCode::ShiftRight) {
+                let shift_now = event.modifiers.contains(Modifiers::SHIFT);
+                let other_mod = event.modifiers.intersects(
+                    Modifiers::CONTROL | Modifiers::ALT | Modifiers::META,
+                );
+                if shift_now && !other_mod {
+                    self.shift_down_alone = true;
+                } else if !shift_now {
+                    let was_alone = self.shift_down_alone;
+                    self.shift_down_alone = false;
+                    if was_alone && !other_mod {
+                        return self.toggle_input_mode();
+                    }
+                } else {
+                    self.shift_down_alone = false;
+                }
+            } else {
+                self.shift_down_alone = false;
+            }
+            return self.build_outcome(false, None, None);
+        }
+
+        if event.kind == KeyEventKind::KeyUp {
+            return self.build_outcome(false, None, None);
+        }
+
+        // Any KeyDown cancels bare-Shift status
+        self.shift_down_alone = false;
+
+        // 2. Global shortcuts (work in both Chinese and Ascii modes)
+        if event.modifiers.contains(Modifiers::CONTROL)
+            && event.modifiers.contains(Modifiers::SHIFT)
+            && matches!(event.key, KeyCode::Char('f') | KeyCode::Char('F'))
+        {
+            return self.toggle_charset();
+        }
+        if event.modifiers.contains(Modifiers::CONTROL)
+            && !event.modifiers.contains(Modifiers::SHIFT)
+            && matches!(event.key, KeyCode::Char('.'))
+        {
+            return self.toggle_punctuation_mode();
+        }
+
+        // Delete/suppress highlighted candidate: Ctrl+Backspace or Cmd+Backspace
+        if !self.is_empty()
+            && event.key == KeyCode::Backspace
+            && event
+                .modifiers
+                .intersects(Modifiers::CONTROL | Modifiers::META)
+        {
+            if let Some(cand) = self.candidates.get(self.highlighted).cloned() {
+                if let Ok(mut lex) = self.engine.user_lexicon.write() {
+                    lex.suppress_word(&cand.text);
+                }
+                self.redecode();
+                return self.build_outcome(true, None, Some(format!("已删:{}", cand.text)));
+            }
+        }
+
+        // Pass through any non-Shift modifier combos (Cmd+C, Ctrl+A, etc.)
+        if event
+            .modifiers
+            .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
+        {
+            return self.build_outcome(false, None, None);
+        }
+
+        // 3. ASCII mode: pass everything straight through
+        if self.input_mode == InputMode::Ascii {
+            return self.build_outcome(false, None, None);
+        }
+
+        // 4. Chinese mode handling
+        let is_composing = !self.is_empty();
+        let cfg = self.engine.config.read().unwrap().clone();
+
+        if !is_composing {
+            if let KeyCode::Char(ch) = event.key {
+                // Letters or Shuangpin ';' start composing
+                let is_pinyin_start = ch.is_ascii_alphabetic()
+                    || (cfg.pinyin_schema.is_shuangpin() && ch == ';' && cfg.pinyin_schema.allows_key_char(b';'))
+                    || (self.is_t9 && (b'2'..=b'9').contains(&(ch as u8)));
+
+                if is_pinyin_start {
+                    // Uppercase first letter with Shift held -> check if direct ASCII or v-mode
+                    self.raw_input.push(ch);
+                    self.redecode();
+                    return self.build_outcome(true, None, None);
+                }
+
+                // Digits update smart numeric punctuation context and pass through
+                if ch.is_ascii_digit() {
+                    self.punct_state.last_char_was_ascii_digit = true;
+                    return self.build_outcome(false, None, None);
+                }
+
+                // Chinese punctuation mapping
+                if cfg.punctuation_mode == PunctuationMode::Chinese {
+                    if let Some(mapped) = self
+                        .punct_state
+                        .map_chinese_punct(ch, cfg.smart_numeric_punct)
+                    {
+                        return self.build_outcome(true, Some(mapped.to_string()), None);
+                    }
+                } else {
+                    self.punct_state.last_char_was_ascii_digit = false;
+                }
+                return self.build_outcome(false, None, None);
+            }
+            self.punct_state.last_char_was_ascii_digit = false;
+            return self.build_outcome(false, None, None);
+        }
+
+        // 5. While composing
+        match event.key {
+            KeyCode::Backspace => {
+                if !self.raw_input.is_empty() {
+                    self.raw_input.pop();
+                    if self.raw_input.is_empty() && !self.locked_segments.is_empty() {
+                        // Unlock last progressive segment back into raw_input
+                        if let Some(seg) = self.locked_segments.pop() {
+                            self.raw_input = seg.raw_slice;
+                        }
+                    }
+                } else if let Some(seg) = self.locked_segments.pop() {
+                    self.raw_input = seg.raw_slice;
+                }
+                if self.is_empty() {
+                    self.reset_composition();
+                } else {
+                    self.redecode();
+                }
+                self.build_outcome(true, None, None)
+            }
+            KeyCode::Escape => {
+                self.reset_composition();
+                self.build_outcome(true, None, None)
+            }
+            KeyCode::Return => {
+                let mut text: String = self
+                    .locked_segments
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect();
+                text.push_str(&self.raw_input);
+                self.reset_composition();
+                self.punct_state.observe_committed(&text);
+                self.build_outcome(true, Some(text), None)
+            }
+            KeyCode::Space => self.commit_candidate_at(self.highlighted),
+            KeyCode::Up | KeyCode::Left => {
+                self.highlighted = self.highlighted.saturating_sub(1);
+                self.build_outcome(true, None, None)
+            }
+            KeyCode::Down | KeyCode::Right | KeyCode::Tab => {
+                if self.highlighted + 1 < self.candidates.len() {
+                    self.highlighted += 1;
+                }
+                self.build_outcome(true, None, None)
+            }
+            KeyCode::PageUp => self.step_page(false),
+            KeyCode::PageDown => self.step_page(true),
+            KeyCode::Char('-' | '[') => self.step_page(false),
+            KeyCode::Char('=' | ']') => self.step_page(true),
+            KeyCode::Char(ch) if ('1'..='9').contains(&ch) => {
+                // In v-mode, digits belong to the expression/number!
+                if self.is_v_mode_active() {
+                    self.raw_input.push(ch);
+                    self.redecode();
+                    return self.build_outcome(true, None, None);
+                }
+                let idx_in_page = (ch as usize) - ('1' as usize);
+                let page_size = cfg.page_size.clamp(5, 9);
+                if idx_in_page < page_size {
+                    self.select_candidate_in_page(idx_in_page)
+                } else {
+                    self.build_outcome(true, None, None)
+                }
+            }
+            KeyCode::Char(ch) => {
+                if self.is_v_mode_active() && !ch.is_control() {
+                    self.raw_input.push(ch);
+                    self.redecode();
+                    return self.build_outcome(true, None, None);
+                }
+
+                let accepts_pinyin = ch.is_ascii_alphabetic()
+                    || ch == '\''
+                    || (cfg.pinyin_schema.is_shuangpin() && ch == ';' && cfg.pinyin_schema.allows_key_char(b';'))
+                    || (self.is_t9 && (b'2'..=b'9').contains(&(ch as u8)));
+
+                if accepts_pinyin {
+                    self.raw_input.push(ch);
+                    self.redecode();
+                    return self.build_outcome(true, None, None);
+                }
+
+                // Punctuation / other char while composing: commit top candidate + mapped punct
+                let committed = self.commit_candidate_at(self.highlighted).commit_text.unwrap_or_default();
+                let mut combined = committed;
+                if cfg.punctuation_mode == PunctuationMode::Chinese {
+                    if let Some(mapped) = self
+                        .punct_state
+                        .map_chinese_punct(ch, cfg.smart_numeric_punct)
+                    {
+                        combined.push_str(mapped);
+                    } else {
+                        combined.push(ch);
+                    }
+                } else {
+                    combined.push(ch);
+                }
+                self.punct_state.observe_committed(&combined);
+                self.build_outcome(true, Some(combined), None)
+            }
+            _ => self.build_outcome(true, None, None),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.raw_input.is_empty() && self.locked_segments.is_empty()
+    }
+
+    fn is_v_mode_active(&self) -> bool {
+        let cfg = self.engine.config.read().unwrap();
+        cfg.enable_v_mode
+            && !cfg.pinyin_schema.is_shuangpin()
+            && self.locked_segments.is_empty()
+            && (self.raw_input.starts_with('v') || self.raw_input.starts_with('V'))
+    }
+
+    fn redecode(&mut self) {
+        if self.raw_input.is_empty() {
+            self.candidates.clear();
+            self.best_boundaries.clear();
+            self.highlighted = 0;
+            return;
+        }
+        let cfg = self.engine.config.read().unwrap().clone();
+        let lex = self.engine.user_lexicon.read().unwrap();
+        let prev = self
+            .locked_segments
+            .last()
+            .map(|s| s.text.as_str())
+            .or(self.last_committed_word.as_deref());
+
+        let decoded = LatticeDecoder::decode(
+            &self.raw_input,
+            prev,
+            &self.engine.system_dict,
+            &lex,
+            &cfg,
+            self.last_ts_ms,
+            self.last_tz_offset,
+            self.is_t9,
+        );
+        self.candidates = decoded.candidates;
+        self.best_boundaries = decoded.best_boundaries;
+        self.highlighted = 0;
+    }
+
+    fn commit_candidate_at(&mut self, abs_idx: usize) -> KeyOutcome {
+        let Some(cand) = self.candidates.get(abs_idx).cloned() else {
+            return self.build_outcome(true, None, None);
+        };
+        let consumed = cand.consumed_bytes.min(self.raw_input.len());
+        let raw_slice = self.raw_input[..consumed].to_string();
+        let remaining = self.raw_input[consumed..].trim_start_matches('\'').to_string();
+
+        if !remaining.is_empty() {
+            // Progressive segment lock!
+            self.locked_segments.push(LockedSegment {
+                text: cand.text,
+                raw_slice,
+                syllables: cand.syllables,
+            });
+            self.raw_input = remaining;
+            self.redecode();
+            return self.build_outcome(true, None, None);
+        }
+
+        // Complete commit!
+        let mut final_text = String::new();
+        let mut all_syllables = Vec::new();
+        for seg in &self.locked_segments {
+            final_text.push_str(&seg.text);
+            all_syllables.extend(seg.syllables.iter().copied());
+        }
+        final_text.push_str(&cand.text);
+        all_syllables.extend(cand.syllables.iter().copied());
+
+        // Learn individual segments & combined phrase in UserLexicon
+        if let Ok(mut lex) = self.engine.user_lexicon.write() {
+            let mut prev = self.last_committed_word.clone();
+            for seg in &self.locked_segments {
+                if !seg.syllables.is_empty() {
+                    lex.record_commit(&seg.text, &seg.syllables, prev.as_deref(), self.last_ts_ms);
+                    prev = Some(seg.text.clone());
+                }
+            }
+            if !cand.syllables.is_empty() {
+                lex.record_commit(&cand.text, &cand.syllables, prev.as_deref(), self.last_ts_ms);
+            }
+            // If user built a multi-segment phrase (<= 8 chars), learn whole phrase too!
+            if !self.locked_segments.is_empty()
+                && !all_syllables.is_empty()
+                && all_syllables.len() <= 8
+            {
+                lex.record_commit(
+                    &final_text,
+                    &all_syllables,
+                    self.last_committed_word.as_deref(),
+                    self.last_ts_ms,
+                );
+            }
+        }
+
+        self.last_committed_word = Some(cand.text);
+        self.punct_state.observe_committed(&final_text);
+        self.reset_composition();
+        self.build_outcome(true, Some(final_text), None)
+    }
+
+    fn build_outcome(
+        &self,
+        consumed: bool,
+        commit_text: Option<String>,
+        hud_badge: Option<String>,
+    ) -> KeyOutcome {
+        let cfg = self.engine.config.read().unwrap();
+        let page_size = cfg.page_size.clamp(5, 9);
+        let total_pages = if self.candidates.is_empty() {
+            0
+        } else {
+            self.candidates.len().div_ceil(page_size)
+        };
+        let page_index = if total_pages == 0 {
+            0
+        } else {
+            self.highlighted / page_size
+        };
+        let start = page_index * page_size;
+        let end = (start + page_size).min(self.candidates.len());
+        let candidates: Vec<CandidateView> = self.candidates[start..end]
+            .iter()
+            .enumerate()
+            .map(|(i, c)| CandidateView {
+                index_in_page: i,
+                text: c.text.clone(),
+                comment: c.comment.clone(),
+            })
+            .collect();
+
+        let mut preedit = String::new();
+        for seg in &self.locked_segments {
+            preedit.push_str(&seg.text);
+        }
+        if !self.raw_input.is_empty() {
+            if !preedit.is_empty() {
+                preedit.push(' ');
+            }
+            let formatted_tail = if self.is_v_mode_active() || cfg.pinyin_schema.is_shuangpin() {
+                self.raw_input.clone()
+            } else {
+                format_preedit_with_apostrophes(&self.raw_input, &self.best_boundaries)
+            };
+            preedit.push_str(&formatted_tail);
+        }
+        let preedit_caret_utf16 = preedit.encode_utf16().count() as u32;
+
+        KeyOutcome {
+            consumed,
+            commit_text,
+            preedit_text: preedit,
+            preedit_caret_utf16,
+            candidates,
+            highlighted_in_page: self.highlighted.saturating_sub(start),
+            page_index,
+            total_pages,
+            has_prev_page: page_index > 0,
+            has_next_page: page_index + 1 < total_pages,
+            input_mode: self.input_mode,
+            punctuation_mode: cfg.punctuation_mode,
+            charset: cfg.charset,
+            hud_badge,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use zhuo_dict::{parse_bigrams, parse_s2t_phrases, parse_tsv_entries, DictBuilder};
+
+    fn test_engine() -> Arc<ZhuoEngineCore> {
+        let seed = include_str!("../../../data/seed/seed_chars_words.tsv");
+        let bigrams = include_str!("../../../data/seed/bigrams.tsv");
+        let s2t = include_str!("../../../data/seed/s2t_phrases.tsv");
+        let mut b = DictBuilder::new();
+        b.add_entries(parse_tsv_entries(seed));
+        b.add_bigrams(parse_bigrams(bigrams));
+        b.add_s2t_phrases(parse_s2t_phrases(s2t));
+        b.add_s2t_chars([('气', '氣'), ('天', '天'), ('错', '錯'), ('真', '真')]);
+        let dict = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let user = UserLexicon::in_memory();
+        Arc::new(ZhuoEngineCore::new(dict, user, EngineConfig::default()))
+    }
+
+    fn type_chars(session: &mut InputSession, text: &str) -> KeyOutcome {
+        let mut last = session.process_key(KeyEvent {
+            kind: KeyEventKind::KeyUp,
+            key: KeyCode::Space,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 1_764_050_000_000,
+            tz_offset_minutes: 480,
+        });
+        for ch in text.chars() {
+            last = session.process_key(KeyEvent {
+                kind: KeyEventKind::KeyDown,
+                key: KeyCode::Char(ch),
+                unicode: Some(ch),
+                modifiers: Modifiers::empty(),
+                timestamp_ms: 1_764_050_000_000,
+                tz_offset_minutes: 480,
+            });
+        }
+        last
+    }
+
+    fn press_key(session: &mut InputSession, key: KeyCode) -> KeyOutcome {
+        session.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 1_764_050_000_000,
+            tz_offset_minutes: 480,
+        })
+    }
+
+    #[test]
+    fn sentence_decoding_and_progressive_segment_locking() {
+        let eng = test_engine();
+        let mut s = eng.create_session();
+
+        let out = type_chars(&mut s, "jintiantianqizhenbucuo");
+        assert_eq!(out.candidates[0].text, "今天天气真不错");
+        let space = press_key(&mut s, KeyCode::Space);
+        assert_eq!(space.commit_text.as_deref(), Some("今天天气真不错"));
+
+        // Progressive selection: type jintiantianqi, select "今天", verify remaining tian'qi
+        let out2 = type_chars(&mut s, "jintiantianqi");
+        let idx_jintian = out2
+            .candidates
+            .iter()
+            .position(|c| c.text == "今天")
+            .expect("今天 should be in candidates");
+        let locked = s.select_candidate_in_page(idx_jintian);
+        assert!(locked.commit_text.is_none());
+        assert!(locked.preedit_text.starts_with("今天 "));
+        assert_eq!(locked.candidates[0].text, "天气");
+        // Verify UTF-16 caret equals preedit UTF-16 count
+        assert_eq!(
+            locked.preedit_caret_utf16 as usize,
+            locked.preedit_text.encode_utf16().count()
+        );
+    }
+
+    #[test]
+    fn bare_shift_toggles_and_commits_ascii_preedit() {
+        let eng = test_engine();
+        let mut s = eng.create_session();
+
+        type_chars(&mut s, "hello");
+        // Press Shift down
+        s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::ShiftLeft,
+            unicode: None,
+            modifiers: Modifiers::SHIFT,
+            timestamp_ms: 1000,
+            tz_offset_minutes: 480,
+        });
+        // Release Shift without pressing other key
+        let res = s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::ShiftLeft,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 1050,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(res.commit_text.as_deref(), Some("hello"));
+        assert_eq!(res.input_mode, InputMode::Ascii);
+        assert_eq!(res.hud_badge.as_deref(), Some("英"));
+
+        // Shift+A does NOT toggle mode
+        s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::ShiftLeft,
+            unicode: None,
+            modifiers: Modifiers::SHIFT,
+            timestamp_ms: 1100,
+            tz_offset_minutes: 480,
+        });
+        s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Char('A'),
+            unicode: Some('A'),
+            modifiers: Modifiers::SHIFT,
+            timestamp_ms: 1120,
+            tz_offset_minutes: 480,
+        });
+        let rel = s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::ShiftLeft,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 1150,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(rel.input_mode, InputMode::Ascii);
+    }
+
+    #[test]
+    fn smart_numeric_dot_and_per_app_ascii() {
+        let eng = test_engine();
+        let mut s = eng.create_session();
+
+        let d3 = type_chars(&mut s, "3");
+        assert!(!d3.consumed);
+        let dot = type_chars(&mut s, ".");
+        assert!(!dot.consumed); // stays ASCII '.'
+
+        // Per-app auto-ASCII
+        let act = s.on_activate("com.apple.Terminal");
+        assert_eq!(act.input_mode, InputMode::Ascii);
+        let act2 = s.on_activate("com.apple.Notes");
+        assert_eq!(act2.input_mode, InputMode::Chinese);
+    }
+}

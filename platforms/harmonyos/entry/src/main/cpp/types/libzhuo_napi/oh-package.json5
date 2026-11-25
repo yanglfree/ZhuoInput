@@ -1,0 +1,6 @@
+{
+  "name": "libzhuo_napi.so",
+  "types": "./index.d.ts",
+  "version": "0.1.0",
+  "description": "N-API bridge to ZhuoInput Rust IME core"
+}

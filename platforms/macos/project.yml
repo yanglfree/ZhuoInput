@@ -1,0 +1,63 @@
+name: ZhuoInput
+options:
+  bundleIdPrefix: com.youdroid.inputmethod
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    ENABLE_HARDENED_RUNTIME: NO
+targets:
+  ZhuoInput:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+      - path: Resources/MenuIcon.pdf
+        buildPhase: resources
+      - path: Resources/AppIcon.icns
+        buildPhase: resources
+      - path: Resources/system.zdict
+        buildPhase: resources
+    info:
+      path: Resources/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.youdroid.inputmethod.zhuo
+        PRODUCT_NAME: ZhuoInput
+        INFOPLIST_FILE: Resources/Info.plist
+        SWIFT_INCLUDE_PATHS: "$(PROJECT_DIR)/../../crates/zhuo-ffi/include"
+        LIBRARY_SEARCH_PATHS: "$(PROJECT_DIR)/../../target/release"
+        OTHER_LDFLAGS:
+          - "$(PROJECT_DIR)/../../target/release/libzhuo_ffi.a"
+          - "-lc++"
+          - "-framework"
+          - "InputMethodKit"
+          - "-framework"
+          - "Carbon"
+          - "-framework"
+          - "Cocoa"
+    dependencies:
+      - sdk: InputMethodKit.framework
+      - sdk: Carbon.framework
+      - sdk: Cocoa.framework
+      - sdk: SwiftUI.framework
+  ZhuoInputTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: ZhuoInput
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.youdroid.inputmethod.zhuo.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/ZhuoInput.app/Contents/MacOS/ZhuoInput"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        SWIFT_INCLUDE_PATHS: "$(PROJECT_DIR)/../../crates/zhuo-ffi/include"
+        LIBRARY_SEARCH_PATHS: "$(PROJECT_DIR)/../../target/release"

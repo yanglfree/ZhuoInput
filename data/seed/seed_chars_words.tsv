@@ -1,0 +1,399 @@
+# Core seed characters and high-frequency phrases (fallback & priority boost)
+# Format: word<TAB>pinyin<TAB>weight
+的	de	1000000
+一	yi	850000
+是	shi	800000
+不	bu	750000
+了	le	740000
+在	zai	700000
+人	ren	680000
+有	you	660000
+我	wo	650000
+他	ta	620000
+她	ta	580000
+它	ta	450000
+这	zhe	600000
+中	zhong	590000
+大	da	570000
+来	lai	550000
+上	shang	540000
+国	guo	530000
+个	ge	520000
+到	dao	510000
+说	shuo	500000
+们	men	490000
+为	wei	480000
+子	zi	470000
+和	he	460000
+你	ni	450000
+地	di	440000
+出	chu	430000
+道	dao	420000
+也	ye	410000
+时	shi	400000
+年	nian	390000
+得	de	380000
+就	jiu	370000
+那	na	360000
+要	yao	350000
+下	xia	340000
+以	yi	330000
+生	sheng	320000
+会	hui	310000
+自	zi	300000
+着	zhe	290000
+去	qu	280000
+之	zhi	270000
+过	guo	260000
+家	jia	250000
+学	xue	240000
+对	dui	235000
+可	ke	230000
+里	li	225000
+后	hou	220000
+小	xiao	215000
+么	me	210000
+心	xin	205000
+多	duo	200000
+天	tian	195000
+而	er	190000
+能	neng	185000
+好	hao	180000
+都	dou	175000
+然	ran	170000
+没	mei	165000
+日	ri	160000
+于	yu	155000
+起	qi	150000
+还	hai	148000
+发	fa	146000
+成	cheng	144000
+事	shi	142000
+只	zhi	140000
+作	zuo	138000
+当	dang	136000
+想	xiang	134000
+看	kan	132000
+文	wen	130000
+无	wu	128000
+开	kai	126000
+手	shou	124000
+十	shi	122000
+用	yong	120000
+主	zhu	118000
+行	xing	116000
+方	fang	114000
+又	you	112000
+如	ru	110000
+前	qian	108000
+所	suo	106000
+本	ben	104000
+见	jian	102000
+经	jing	100000
+头	tou	98000
+面	mian	96000
+公	gong	94000
+同	tong	92000
+三	san	90000
+已	yi	88000
+老	lao	86000
+从	cong	84000
+动	dong	82000
+两	liang	80000
+长	chang	78000
+知	zhi	76000
+民	min	74000
+样	yang	72000
+现	xian	70000
+分	fen	68000
+将	jiang	66000
+外	wai	64000
+但	dan	62000
+身	shen	60000
+些	xie	58000
+与	yu	56000
+高	gao	54000
+意	yi	52000
+进	jin	50000
+把	ba	49000
+法	fa	48000
+此	ci	47000
+实	shi	46000
+回	hui	45000
+二	er	44000
+理	li	43000
+美	mei	42000
+点	dian	41000
+月	yue	40000
+明	ming	39000
+其	qi	38000
+种	zhong	37000
+声	sheng	36000
+全	quan	35000
+工	gong	34000
+己	ji	33000
+话	hua	32000
+儿	er	31000
+者	zhe	30000
+向	xiang	29000
+情	qing	28000
+部	bu	27000
+正	zheng	26000
+名	ming	25000
+定	ding	24500
+女	nv	24000
+问	wen	23500
+力	li	23000
+机	ji	22500
+给	gei	22000
+等	deng	21500
+几	ji	21000
+很	hen	20500
+业	ye	20000
+最	zui	19500
+间	jian	19000
+新	xin	18500
+什	shen	18000
+打	da	17500
+便	bian	17000
+位	wei	16500
+因	yin	16000
+重	zhong	15500
+被	bei	15000
+走	zou	14500
+电	dian	14000
+四	si	13500
+第	di	13000
+门	men	12500
+相	xiang	12000
+次	ci	11500
+东	dong	11000
+政	zheng	10800
+海	hai	10600
+口	kou	10400
+使	shi	10200
+教	jiao	10000
+西	xi	9800
+再	zai	9600
+平	ping	9400
+真	zhen	9200
+听	ting	9000
+世	shi	8800
+气	qi	8600
+信	xin	8400
+北	bei	8200
+少	shao	8000
+关	guan	7800
+并	bing	7600
+内	nei	7400
+加	jia	7200
+化	hua	7000
+由	you	6800
+却	que	6600
+代	dai	6400
+军	jun	6200
+产	chan	6000
+入	ru	5800
+先	xian	5600
+山	shan	5400
+五	wu	5200
+太	tai	5000
+水	shui	4900
+万	wan	4800
+市	shi	4700
+眼	yan	4600
+体	ti	4500
+别	bie	4400
+处	chu	4300
+总	zong	4200
+才	cai	4100
+场	chang	4000
+师	shi	3900
+书	shu	3800
+比	bi	3700
+住	zhu	3600
+员	yuan	3500
+九	jiu	3400
+笑	xiao	3300
+性	xing	3200
+通	tong	3100
+目	mu	3000
+华	hua	2900
+报	bao	2800
+立	li	2700
+马	ma	2600
+命	ming	2500
+张	zhang	2450
+活	huo	2400
+难	nan	2350
+神	shen	2300
+数	shu	2250
+常	chang	2200
+南	nan	2150
+记	ji	2100
+极	ji	2050
+字	zi	2000
+风	feng	1950
+战	zhan	1900
+白	bai	1850
+接	jie	1800
+计	ji	1750
+许	xu	1700
+边	bian	1650
+做	zuo	1600
+变	bian	1550
+安	an	1500
+爱	ai	1450
+错	cuo	1400
+卓	zhuo	1200
+略	lve	1100
+虐	nve	900
+居	ju	1100
+# Core high-frequency words and phrases
+你好	ni hao	950000
+我们	wo men	920000
+你们	ni men	800000
+他们	ta men	780000
+今天	jin tian	760000
+明天	ming tian	680000
+昨天	zuo tian	600000
+现在	xian zai	740000
+时候	shi hou	720000
+时间	shi jian	700000
+什么	shen me	880000
+为什么	wei shen me	650000
+怎么	zen me	720000
+怎么样	zen me yang	520000
+因为	yin wei	660000
+所以	suo yi	650000
+但是	dan shi	640000
+如果	ru guo	630000
+虽然	sui ran	480000
+不过	bu guo	540000
+而且	er qie	520000
+已经	yi jing	670000
+可以	ke yi	820000
+没有	mei you	850000
+不是	bu shi	750000
+就是	jiu shi	710000
+还是	hai shi	620000
+或者	huo zhe	460000
+知道	zhi dao	690000
+觉得	jue de	640000
+认为	ren wei	520000
+希望	xi wang	550000
+喜欢	xi huan	590000
+非常	fei chang	600000
+特别	te bie	490000
+真的	zhen de	560000
+真不错	zhen bu cuo	240000
+不错	bu cuo	510000
+天气	tian qi	480000
+工作	gong zuo	640000
+学习	xue xi	580000
+生活	sheng huo	560000
+朋友	peng you	550000
+电脑	dian nao	430000
+手机	shou ji	490000
+软件	ruan jian	390000
+硬件	ying jian	310000
+代码	dai ma	420000
+程序	cheng xu	380000
+程序员	cheng xu yuan	350000
+开发	kai fa	470000
+系统	xi tong	510000
+输入法	shu ru fa	460000
+搜狗输入法	sou gou shu ru fa	320000
+卓输入法	zhuo shu ru fa	280000
+人工智能	ren gong zhi neng	450000
+大模型	da mo xing	380000
+开源	kai yuan	360000
+跨平台	kua ping tai	340000
+架构	jia gou	350000
+性能	xing neng	410000
+优化	you hua	420000
+测试	ce shi	430000
+部署	bu shu	310000
+服务器	fu wu qi	390000
+数据库	shu ju ku	370000
+客户端	ke hu duan	330000
+候选词	hou xuan ci	260000
+词库	ci ku	280000
+双拼	shuang pin	260000
+全拼	quan pin	240000
+模糊音	mo hu yin	210000
+拼音	pin yin	360000
+汉字	han zi	330000
+中文	zhong wen	540000
+英文	ying wen	460000
+简体	jian ti	260000
+繁体	fan ti	250000
+标点符号	biao dian fu hao	220000
+快捷键	kuai jie jian	310000
+中华人民共和国	zhong hua ren min gong he guo	420000
+中国	zhong guo	860000
+北京	bei jing	650000
+上海	shang hai	640000
+深圳	shen zhen	550000
+广州	guang zhou	520000
+杭州	hang zhou	500000
+武汉	wu han	460000
+西安	xi an	480000
+方案	fang an	520000
+反感	fan gan	290000
+长安	chang an	310000
+头发	tou fa	340000
+以后	yi hou	610000
+问题	wen ti	740000
+解决	jie jue	580000
+需要	xu yao	690000
+应该	ying gai	610000
+可能	ke neng	660000
+开始	kai shi	620000
+完成	wan cheng	530000
+继续	ji xu	480000
+使用	shi yong	640000
+支持	zhi chi	570000
+谢谢	xie xie	590000
+不客气	bu ke qi	290000
+早上好	zao shang hao	310000
+晚上好	wan shang hao	290000
+再见	zai jian	420000
+没问题	mei wen ti	450000
+好好好	hao hao hao	180000
+一下子	yi xia zi	340000
+一起	yi qi	560000
+一样	yi yang	590000
+一直	yi zhi	550000
+一定	yi ding	580000
+一切	yi qie	460000
+大家	da jia	640000
+公司	gong si	610000
+技术	ji shu	590000
+设计	she ji	540000
+产品	chan pin	560000
+用户	yong hu	580000
+体验	ti yan	490000
+界面	jie mian	410000
+功能	gong neng	530000
+苹果	ping guo	440000
+华为	hua wei	480000
+微软	wei ruan	410000
+鸿蒙	hong meng	380000
+笔记本	bi ji ben	360000
+显示器	xian shi qi	320000
+键盘	jian pan	370000
+鼠标	shu biao	350000
+吃饭	chi fan	470000
+睡觉	shui jiao	420000
+周末	zhou mo	410000
+快乐	kuai le	440000
+健康	jian kang	430000
+平安	ping an	390000
+努力	nu li	460000
+成功	cheng gong	510000
+加油	jia you	450000
+干货	gan huo	260000
+软件工程	ruan jian gong cheng	290000
+操作系统	cao zuo xi tong	340000
+输入体验	shu ru ti yan	220000
