@@ -8,7 +8,13 @@ APP_DST="$INSTALL_DIR/ZhuoInput.app"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister"
 
 verify_tis() {
+  local user_cache_dir user_cache_root zhuobrowser_kbdx
+  user_cache_dir="$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null || true)"
+  user_cache_root="${user_cache_dir%/}"
+  zhuobrowser_kbdx="${user_cache_root}/com.youdroid.zhuobrowser.mac/com.apple.IntlDataCache.le.kbdx"
+
   swift -e '
+import AppKit
 import Carbon
 import Darwin
 import Foundation
@@ -63,7 +69,25 @@ guard uiIDs.contains("com.youdroid.inputmethod.zhuo.pinyin") else {
     fputs("[install] ERROR: com.youdroid.inputmethod.zhuo.pinyin missing from _TSMCopySelectableInputSourcesInUIOrder\n", stderr)
     exit(1)
 }
-'
+
+let registeredURLs = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: "com.youdroid.inputmethod.zhuo")
+for appURL in registeredURLs {
+    let path = appURL.resolvingSymlinksInPath().path
+    if path.contains("/build/") || path.contains("/tmp/") || path.contains("/private/tmp/") {
+        fputs("[install] ERROR: stale LaunchServices registration remains: \(path)\n", stderr)
+        exit(1)
+    }
+}
+
+let zhuoBrowserKbdx = CommandLine.arguments[1]
+if !zhuoBrowserKbdx.isEmpty, FileManager.default.fileExists(atPath: zhuoBrowserKbdx) {
+    let data = (try? Data(contentsOf: URL(fileURLWithPath: zhuoBrowserKbdx))) ?? Data()
+    if data.range(of: Data("com.youdroid.inputmethod.zhuo.pinyin".utf8)) == nil {
+        fputs("[install] ERROR: stale ZhuoBrowserMac IntlDataCache at \(zhuoBrowserKbdx) lacks ZhuoInput\n", stderr)
+        exit(1)
+    }
+}
+' "$zhuobrowser_kbdx"
 }
 
 if [[ "${1:-}" == "--verify" ]]; then
@@ -96,6 +120,43 @@ rm -rf "$APP_DST"
 ditto "$APP_SRC" "$APP_DST"
 xattr -cr "$APP_DST"
 codesign --force --deep --sign - "$APP_DST"
+
+# Unregister stale LaunchServices entries (e.g., build/ and /tmp/ artifacts) before registering APP_DST.
+swift -e '
+import AppKit
+import Foundation
+
+let dstPath = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath().standardizedFileURL.path
+let lsregister = CommandLine.arguments[2]
+var candidates = Set(CommandLine.arguments.dropFirst(3))
+for url in NSWorkspace.shared.urlsForApplications(withBundleIdentifier: "com.youdroid.inputmethod.zhuo") {
+    candidates.insert(url.path)
+}
+for rawPath in candidates.sorted() {
+    let resolved = URL(fileURLWithPath: rawPath).resolvingSymlinksInPath().standardizedFileURL.path
+    if resolved == dstPath { continue }
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: lsregister)
+    proc.arguments = ["-u", "-R", rawPath]
+    proc.standardOutput = FileHandle.nullDevice
+    proc.standardError = FileHandle.nullDevice
+    try? proc.run()
+    proc.waitUntilExit()
+    if resolved != rawPath {
+        let proc2 = Process()
+        proc2.executableURL = URL(fileURLWithPath: lsregister)
+        proc2.arguments = ["-u", "-R", resolved]
+        proc2.standardOutput = FileHandle.nullDevice
+        proc2.standardError = FileHandle.nullDevice
+        try? proc2.run()
+        proc2.waitUntilExit()
+    }
+    print("[install] Unregistered stale LaunchServices entry: \(rawPath)")
+}
+' "$APP_DST" "$LSREGISTER" \
+  "$ROOT_DIR/build/macos/DerivedData/Build/Products/Debug/ZhuoInput.app" \
+  "$ROOT_DIR/build/macos/DerivedData/Build/Products/Release/ZhuoInput.app" \
+  "/private/tmp/zhuo-macos-test-derived/Build/Products/Debug/ZhuoInput.app"
 
 "$LSREGISTER" -f -R -trusted "$APP_DST"
 
@@ -153,6 +214,21 @@ if let uiOrderSym = dlsym(hitoolbox, "_TSMCopySelectableInputSourcesInUIOrder") 
     print("[install] Rebuilt AppleInputSourcesInUIOrderPasteboard: \(ids)")
 }
 ' "$APP_DST"
+
+# Invalidate stale per-sandbox IntlDataCache files so App-Sandboxed apps rebuild input method metadata.
+USER_CACHE_DIR="$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null || true)"
+USER_CACHE_ROOT="${USER_CACHE_DIR%/}"
+if [[ -n "$USER_CACHE_ROOT" && -d "$USER_CACHE_ROOT" ]]; then
+  invalidated_count=0
+  shopt -s nullglob
+  for cache_file in "$USER_CACHE_ROOT"/*/com.apple.IntlDataCache.le*; do
+    if rm -f "$cache_file" 2>/dev/null; then
+      invalidated_count=$((invalidated_count + 1))
+    fi
+  done
+  shopt -u nullglob
+  echo "[install] Invalidated $invalidated_count sandbox IntlDataCache file(s) under $USER_CACHE_ROOT"
+fi
 
 # Restart user-session input menu and switcher agents so both reload the rebuilt UI-order list and v3 bundle.
 killall -9 TextInputMenuAgent TextInputSwitcher >/dev/null 2>&1 || true

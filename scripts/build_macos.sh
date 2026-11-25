@@ -7,6 +7,7 @@ DICT_SRC="$ROOT_DIR/data/compiled/system.zdict"
 DICT_DST="$MACOS_DIR/Resources/system.zdict"
 BUILD_DIR="$ROOT_DIR/build/macos"
 TEST_DERIVED_DIR="/tmp/zhuo-macos-test-derived"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister"
 
 RUN_TESTS=0
 if [[ "${1:-}" == "--test" ]]; then
@@ -44,6 +45,7 @@ if [[ "$RUN_TESTS" -eq 1 ]]; then
     CODE_SIGN_IDENTITY="-" \
     CODE_SIGNING_REQUIRED=NO \
     ONLY_ACTIVE_ARCH=YES
+  "$LSREGISTER" -u -R "$TEST_DERIVED_DIR/Build/Products/Debug/ZhuoInput.app" >/dev/null 2>&1 || true
 fi
 
 echo "[macos] building Release ZhuoInput.app..."
@@ -64,6 +66,7 @@ test -f "$APP_PATH/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
 xattr -cr "$APP_PATH"
 codesign --force --deep --sign - "$APP_PATH"
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+"$LSREGISTER" -u -R "$APP_PATH" >/dev/null 2>&1 || true
 ls -lh "$APP_PATH/Contents/Resources/system.zdict"
 
 echo "[macos] DONE: $APP_PATH"
