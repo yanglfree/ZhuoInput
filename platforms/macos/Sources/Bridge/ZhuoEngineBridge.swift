@@ -163,10 +163,14 @@ public final class PreferencesStore {
 
     public func loadFromDisk() {
         let cfgURL = userDir.appendingPathComponent("config.json")
-        if let data = try? Data(contentsOf: cfgURL),
-           let decoded = try? JSONDecoder().decode(ZhuoAppConfig.self, from: data)
-        {
-            config = decoded
+        if FileManager.default.fileExists(atPath: cfgURL.path) {
+            if let data = try? Data(contentsOf: cfgURL),
+               let decoded = try? JSONDecoder().decode(ZhuoAppConfig.self, from: data)
+            {
+                config = decoded
+            }
+        } else if let data = try? JSONEncoder().encode(config) {
+            try? data.write(to: cfgURL, options: .atomic)
         }
         let cpURL = userDir.appendingPathComponent("custom_phrases.tsv")
         if !FileManager.default.fileExists(atPath: cpURL.path) {
@@ -176,6 +180,16 @@ public final class PreferencesStore {
         if let text = try? String(contentsOf: cpURL, encoding: .utf8) {
             customPhrases = parseCustomPhrasesTSV(text)
         }
+    }
+
+    /// Push in-memory config and custom phrases to the Rust engine without rewriting disk files.
+    public func syncToEngine() {
+        if let data = try? JSONEncoder().encode(config),
+           let json = String(data: data, encoding: .utf8)
+        {
+            bridge?.applyConfigJSON(json)
+        }
+        bridge?.reloadCustomPhrases(serializedCustomPhrasesTSV())
     }
 
     public func saveAndSyncConfig() {
@@ -189,6 +203,13 @@ public final class PreferencesStore {
     }
 
     public func saveCustomPhrases() {
+        let tsv = serializedCustomPhrasesTSV()
+        let cpURL = userDir.appendingPathComponent("custom_phrases.tsv")
+        try? tsv.write(to: cpURL, atomically: true, encoding: .utf8)
+        bridge?.reloadCustomPhrases(tsv)
+    }
+
+    private func serializedCustomPhrasesTSV() -> String {
         var lines = ["# ZhuoInput Custom Phrases (code<TAB>text<TAB>rank)"]
         for entry in customPhrases {
             let cleanCode = entry.code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -197,10 +218,7 @@ public final class PreferencesStore {
                 lines.append("\(cleanCode)\t\(cleanText)\t\(entry.rank)")
             }
         }
-        let tsv = lines.joined(separator: "\n") + "\n"
-        let cpURL = userDir.appendingPathComponent("custom_phrases.tsv")
-        try? tsv.write(to: cpURL, atomically: true, encoding: .utf8)
-        bridge?.reloadCustomPhrases(tsv)
+        return lines.joined(separator: "\n") + "\n"
     }
 
     private func parseCustomPhrasesTSV(_ content: String) -> [CustomPhraseEntry] {
@@ -239,8 +257,7 @@ public final class ZhuoEngineBridge {
                     zhuo_engine_new(cDict, cDir)
                 }
             }
-            self.preferences.saveAndSyncConfig()
-            self.preferences.saveCustomPhrases()
+            self.preferences.syncToEngine()
             self.refreshStats()
         }
     }
@@ -258,7 +275,7 @@ public final class ZhuoEngineBridge {
             }
         }
         self.preferences = PreferencesStore(userDir: userDirectory, bridge: self)
-        self.preferences.saveAndSyncConfig()
+        self.preferences.syncToEngine()
         self.refreshStats()
     }
 

@@ -2,25 +2,29 @@ import Cocoa
 import InputMethodKit
 
 @main
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    // Hold a strong static reference because NSApplication.delegate is weak.
+    private static let sharedDelegate = AppDelegate()
     private var server: IMKServer?
 
     static func main() {
         let app = NSApplication.shared
-        let delegate = AppDelegate()
-        app.delegate = delegate
+        app.delegate = sharedDelegate
         app.run()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        _ = ZhuoEngineBridge.shared
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            _ = ZhuoEngineBridge.shared
             return
         }
+        // Register the IMKServer Mach connection before heavy dictionary loading so IMK never times out.
         let connectionName = Bundle.main.object(forInfoDictionaryKey: "InputMethodConnectionName") as? String
             ?? "com.youdroid.inputmethod.zhuo_Connection"
         let bundleId = Bundle.main.bundleIdentifier ?? "com.youdroid.inputmethod.zhuo"
         server = IMKServer(name: connectionName, bundleIdentifier: bundleId)
+        _ = ZhuoEngineBridge.shared
     }
 
     func applicationWillTerminate(_ notification: Notification) {

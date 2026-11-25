@@ -18,7 +18,7 @@ func ensureParentDir(_ path: String) throws {
 
 func generateMenuIconPDF(to path: String) throws {
     try ensureParentDir(path)
-    var mediaBox = CGRect(x: 0, y: 0, width: 18, height: 18)
+    var mediaBox = CGRect(x: 0, y: 0, width: 16, height: 16)
     let url = URL(fileURLWithPath: path) as CFURL
     guard let ctx = CGContext(url, mediaBox: &mediaBox, nil) else {
         throw NSError(domain: "AssetGen", code: 1)
@@ -28,14 +28,19 @@ func generateMenuIconPDF(to path: String) throws {
     ctx.setFillColor(CGColor(gray: 0.0, alpha: 1.0))
 
     // Rounded badge border
-    let rounded = CGPath(roundedRect: CGRect(x: 1.5, y: 1.5, width: 15, height: 15), cornerWidth: 3.5, cornerHeight: 3.5, transform: nil)
-    ctx.setLineWidth(1.3)
+    let rounded = CGPath(
+        roundedRect: CGRect(x: 1.25, y: 1.25, width: 13.5, height: 13.5),
+        cornerWidth: 3.0,
+        cornerHeight: 3.0,
+        transform: nil
+    )
+    ctx.setLineWidth(1.2)
     ctx.setStrokeColor(CGColor(gray: 0.0, alpha: 1.0))
     ctx.addPath(rounded)
     ctx.strokePath()
 
     // Draw crisp "卓" glyph centered
-    let font = CTFontCreateWithName("PingFangSC-Semibold" as CFString, 10.5, nil)
+    let font = CTFontCreateWithName("PingFangSC-Semibold" as CFString, 9.6, nil)
     let attrs: [NSAttributedString.Key: Any] = [
         .font: font,
         .foregroundColor: NSColor.black
@@ -43,8 +48,8 @@ func generateMenuIconPDF(to path: String) throws {
     let attrStr = NSAttributedString(string: "卓", attributes: attrs)
     let line = CTLineCreateWithAttributedString(attrStr)
     let bounds = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
-    let tx = (18.0 - bounds.width) / 2.0 - bounds.origin.x
-    let ty = (18.0 - bounds.height) / 2.0 - bounds.origin.y
+    let tx = (16.0 - bounds.width) / 2.0 - bounds.origin.x
+    let ty = (16.0 - bounds.height) / 2.0 - bounds.origin.y
     ctx.textPosition = CGPoint(x: tx, y: ty)
     CTLineDraw(line, ctx)
 

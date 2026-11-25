@@ -10,6 +10,7 @@ LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Versions/Current/F
 verify_tis() {
   swift -e '
 import Carbon
+import Darwin
 import Foundation
 
 let query = [kTISPropertyInputSourceID as String: "com.youdroid.inputmethod.zhuo.pinyin"] as CFDictionary
@@ -19,27 +20,47 @@ guard let list = TISCreateInputSourceList(query, true)?.takeRetainedValue() as? 
     exit(1)
 }
 
-func prop(_ key: CFString) -> Any? {
-    guard let ptr = TISGetInputSourceProperty(src, key) else { return nil }
+func prop(_ target: TISInputSource, _ key: CFString) -> Any? {
+    guard let ptr = TISGetInputSourceProperty(target, key) else { return nil }
     return Unmanaged<AnyObject>.fromOpaque(ptr).takeUnretainedValue()
 }
 
-let sid = (prop(kTISPropertyInputSourceID) as? String) ?? ""
-let stype = (prop(kTISPropertyInputSourceType) as? String) ?? ""
-let name = (prop(kTISPropertyLocalizedName) as? String) ?? ""
-let langs = (prop(kTISPropertyInputSourceLanguages) as? [String]) ?? []
-let enabled = (prop(kTISPropertyInputSourceIsEnabled) as? Bool) ?? false
+let sid = (prop(src, kTISPropertyInputSourceID) as? String) ?? ""
+let stype = (prop(src, kTISPropertyInputSourceType) as? String) ?? ""
+let name = (prop(src, kTISPropertyLocalizedName) as? String) ?? ""
+let langs = (prop(src, kTISPropertyInputSourceLanguages) as? [String]) ?? []
+let enabled = (prop(src, kTISPropertyInputSourceIsEnabled) as? Bool) ?? false
+let selectable = (prop(src, kTISPropertyInputSourceIsSelectCapable) as? Bool) ?? false
 
 print("id: \(sid)")
 print("type: \(stype)")
 print("localizedName: \(name)")
 print("languages: \(langs)")
 print("isEnabled: \(enabled ? 1 : 0)")
+print("isSelectCapable: \(selectable ? 1 : 0)")
 
 guard stype == (kTISTypeKeyboardInputMode as String),
       name == "卓输入法",
-      langs.contains("zh-Hans") else {
-    fputs("[install] ERROR: TIS metadata mismatch!\n", stderr)
+      langs.contains("zh-Hans"),
+      enabled,
+      selectable else {
+    fputs("[install] ERROR: TIS metadata/state mismatch!\n", stderr)
+    exit(1)
+}
+
+let hitoolbox = dlopen("/System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/HIToolbox", RTLD_NOW)
+typealias CopyUIOrderFn = @convention(c) () -> Unmanaged<CFArray>?
+guard let uiOrderSym = dlsym(hitoolbox, "_TSMCopySelectableInputSourcesInUIOrder") ?? dlsym(hitoolbox, "TSMCopySelectableInputSourcesInUIOrder") else {
+    fputs("[install] ERROR: _TSMCopySelectableInputSourcesInUIOrder symbol not found\n", stderr)
+    exit(1)
+}
+let copyUIOrder = unsafeBitCast(uiOrderSym, to: CopyUIOrderFn.self)
+let uiSources = (copyUIOrder()?.takeRetainedValue() as? [TISInputSource]) ?? []
+let uiIDs = uiSources.compactMap { prop($0, kTISPropertyInputSourceID) as? String }
+print("uiOrderSources: \(uiIDs)")
+
+guard uiIDs.contains("com.youdroid.inputmethod.zhuo.pinyin") else {
+    fputs("[install] ERROR: com.youdroid.inputmethod.zhuo.pinyin missing from _TSMCopySelectableInputSourcesInUIOrder\n", stderr)
     exit(1)
 }
 '
@@ -67,17 +88,21 @@ if [[ ! -d "$APP_SRC" ]]; then
 fi
 
 mkdir -p "$INSTALL_DIR"
+chmod 755 "$INSTALL_DIR"
 pkill -x ZhuoInput >/dev/null 2>&1 || true
 sleep 0.3
 
 rm -rf "$APP_DST"
 ditto "$APP_SRC" "$APP_DST"
+xattr -cr "$APP_DST"
 codesign --force --deep --sign - "$APP_DST"
 
 "$LSREGISTER" -f -R -trusted "$APP_DST"
 
 swift -e '
+import AppKit
 import Carbon
+import Darwin
 import Foundation
 
 let url = URL(fileURLWithPath: CommandLine.arguments[1]) as CFURL
@@ -88,16 +113,50 @@ if err != noErr {
 }
 print("[install] TISRegisterInputSource succeeded for \(CommandLine.arguments[1])")
 
+func propString(_ src: TISInputSource, _ key: CFString) -> String {
+    guard let ptr = TISGetInputSourceProperty(src, key) else { return "" }
+    return (Unmanaged<AnyObject>.fromOpaque(ptr).takeUnretainedValue() as? String) ?? ""
+}
+
+func propBool(_ src: TISInputSource, _ key: CFString) -> Bool {
+    guard let ptr = TISGetInputSourceProperty(src, key) else { return false }
+    return (Unmanaged<AnyObject>.fromOpaque(ptr).takeUnretainedValue() as? Bool) ?? false
+}
+
 let bundleQuery = [kTISPropertyBundleID as String: "com.youdroid.inputmethod.zhuo"] as CFDictionary
 if let list = TISCreateInputSourceList(bundleQuery, true)?.takeRetainedValue() as? [TISInputSource] {
-    for src in list {
+    let parentFirst = list.sorted { lhs, rhs in
+        let lMode = propString(lhs, kTISPropertyInputModeID)
+        let rMode = propString(rhs, kTISPropertyInputModeID)
+        return lMode.isEmpty && !rMode.isEmpty
+    }
+    for src in parentFirst where !propBool(src, kTISPropertyInputSourceIsEnabled) {
+        let sid = propString(src, kTISPropertyInputSourceID)
         let enableErr = TISEnableInputSource(src)
         if enableErr != noErr {
-            fputs("[install] warn: TISEnableInputSource returned \(enableErr)\n", stderr)
+            fputs("[install] warn: TISEnableInputSource(\(sid)) returned \(enableErr)\n", stderr)
         }
     }
 }
+
+// Clear ONLY HIToolbox'\''s dedicated UI-order cache pasteboard (never touches NSPasteboard.general),
+// then invoke _TSMCopySelectableInputSourcesInUIOrder() so HIToolbox runs UpdatePBInputSourcesInUIOrder().
+let uiOrderPB = NSPasteboard(name: NSPasteboard.Name("AppleInputSourcesInUIOrderPasteboard"))
+_ = uiOrderPB.clearContents()
+
+let hitoolbox = dlopen("/System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework/Versions/A/HIToolbox", RTLD_NOW)
+typealias CopyUIOrderFn = @convention(c) () -> Unmanaged<CFArray>?
+if let uiOrderSym = dlsym(hitoolbox, "_TSMCopySelectableInputSourcesInUIOrder") ?? dlsym(hitoolbox, "TSMCopySelectableInputSourcesInUIOrder") {
+    let copyUIOrder = unsafeBitCast(uiOrderSym, to: CopyUIOrderFn.self)
+    let rebuilt = (copyUIOrder()?.takeRetainedValue() as? [TISInputSource]) ?? []
+    let ids = rebuilt.map { propString($0, kTISPropertyInputSourceID) }
+    print("[install] Rebuilt AppleInputSourcesInUIOrderPasteboard: \(ids)")
+}
 ' "$APP_DST"
+
+# Restart user-session input menu and switcher agents so both reload the rebuilt UI-order list and v3 bundle.
+killall -9 TextInputMenuAgent TextInputSwitcher >/dev/null 2>&1 || true
+sleep 0.8
 
 verify_tis
 
