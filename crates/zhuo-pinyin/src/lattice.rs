@@ -1,7 +1,12 @@
 use crate::fuzzy::{expand_syllable_with_fuzzy, FuzzyFlags};
 use crate::shuangpin::{decode_shuangpin_pair, shuangpin_initial_letter, PinyinSchema};
-use crate::syllable::{lookup_syllable, prefixes_of, SyllableId};
+use crate::syllable::{is_nasal_syllable, lookup_syllable, prefixes_of, SyllableId};
 use crate::typo::typo_candidates;
+
+/// Cost of completing a tail that cannot be a syllable on its own (`zhongg` -> `zhong` + `guo`).
+const TRAILING_PREFIX_PENALTY_Q8: i16 = 380;
+/// Extra cost of speculatively extending a tail that already is a syllable (`fan|ti` -> `fan|tie`).
+const SPECULATIVE_EXTENSION_PENALTY_Q8: i16 = 900;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MatchKind {
@@ -202,20 +207,46 @@ fn build_full_pinyin_dag(
             }
         }
 
-        // 3) Trailing prefix edges (only when reaching end of input, e.g. `zhongg` -> `zhong` + `g*`)
+        // 3) Trailing prefix edges: the token that ends the input may still be an unfinished
+        // syllable while typing (`zhongg` -> `zhong` + `guo`, `gongne` -> `gong` + `neng`).
         let tail_len = n - i;
         if (1..=5).contains(&tail_len) {
             let tail = &bytes[i..n];
             if !tail.contains(&b'\'') {
                 if let Ok(tail_str) = std::str::from_utf8(tail) {
-                    if lookup_syllable(tail_str).is_none() {
+                    let exact = lookup_syllable(tail_str);
+                    // A whole-input syllable (`ji`) is never silently extended, and a bare one-letter
+                    // tail (`nv|e`) would only produce junk like `nv` + `er`, so a completion needs a
+                    // real unfinished syllable: no syllable yet, a nasal, or 2+ letters after another
+                    // syllable. Nasals (`gongn`, `gongm`) are syllables themselves, yet they are
+                    // nearly always the start of a longer one; without completions for them the input
+                    // cannot reach the end and typo correction would rewrite `gongn` as `gong`.
+                    // A doubled nasal (`enn`, `tiann`) is a stuck key instead, left to typo recovery.
+                    let forced_completion =
+                        is_nasal_syllable(tail_str) && (i == 0 || bytes[i] != bytes[i - 1]);
+                    let allow_extend =
+                        exact.is_none() || (i > 0 && (tail_len >= 2 || forced_completion));
+                    if allow_extend {
                         for syl in prefixes_of(tail_str) {
+                            // A completed syllable keeps its zero-penalty edge; only longer syllables
+                            // are worth adding as unfinished-syllable completions.
+                            if Some(syl) == exact {
+                                continue;
+                            }
+                            // Completing a tail that is no syllable yet is what the user aims at, while
+                            // extending an already valid syllable (`fan|ti` -> `fan|tie`, `shou|ji` ->
+                            // `shou|jia`) is only a guess and must stay below the exact readings.
+                            let penalty_q8 = if exact.is_none() || forced_completion {
+                                TRAILING_PREFIX_PENALTY_Q8
+                            } else {
+                                SPECULATIVE_EXTENSION_PENALTY_Q8
+                            };
                             edges.push(SyllableEdge {
                                 start: i as u16,
                                 end: n as u16,
                                 syllable: syl,
                                 match_kind: MatchKind::Prefix,
-                                penalty_q8: 380,
+                                penalty_q8,
                             });
                         }
                     }
@@ -556,5 +587,57 @@ mod tests {
         let lat_valid =
             build_syllable_dag("jintiantianqi", PinyinSchema::FullPinyin, FuzzyFlags::empty());
         assert!(!lat_valid.edges.iter().any(|e| e.match_kind == MatchKind::Typo));
+    }
+
+    #[test]
+    fn dag_completes_nasal_tail_instead_of_typo_correcting_it() {
+        // `gongn` is `gong` + an unfinished `neng`, not a typo of `gong`.
+        let lat = build_syllable_dag("gongn", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(!lat.edges.iter().any(|e| e.match_kind == MatchKind::Typo));
+        assert!(lat
+            .edges
+            .iter()
+            .any(|e| e.start == 4
+                && e.end == 5
+                && e.syllable.text() == "neng"
+                && e.match_kind == MatchKind::Prefix));
+
+        // A doubled nasal is a stuck key, not an unfinished syllable: `enn` still typo-recovers.
+        let lat_enn = build_syllable_dag("enn", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(lat_enn
+            .edges
+            .iter()
+            .any(|e| e.match_kind == MatchKind::Typo));
+        assert!(!lat_enn
+            .edges
+            .iter()
+            .any(|e| e.match_kind == MatchKind::Prefix));
+    }
+
+    #[test]
+    fn dag_extends_a_trailing_syllable_only_mid_input() {
+        // `gong|ne` may still become `gong|neng`.
+        let lat = build_syllable_dag("gongne", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(lat
+            .edges
+            .iter()
+            .any(|e| e.start == 4
+                && e.end == 6
+                && e.syllable.text() == "neng"
+                && e.match_kind == MatchKind::Prefix));
+
+        // A whole-input syllable is never silently extended (`ji` must not offer `jian`).
+        let lat_ji = build_syllable_dag("ji", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(!lat_ji
+            .edges
+            .iter()
+            .any(|e| e.syllable.text() == "jian" && e.match_kind == MatchKind::Prefix));
+
+        // A one-letter tail after another syllable stays untouched (`nv|e` must not grow into `er`).
+        let lat_nve = build_syllable_dag("nve", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(!lat_nve
+            .edges
+            .iter()
+            .any(|e| e.match_kind == MatchKind::Prefix));
     }
 }

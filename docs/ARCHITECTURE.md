@@ -93,12 +93,14 @@
 ## 3. 整句解码数学模型（DAG + Beam-Search Viterbi）
 
 给定未锁定拼音串 $S$：
-1. **构图（`zhuo-pinyin`）**：生成字符偏移有向无环图 $G=(V,E)$。边 $e=(i, j, \sigma, m)$ 表示子串 $S[i..j]$ 匹配音节 $\sigma$，匹配类型 $m \in \{\text{Exact}, \text{Fuzzy}, \text{Abbrev}, \text{Prefix}\}$。支持用户显式 `'` 分隔符。
+1. **构图（`zhuo-pinyin`）**：生成字符偏移有向无环图 $G=(V,E)$。边 $e=(i, j, \sigma, m)$ 表示子串 $S[i..j]$ 匹配音节 $\sigma$，匹配类型 $m \in \{\text{Exact}, \text{Fuzzy}, \text{Abbrev}, \text{Prefix}, \text{Typo}\}$。支持用户显式 `'` 分隔符。
+   - **未完成音节补全**：位于末尾的拼音片段按前缀补全推导更长音节（`zhongg` → `zhong`+`guo`，`gongne` → `gong`+`neng`）。末尾的独立鼻音音节（`gongn`、`gongm`）虽然本身是合法音节（嗯/呣），实际输入中几乎总是下一音节的起点，因此同样生成补全边；否则 `gongn` 无法到达串尾，会被“智能纠错”整体改写为 `gong` 并给候选打上「纠错」标记。
+   - 补全只作用于串尾，且整串输入本身就是音节时（`ji`）不做延伸；末尾重复按键（`tiann`、`enn`）视为粘连误触，仍交给纠错恢复。
 2. **格子扩展（`LatticeDecoder`）**：从每个起点字节偏移 $u$ 枚举 1 到 6 个音节路径段，向系统词典、用户词典、自定义短语查询候选词 $w$。
 3. **转移评分**：
    $$\text{Score}(w_t \mid w_{t-1}) = \text{Unigram}(w_t) + \lambda_{\text{bi}} \cdot \text{Bigram}(w_{t-1}, w_t) + \text{UserBoost}(w_t) - \text{SegmentPenalty} - \text{MatchPenalty}(m)$$
    - `SegmentPenalty` 鼓励长词合并（减少单字切分碎裂），使“今天天气真不错”优先于单字拼接。
-   - `MatchPenalty` 对模糊音、简拼、不完整前缀施加适当惩罚，保证全拼精确匹配始终占优。
+   - `MatchPenalty` 对模糊音、简拼、不完整前缀施加适当惩罚，保证全拼精确匹配始终占优；把已经完整的音节再补成更长音节（`fan|ti` → `fan|tie`）只是猜测，惩罚更高，仍不得盖过输入的字面读法。
 4. **Beam Pruning**：每个字节节点仅保留 Top `BEAM=8` 最优状态，整体复杂度接近输入长度的线性级（$O(N \cdot \text{BEAM})$），实测 20 音节整句解码 `< 300 µs`。
 
 ---

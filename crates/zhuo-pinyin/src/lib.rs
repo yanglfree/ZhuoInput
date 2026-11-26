@@ -11,7 +11,7 @@ pub use lattice::{
 };
 pub use shuangpin::PinyinSchema;
 pub use syllable::{
-    all_syllables, initial_letter_to_bit, lookup_syllable, normalize_pinyin_token, prefixes_of,
-    Final, Initial, SyllableId, SyllableInfo,
+    all_syllables, initial_letter_to_bit, is_nasal_syllable, lookup_syllable,
+    normalize_pinyin_token, prefixes_of, Final, Initial, SyllableId, SyllableInfo,
 };
 pub use typo::typo_candidates;

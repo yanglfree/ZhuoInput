@@ -1066,6 +1066,44 @@ mod tests {
     }
 
     #[test]
+    fn trailing_nasal_keeps_the_intended_word_while_typing() {
+        let eng = test_engine();
+        let mut s = eng.create_session();
+
+        // The `gongn` in the middle of `gongneng` must not be read as a typo of `gong`: the nasal
+        // tail keeps completing into 能 so 功能 stays selectable the whole time.
+        for typed in ["gongn", "gongne", "gongnen", "gongneng"] {
+            s.reset_composition();
+            let res = type_chars(&mut s, typed);
+            assert_eq!(
+                res.candidates.first().map(|c| c.text.as_str()),
+                Some("功能"),
+                "expected 功能 first for `{typed}`, got {:?}",
+                res.candidates
+                    .iter()
+                    .map(|c| (&c.text, &c.comment))
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                res.candidates.iter().all(|c| c.comment != "纠错"),
+                "expected no typo correction for `{typed}`"
+            );
+        }
+
+        // A stuck/doubled key is still typo-corrected, not treated as an unfinished syllable.
+        s.reset_composition();
+        let res = type_chars(&mut s, "tiann");
+        assert!(
+            res.candidates.iter().any(|c| c.comment == "纠错" && c.text == "天"),
+            "expected 天 typo correction for tiann, got {:?}",
+            res.candidates
+                .iter()
+                .map(|c| (&c.text, &c.comment))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn caps_lock_idle_and_composing_and_shift_uppercase() {
         let eng = test_engine();
         let mut s = eng.create_session();

@@ -701,6 +701,16 @@ pub fn lookup_syllable(raw: &str) -> Option<SyllableId> {
     tbl.by_text.get(norm.as_str()).copied()
 }
 
+/// Stand-alone nasal syllables (`m`, `n`, `ng`, `hm`, `hng`).
+///
+/// They are real Mandarin syllables (嗯/呣/哼), but while typing they almost always stand for an
+/// unfinished syllable (`gongn` -> `gong` + `nèng`), so the lattice still offers prefix completions
+/// for them instead of treating the input as a typo.
+#[inline]
+pub fn is_nasal_syllable(text: &str) -> bool {
+    matches!(text, "m" | "n" | "ng" | "hm" | "hng")
+}
+
 pub fn prefixes_of(prefix: &str) -> Vec<SyllableId> {
     if prefix.is_empty() {
         return Vec::new();
