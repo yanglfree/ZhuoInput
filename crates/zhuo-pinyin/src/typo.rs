@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use crate::syllable::{all_syllables, lookup_syllable, SyllableId};
+use crate::syllable::{all_syllables, lookup_syllable, syllable_info, SyllableId};
 
 struct TypoIndex {
     /// Sorted ASCII bytes (padded with 0 for len < 6) mapped to syllables of that multiset.
@@ -57,7 +57,11 @@ fn is_target_syllable_allowed(text: &str) -> bool {
 }
 
 fn push_candidate(best: &mut Vec<(SyllableId, i16)>, id: SyllableId, penalty: i16) {
-    let info = &all_syllables()[id.0 as usize];
+    // `all_syllables()` is the INVALID-free view (index 0 == id 1); look ids up through
+    // `syllable_info` so id 418 (`wu`) does not index past the end.
+    let Some(info) = syllable_info(id) else {
+        return;
+    };
     if !is_target_syllable_allowed(info.text) {
         return;
     }
@@ -120,7 +124,6 @@ pub fn typo_candidates(token: &str) -> Vec<(SyllableId, i16)> {
         return Vec::new();
     }
 
-    let all = all_syllables();
     let index = typo_index();
     let mut best: Vec<(SyllableId, i16)> = Vec::new();
     let mut buf = [0u8; 8];
@@ -210,7 +213,7 @@ pub fn typo_candidates(token: &str) -> Vec<(SyllableId, i16)> {
             sorted[..len].sort_unstable();
             if let Some(cands) = index.by_sorted.get(&(len as u8, sorted)) {
                 for &id in cands {
-                    let syl_bytes = all[id.0 as usize].text.as_bytes();
+                    let syl_bytes = id.text().as_bytes();
                     if syl_bytes == bytes {
                         continue;
                     }
@@ -283,5 +286,29 @@ mod tests {
         assert!(typo_candidates("yong").is_empty());
         assert!(typo_candidates("mei").is_empty());
         assert!(typo_candidates("l").is_empty());
+    }
+
+    /// `wu` is the last row of the syllable table (id 418) while `all_syllables()` is 0-based,
+    /// so correcting `wi` -> `wu` used to index one past the end and panic inside the IME
+    /// (typing "window"/"wifi" then dropped the whole composition).
+    #[test]
+    fn corrects_wi_to_wu_without_indexing_past_the_table() {
+        let wu = lookup_syllable("wu").unwrap();
+        assert_eq!(wu.text(), "wu");
+        assert_eq!(wu.0 as usize, all_syllables().len());
+        assert!(typo_candidates("wi").iter().any(|&(id, _)| id == wu));
+    }
+
+    /// Exhaustive guard: every short lowercase token must stay in bounds and never panic.
+    #[test]
+    fn short_tokens_never_panic() {
+        for a in b'a'..=b'z' {
+            for b in b'a'..=b'z' {
+                let _ = typo_candidates(&String::from_utf8(vec![a, b]).unwrap());
+                for c in b'a'..=b'z' {
+                    let _ = typo_candidates(&String::from_utf8(vec![a, b, c]).unwrap());
+                }
+            }
+        }
     }
 }

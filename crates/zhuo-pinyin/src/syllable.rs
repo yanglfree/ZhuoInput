@@ -678,6 +678,11 @@ fn tables() -> &'static SyllableTables {
     })
 }
 
+/// Syllable table without the reserved INVALID slot, i.e. index 0 holds [`SyllableId(1)`].
+///
+/// A `SyllableId` is 1-based, so it must never be used directly as an index into this slice
+/// (`id 418` = `wu` would be one past the end); look ids up with [`syllable_info`] or
+/// [`SyllableId::text`] instead.
 pub fn all_syllables() -> &'static [SyllableInfo] {
     &tables().infos[1..]
 }

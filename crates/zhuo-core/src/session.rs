@@ -1104,6 +1104,34 @@ mod tests {
     }
 
     #[test]
+    fn english_word_typing_keeps_every_letter_in_the_preedit() {
+        let eng = test_engine();
+        let mut s = eng.create_session();
+
+        // `wi` used to hit an off-by-one in the typo index (`wi` -> `wu`, the last syllable):
+        // the panic was swallowed by the FFI, the keystroke went unconsumed and the client dropped
+        // the marked text, so the leading `w` of "window" vanished.
+        let mut expected = String::new();
+        for ch in "window".chars() {
+            expected.push(ch);
+            let res = type_chars(&mut s, &ch.to_string());
+            let letters: String = res
+                .preedit_text
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .collect();
+            assert_eq!(
+                letters, expected,
+                "preedit after `{expected}`: {:?}",
+                res.preedit_text
+            );
+            assert!(res.consumed, "key `{ch}` must stay inside the IME");
+        }
+        let commit = press_key(&mut s, KeyCode::Return);
+        assert_eq!(commit.commit_text.as_deref(), Some("window"));
+    }
+
+    #[test]
     fn caps_lock_idle_and_composing_and_shift_uppercase() {
         let eng = test_engine();
         let mut s = eng.create_session();
