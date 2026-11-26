@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use zhuo_pinyin::{lookup_syllable, SyllableId};
 
 const SCEL_PY_TABLE_OFFSET: usize = 0x1540;
-const SCEL_WORD_OFFSET: usize = 0x2628;
 
 fn decode_utf16le_zstring(slice: &[u8]) -> String {
     let mut units = Vec::with_capacity(slice.len() / 2);
@@ -37,7 +36,7 @@ fn decode_utf16le_exact(slice: &[u8]) -> Result<String, DictError> {
 
 /// Parses a Sogou `.scel` binary cell dictionary.
 pub fn parse_scel_bytes(data: &[u8]) -> Result<ImportedLexicon, DictError> {
-    if data.len() < SCEL_WORD_OFFSET {
+    if data.len() < SCEL_PY_TABLE_OFFSET + 4 {
         return Err(DictError::InvalidScel("file too small".into()));
     }
     let magic_head = get_u32(data, 0);
@@ -49,30 +48,41 @@ pub fn parse_scel_bytes(data: &[u8]) -> Result<ImportedLexicon, DictError> {
     let title = decode_utf16le_zstring(&data[0x130..0x338]);
     let category = decode_utf16le_zstring(&data[0x338..0x540]);
 
-    // 1. Parse Pinyin index table at 0x1540..0x2628
+    // 1. Parse the pinyin index table that follows the fixed header.
+    //
+    // The table header stores its entry count in the low u16 (`0x019d`/413 for
+    // classic cell dictionaries, `0x01b7`/439 for dictionaries that also index
+    // latin letters). Word blocks start right after the table, which lands on
+    // 0x2628 for classic dictionaries but further out for the 439-entry variant,
+    // so the offset must be derived instead of hardcoded.
     let mut pos = SCEL_PY_TABLE_OFFSET;
     if data.len() < pos + 4 {
         return Err(DictError::InvalidScel("missing pinyin table".into()));
     }
-    // Skip 4-byte table marker (`\x9d\x01\x00\x00` in standard .scel)
+    let declared = get_u16(data, pos) as usize;
     pos += 4;
+    let table_limit = if declared == 0 || declared > 8192 {
+        usize::MAX
+    } else {
+        declared
+    };
     let mut py_map: HashMap<u16, SyllableId> = HashMap::new();
-    while pos + 4 <= SCEL_WORD_OFFSET {
+    let mut parsed_entries = 0usize;
+    while parsed_entries < table_limit && pos + 4 <= data.len() {
         let idx = get_u16(data, pos);
         let py_len = get_u16(data, pos + 2) as usize;
-        pos += 4;
-        if pos + py_len > SCEL_WORD_OFFSET || py_len == 0 {
+        if py_len == 0 || !py_len.is_multiple_of(2) || pos + 4 + py_len > data.len() {
             break;
         }
-        let py_str = decode_utf16le_exact(&data[pos..pos + py_len])?;
+        let py_str = decode_utf16le_exact(&data[pos + 4..pos + 4 + py_len])?;
+        pos += 4 + py_len;
+        parsed_entries += 1;
         if let Some(sid) = lookup_syllable(&py_str) {
             py_map.insert(idx, sid);
         }
-        pos += py_len;
     }
 
-    // 2. Parse word blocks from 0x2628 to EOF
-    pos = SCEL_WORD_OFFSET;
+    // 2. Parse word blocks from the end of the pinyin table to EOF
     let mut entries = Vec::new();
     while pos + 4 <= data.len() {
         let same = get_u16(data, pos) as usize;
@@ -112,7 +122,13 @@ pub fn parse_scel_bytes(data: &[u8]) -> Result<ImportedLexicon, DictError> {
                     entries,
                 });
             }
-            let word = decode_utf16le_exact(&data[pos..pos + word_len])?;
+            let Ok(word) = decode_utf16le_exact(&data[pos..pos + word_len]) else {
+                return Ok(ImportedLexicon {
+                    title,
+                    category,
+                    entries,
+                });
+            };
             pos += word_len;
 
             let ext_len = get_u16(data, pos) as usize;
@@ -158,8 +174,13 @@ mod tests {
         }
     }
 
-    fn build_synthetic_scel(title: &str, category: &str, words: &[(&str, &[&str], u16)]) -> Vec<u8> {
-        let mut buf = vec![0u8; SCEL_WORD_OFFSET];
+    fn build_scel_with_table(
+        title: &str,
+        category: &str,
+        table: &[&str],
+        words: &[(&str, &[&str], u16)],
+    ) -> Vec<u8> {
+        let mut buf = vec![0u8; SCEL_PY_TABLE_OFFSET];
         buf[0..8].copy_from_slice(&[0x40, 0x15, 0x00, 0x00, 0x44, 0x43, 0x53, 0x01]);
 
         let mut t = Vec::new();
@@ -170,26 +191,23 @@ mod tests {
         push_utf16le(&mut c, category);
         buf[0x338..0x338 + c.len()].copy_from_slice(&c);
 
-        // Pinyin table at 0x1540
-        let mut pos = SCEL_PY_TABLE_OFFSET;
-        buf[pos..pos + 4].copy_from_slice(&[0x9D, 0x01, 0x00, 0x00]);
-        pos += 4;
-        let py_list = ["zhuo", "shu", "ru", "fa", "ce", "shi"];
-        for (idx, py) in py_list.iter().enumerate() {
-            buf[pos..pos + 2].copy_from_slice(&(idx as u16).to_le_bytes());
+        // Pinyin table: entry count + reserved u16, then (idx, byte_len, text).
+        buf.extend_from_slice(&(table.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        for (idx, py) in table.iter().enumerate() {
             let mut py_u16 = Vec::new();
             push_utf16le(&mut py_u16, py);
-            buf[pos + 2..pos + 4].copy_from_slice(&(py_u16.len() as u16).to_le_bytes());
-            buf[pos + 4..pos + 4 + py_u16.len()].copy_from_slice(&py_u16);
-            pos += 4 + py_u16.len();
+            buf.extend_from_slice(&(idx as u16).to_le_bytes());
+            buf.extend_from_slice(&(py_u16.len() as u16).to_le_bytes());
+            buf.extend_from_slice(&py_u16);
         }
 
-        // Words at 0x2628
+        // Word blocks follow the table directly.
         for &(word, syls, freq) in words {
             buf.extend_from_slice(&1u16.to_le_bytes());
             buf.extend_from_slice(&((syls.len() * 2) as u16).to_le_bytes());
             for s in syls {
-                let idx = py_list.iter().position(|x| x == s).unwrap() as u16;
+                let idx = table.iter().position(|x| x == s).unwrap() as u16;
                 buf.extend_from_slice(&idx.to_le_bytes());
             }
             let mut w_u16 = Vec::new();
@@ -202,6 +220,10 @@ mod tests {
         }
 
         buf
+    }
+
+    fn build_synthetic_scel(title: &str, category: &str, words: &[(&str, &[&str], u16)]) -> Vec<u8> {
+        build_scel_with_table(title, category, &["zhuo", "shu", "ru", "fa", "ce", "shi"], words)
     }
 
     #[test]
@@ -221,5 +243,31 @@ mod tests {
         assert_eq!(imported.entries[0].word, "卓输入法");
         assert_eq!(imported.entries[0].weight, 888.0);
         assert_eq!(imported.entries[1].word, "测试");
+    }
+
+    #[test]
+    fn extended_pinyin_table_keeps_word_blocks_aligned() {
+        // Dictionaries that also index latin letters carry 439 table entries and
+        // push the word blocks past the classic 0x2628 offset.
+        let table: Vec<String> = (0..500).map(|i| format!("py{i}")).collect();
+        let mut table = table;
+        table.push("zhuo".to_string());
+        table.push("shu".to_string());
+        let table_refs: Vec<&str> = table.iter().map(String::as_str).collect();
+        let raw = build_scel_with_table(
+            "扩展词库",
+            "测试",
+            &table_refs,
+            &[("卓书", &["zhuo", "shu"], 500)],
+        );
+        assert!(
+            raw.len() > 0x2628,
+            "table + words should extend past the classic word offset"
+        );
+        let imported = parse_scel_bytes(&raw).unwrap();
+        assert_eq!(imported.title, "扩展词库");
+        assert_eq!(imported.entries.len(), 1);
+        assert_eq!(imported.entries[0].word, "卓书");
+        assert_eq!(imported.entries[0].weight, 500.0);
     }
 }
