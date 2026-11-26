@@ -131,7 +131,7 @@ flowchart LR
 
 ---
 
-## WP0 — 可信评测基线
+## WP0 — 可信评测基线 (`done`: `b957597`)
 
 **Cyclar：不需要（评测基础设施）**
 
@@ -163,7 +163,7 @@ flowchart LR
 
 ---
 
-## WP1 — Bigram 语言模型
+## WP1 — Bigram 语言模型 (`done`: `7bdecf7`, Cyclar `ZIME-7`)
 
 **Cyclar：需要**（Issue 标题建议：「整句解码引入大规模 bigram 语言模型，提升整句首选准确率」）
 
@@ -201,7 +201,7 @@ flowchart LR
 
 ---
 
-## WP2 — 整句 N-best 候选与调参结构化
+## WP2 — 整句 N-best 候选与调参结构化 (`done`: `05f8168`, Cyclar `ZIME-8`)
 
 **Cyclar：需要**（Issue 标题建议：「整句候选输出前 3 名，提供整句级备选」）
 
@@ -227,7 +227,7 @@ flowchart LR
 
 ---
 
-## WP3 — 用户词库持久化：去主线程化与崩溃安全
+## WP3 — 用户词库持久化：去主线程化与崩溃安全 (`done`: `b0a711f`)
 
 **Cyclar：不需要（技术实现，不改变用户可见行为）**
 
@@ -250,7 +250,7 @@ flowchart LR
 
 ---
 
-## WP4 — Preedit 光标编辑
+## WP4 — Preedit 光标编辑 (`done`: `b8f17ea`, Cyclar `ZIME-9`)
 
 **Cyclar：需要**（Issue 标题建议：「组词串支持左右移动光标并在光标处编辑」）
 
@@ -281,7 +281,7 @@ flowchart LR
 
 ---
 
-## WP5 — 测试覆盖补齐
+## WP5 — 测试覆盖补齐 (`done`: `02e2358`, 121 Rust tests offline `< 20s`)
 
 **Cyclar：不需要**
 
@@ -302,7 +302,7 @@ Rust 单测从 45（18:00 复测；初版 30）提升到 ≥ 120，覆盖核心�
 
 ---
 
-## WP6 — HarmonyOS 可运行
+## WP6 — HarmonyOS 可运行 (`partial`: `6ddde1c`, `hvigorw assembleHap` 通过 & 0 P0/P1, Cyclar `ZIME-11`)
 
 **Cyclar：需要**（Issue 标题建议：「HarmonyOS NEXT 输入法可安装运行（软键盘 + 2-in-1 硬键盘）」）
 
@@ -329,7 +329,7 @@ Rust 单测从 45（18:00 复测；初版 30）提升到 ≥ 120，覆盖核心�
 
 ---
 
-## WP7 — Windows TSF MVP
+## WP7 — Windows TSF MVP (`blocked`: 宿主机无 MSVC/WinSDK, Cyclar `ZIME-10`)
 
 **Cyclar：需要**（Issue 标题建议：「Windows TSF 输入法最小可用版本」）
 
@@ -350,7 +350,7 @@ Rust 单测从 45（18:00 复测；初版 30）提升到 ≥ 120，覆盖核心�
 
 ---
 
-## WP8 — 文档与构建卫生
+## WP8 — 文档与构建卫生 (`done`: WP8 提交)
 
 **Cyclar：不需要**
 
@@ -367,7 +367,7 @@ Rust 单测从 45（18:00 复测；初版 30）提升到 ≥ 120，覆盖核心�
 
 ---
 
-## WP9 — 截图模块对输入法进程的影响评估与隔离
+## WP9 — 截图模块对输入法进程的影响评估与隔离 (`done`: `13d4cf0`)
 
 **Cyclar：不需要（技术评估与稳定性加固，不改变功能范围）**
 

@@ -11,7 +11,7 @@
 - **仿微信截图（可选）**：全局快捷键 `⌃⌥A`（可在偏好设置中修改），拖拽选区或单击高亮窗口，支持矩形 / 椭圆 / 箭头 / 画笔 / 马赛克 / 文字标注、撤销、移动缩放选区；`Enter` 复制到剪贴板、`⌘S` 保存 PNG、`Esc` 取消。截图只在本地处理，首次使用时才申请 macOS“屏幕录制”权限。
 - **零臃肿与零多余权限**：无广告、无弹窗、无账号体系、无后台驻留守护进程、无需辅助功能权限；除用户主动启用的截图外不申请屏幕录制权限，且截图数据永不离开本机。
 
-## 全平台架构
+## 全平台架构与状态
 
 ```text
 +-------------------------------------------------------------------+
@@ -25,9 +25,13 @@
 +-------------------------------------------------------------------+
 ```
 
-- **macOS (`platforms/macos/`)**：生产级原生客户端（`IMKServer` + 毛玻璃候选条 + SwiftUI 偏好设置）。
-- **Windows (`platforms/windows/`)**：同步规划与 TSF 双进程隔离脚手架（AppContainer 安全的 `zhuo_tip.dll` + 命名管道后端 `ZhuoBroker.exe`）。
-- **HarmonyOS NEXT (`platforms/harmonyos/`)**：同步规划与 Stage 模型 `@kit.IMEKit` (`InputMethodExtensionAbility`) + N-API C++ 桥接脚手架（同时适配 2-in-1 硬件键盘与触控软键盘，构建命令 `hvigorw assembleHap`）。
+| 平台 | 模块路径 | 当前状态 | 验证与说明 |
+| :--- | :--- | :--- | :--- |
+| **macOS** | `platforms/macos/` | **可用（生产就绪）** | `IMKServer` + 毛玻璃候选条 + SwiftUI 偏好设置 + 仿微信截图；`build_macos.sh --test` **34/34 XCTests** 通过，`vmmap` 物理足迹 **39.7 MB**，可安装到 `~/Library/Input Methods/ZhuoInput.app` |
+| **HarmonyOS NEXT** | `platforms/harmonyos/` | **partial（可离线编译 HAP，待真机连接与签名）** | `./scripts/build_harmony_ffi.sh` + `hvigorw assembleHap --no-daemon` 离线编译通过（`45 MB` 未签名 HAP），6 维度 `harmony-review` **0 P0 / 0 P1**（见 [harmonyos-review.md](docs/platforms/harmonyos-review.md)）；`hdc list targets` 当前为空且无签名配置 |
+| **Windows** | `platforms/windows/` | **blocked（待 Windows 环境构建验证）** | TSF 双进程脚手架与 FFI 已代码对齐；当前宿主机为 macOS ARM64，无 MSVC / Windows SDK，无法本地编译与 E2E 测试（Cyclar `ZIME-10`） |
+
+> 详情分别参见 [macos-imk.md](docs/platforms/macos-imk.md)、[harmonyos-imekit.md](docs/platforms/harmonyos-imekit.md)、[windows-tsf.md](docs/platforms/windows-tsf.md) 与 [eval.md](docs/eval.md)。
 
 ## 构建、测试与安装（macOS）
 

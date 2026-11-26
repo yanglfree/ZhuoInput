@@ -55,6 +55,44 @@ func generateMenuIconPDF(to path: String) throws {
 
     ctx.endPDFPage()
     ctx.closePDF()
+
+    try normalizeDeterministicPDF(at: path)
+}
+
+func normalizeDeterministicPDF(at path: String) throws {
+    let url = URL(fileURLWithPath: path)
+    var data = try Data(contentsOf: url)
+    // Preserve exact byte length so PDF cross-reference table (`xref`) offsets stay valid.
+    let fixedDate = Data("(D:20260101000000Z00'00')".utf8)
+    let fixedId = Data("<00000000000000000000000000000000>".utf8)
+
+    if let str = String(data: data, encoding: .isoLatin1) {
+        let fullRange = NSRange(str.startIndex..<str.endIndex, in: str)
+        if let dateRegex = try? NSRegularExpression(pattern: "\\(D:\\d{14}Z00'00'\\)") {
+            for match in dateRegex.matches(in: str, range: fullRange) {
+                if let range = Range(match.range, in: str) {
+                    let start = str.distance(from: str.startIndex, to: range.lowerBound)
+                    let count = str.distance(from: range.lowerBound, to: range.upperBound)
+                    if count == fixedDate.count {
+                        data.replaceSubrange(start..<(start + count), with: fixedDate)
+                    }
+                }
+            }
+        }
+        if let idRegex = try? NSRegularExpression(pattern: "<[0-9a-f]{32}>") {
+            for match in idRegex.matches(in: str, range: fullRange) {
+                if let range = Range(match.range, in: str) {
+                    let start = str.distance(from: str.startIndex, to: range.lowerBound)
+                    let count = str.distance(from: range.lowerBound, to: range.upperBound)
+                    if count == fixedId.count {
+                        data.replaceSubrange(start..<(start + count), with: fixedId)
+                    }
+                }
+            }
+        }
+    }
+
+    try data.write(to: url, options: .atomic)
 }
 
 func renderAppIconPNG(size: Int, to url: URL) throws {

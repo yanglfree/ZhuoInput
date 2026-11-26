@@ -57,11 +57,10 @@
 
 ## 4. 验收指标
 
-| 指标 | 目标值 |
-| :--- | :--- |
-| 系统词库规模 | `>= 350,000` 词条（目标 ~420,000） |
-| 黄金测试集整句 Top-1 准确率 | `>= 90%` |
-| 黄金测试集 Top-3 准确率 | `>= 96%` |
-| 单次击键解码 P99 延迟 | `< 1.0 ms`（目标 `< 0.5 ms`） |
-| macOS `ZhuoInput.app` 运行态 RSS 内存 | `< 60 MB`（系统词库零拷贝 `mmap` 共享页） |
-| 隐私与权限 | 无需网络权限、无需辅助功能权限；截图功能首次使用时按需申请屏幕录制权限，截图仅本地处理、永不上传 |
+| 指标 | 目标值 | 当前实测值 |
+| :--- | :--- | :--- |
+| 系统词库规模 | `>= 350,000` 词条（目标 ~420,000） | `566,119` 词条 + `950,090` 条 1-word/2-word Bigram（`.zdict` v1 `42 MB`） |
+| 黄金/盲测整句 Top-1 / Top-3 准确率 | 黄金 `>= 90%` / `>= 96%`；长句盲测持续提升 | `golden_sentences.tsv`: Top-1 `99.06%`；`seed_blind.tsv`: Top-1 `96.67%` / Top-3 `100.00%`；`dev.tsv`: Top-1 `69.87%` / Top-3 `87.09%`；`test.tsv`（`--quiet-misses`）: Top-1 `58.05%` / Top-3 `73.36%`（`.zdict` v1 非神经架构基线见 [eval.md](docs/eval.md)） |
+| 单次逐键解码 P99 延迟 | `< 1.0 ms`（目标 `< 0.5 ms`） | `dev.tsv` P99 `0.716 ms`（P50 `0.248 ms`），`test.tsv` P99 `0.834 ms`（P50 `0.261 ms`） |
+| macOS `ZhuoInput.app` 运行态内存 | `< 60 MB`（系统词库零拷贝 `mmap` 共享页） | `vmmap` 物理足迹 **39.7 MB**（Peak `48.1 MB`，`system.zdict` 干净只读 `mmap` `43.7 MB`，见 [screenshot-impact-report.md](platforms/screenshot-impact-report.md)） |
+| 隐私与权限 | 无需网络权限、无需辅助功能权限；截图功能首次使用时按需申请屏幕录制权限，截图仅本地处理、永不上传 | 已落实并通过 `testLazyPermissionCheckDefersUntilCaptureOrSettings` 回归验证 |
