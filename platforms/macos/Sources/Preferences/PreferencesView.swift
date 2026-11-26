@@ -434,6 +434,9 @@ private struct ScreenshotSettingsView: View {
             }
             .padding(8)
         }
+        .onAppear {
+            coordinator.refreshPermission()
+        }
 
         GroupBox("操作说明") {
             VStack(alignment: .leading, spacing: 4) {

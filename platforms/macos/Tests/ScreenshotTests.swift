@@ -1,5 +1,6 @@
 import Carbon.HIToolbox
 import Cocoa
+import Darwin
 import SwiftUI
 import XCTest
 @testable import ZhuoInput
@@ -539,6 +540,134 @@ final class ScreenshotTests: XCTestCase {
             decode: nil,
             shouldInterpolate: false,
             intent: .defaultIntent
+        )
+    }
+
+    private func currentFootprintBytes() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let kr = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), intPtr, &count)
+            }
+        }
+        return kr == KERN_SUCCESS ? info.phys_footprint : 0
+    }
+
+    @MainActor
+    func testLazyPermissionCheckDefersUntilCaptureOrSettings() {
+        let coordinator = ScreenshotCoordinator.shared
+        // Stop cleanly if previously started in process
+        coordinator.stop()
+        XCTAssertFalse(coordinator.hasCheckedPermission)
+        XCTAssertFalse(coordinator.permissionGranted)
+
+        // Saving unrelated config updates must not probe TCC screen capture access
+        ZhuoEngineBridge.shared.preferences?.saveAndSyncConfig()
+        XCTAssertFalse(coordinator.hasCheckedPermission)
+
+        // Explicit refresh (as invoked on Settings open or hotkey capture) updates the flag
+        coordinator.refreshPermission()
+        XCTAssertTrue(coordinator.hasCheckedPermission)
+    }
+
+    @MainActor
+    func testFiveKOverlaySingleAndRepeatedLifecycleReclaimsMemoryAndIsolatesKeys() throws {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else {
+            throw XCTSkip("No NSScreen available in headless test environment")
+        }
+
+        // Allocate the 5K test bitmap once outside the measured session window so the test helper's
+        // pixel buffer itself doesn't skew session retention measurements, and warm CA once.
+        guard let img5k = makeSolidImage(width: 5120, height: 2880, red: 0.15, green: 0.25, blue: 0.35) else {
+            XCTFail("Failed to allocate 5K CGImage")
+            return
+        }
+        autoreleasepool {
+            let cap = CapturedScreen(
+                image: img5k,
+                pointSize: screen.frame.size,
+                scale: 2.0,
+                displayID: screen.zhuoDisplayID ?? CGMainDisplayID()
+            )
+            let warm = ScreenshotSession(
+                captures: [(screen, cap)],
+                config: ZhuoAppConfig(),
+                onInkChange: { _, _ in },
+                completion: { _ in }
+            )
+            warm.show()
+            warm.finish(.cancelled)
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        let baselineBytes = currentFootprintBytes()
+
+        // 1x 5K capture canvas interaction + Esc key isolation + release
+        autoreleasepool {
+            let cap = CapturedScreen(
+                image: img5k,
+                pointSize: screen.frame.size,
+                scale: 2.0,
+                displayID: screen.zhuoDisplayID ?? CGMainDisplayID()
+            )
+            let delegate = MockScreenshotDelegate()
+            let canvas = ScreenshotCanvasView(
+                screen: screen,
+                captured: cap,
+                state: ScreenshotEditorState(),
+                highlightWindows: false
+            )
+            canvas.delegate = delegate
+            if let esc = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}",
+                isARepeat: false,
+                keyCode: UInt16(kVK_Escape)
+            ) {
+                canvas.keyDown(with: esc)
+            }
+            XCTAssertEqual(delegate.cancelRequests, 1)
+            canvas.releaseResources()
+            XCTAssertNil(canvas.captured)
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        let afterSingleBytes = currentFootprintBytes()
+        let deltaSingleMB = Double(Int64(afterSingleBytes) - Int64(baselineBytes)) / (1024.0 * 1024.0)
+        XCTAssertLessThan(deltaSingleMB, 10.0, "1x 5K canvas lifecycle retained \(deltaSingleMB) MB")
+
+        // 10x repeated 5K ScreenshotSession open/close cycles
+        for _ in 0..<10 {
+            autoreleasepool {
+                let cap = CapturedScreen(
+                    image: img5k,
+                    pointSize: screen.frame.size,
+                    scale: 2.0,
+                    displayID: screen.zhuoDisplayID ?? CGMainDisplayID()
+                )
+                let sess = ScreenshotSession(
+                    captures: [(screen, cap)],
+                    config: ZhuoAppConfig(),
+                    onInkChange: { _, _ in },
+                    completion: { _ in }
+                )
+                sess.show()
+                sess.finish(.cancelled)
+            }
+        }
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        let afterBytes = currentFootprintBytes()
+        let deltaMB = Double(Int64(afterBytes) - Int64(baselineBytes)) / (1024.0 * 1024.0)
+        XCTAssertLessThan(
+            deltaMB,
+            10.0,
+            "10x 5K screenshot session lifecycle retained \(deltaMB) MB above baseline (target < +10 MB)"
         )
     }
 }

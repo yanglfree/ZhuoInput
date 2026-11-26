@@ -23,7 +23,8 @@ public final class ScreenshotCoordinator {
     public private(set) var isCapturing = false
     public private(set) var effectiveShortcut: ScreenshotShortcut?
     public private(set) var registrationWarning: String?
-    public private(set) var permissionGranted = ScreenshotPermission.isGranted
+    public private(set) var permissionGranted = false
+    public private(set) var hasCheckedPermission = false
 
     private var hotKey: ScreenshotHotKey?
     private var session: ScreenshotSession?
@@ -37,7 +38,6 @@ public final class ScreenshotCoordinator {
     // MARK: - Lifecycle
 
     public func start() {
-        refreshPermission()
         reloadHotKey()
 
         guard configObserver == nil else { return }
@@ -47,7 +47,6 @@ public final class ScreenshotCoordinator {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.refreshPermission()
                 self?.reloadHotKeyIfNeeded()
             }
         }
@@ -65,6 +64,7 @@ public final class ScreenshotCoordinator {
     }
 
     public func refreshPermission() {
+        hasCheckedPermission = true
         permissionGranted = ScreenshotPermission.isGranted
     }
 

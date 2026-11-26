@@ -17,15 +17,15 @@ public final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     public weak var delegate: ScreenshotCanvasDelegate?
 
     public let screen: NSScreen
-    public let captured: CapturedScreen
+    public private(set) var captured: CapturedScreen?
     public let state: ScreenshotEditorState
     public let document = ScreenshotDocument()
 
     public private(set) var selection: ScreenshotSelection?
     public var highlightWindows: Bool
 
-    private let screenImage: NSImage
-    private let pixelatedImage: NSImage?
+    private var screenImage: NSImage?
+    private var cachedPixelatedImage: NSImage?
     private let crosshairView = ScreenshotCrosshairView(frame: .zero)
 
     private var windowCandidates: [ScreenshotWindowCandidate] = []
@@ -53,7 +53,7 @@ public final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
         self.state = state
         self.highlightWindows = highlightWindows
         self.screenImage = NSImage(cgImage: captured.image, size: captured.pointSize)
-        self.pixelatedImage = ScreenshotComposer.pixelatedImage(from: captured.image, pointSize: captured.pointSize)
+        self.cachedPixelatedImage = nil
         super.init(frame: NSRect(origin: .zero, size: captured.pointSize))
 
         wantsLayer = true
@@ -71,7 +71,37 @@ public final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+        return nil
+    }
+
+    /// Release high-resolution frame buffers and annotation state promptly on overlay teardown.
+    public func releaseResources() {
+        textField?.removeFromSuperview()
+        textField = nil
+        crosshairView.removeFromSuperview()
+        document.onChange = nil
+        document.removeAll()
+        currentAnnotation = nil
+        selection = nil
+        windowCandidates.removeAll()
+        hoveredWindow = nil
+        screenImage = nil
+        cachedPixelatedImage = nil
+        captured = nil
+        delegate = nil
+        layer?.contents = nil
+        layer?.sublayers?.forEach { $0.contents = nil }
+        wantsLayer = false
+    }
+
+    private func ensurePixelatedImage() -> NSImage? {
+        if let cachedPixelatedImage {
+            return cachedPixelatedImage
+        }
+        guard let captured else { return nil }
+        let generated = ScreenshotComposer.pixelatedImage(from: captured.image, pointSize: captured.pointSize)
+        cachedPixelatedImage = generated
+        return generated
     }
 
     public override var isFlipped: Bool { true }
@@ -152,14 +182,16 @@ public final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     }
 
     public func renderedImage() -> CGImage? {
-        guard let selection, selection.isValid else { return nil }
+        guard let selection, selection.isValid, let captured else { return nil }
+        let needsMosaic = document.annotations.contains(where: { $0.tool == .mosaic })
+        let pixelated = needsMosaic ? ensurePixelatedImage() : cachedPixelatedImage
         return ScreenshotComposer.compose(
             captured: captured.image,
             screenSize: bounds.size,
             selection: selection.rect,
             annotations: document.annotations,
             scale: captured.scale,
-            pixelated: pixelatedImage
+            pixelated: pixelated
         )
     }
 
@@ -171,7 +203,7 @@ public final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     // MARK: - Drawing
 
     public override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current else { return }
+        guard let context = NSGraphicsContext.current, let screenImage else { return }
         context.imageInterpolation = .high
 
         let fullRect = bounds
@@ -198,10 +230,13 @@ public final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
                 respectFlipped: true,
                 hints: [NSImageRep.HintKey.interpolation: NSImageInterpolation.high.rawValue]
             )
+            let needsMosaic = document.annotations.contains(where: { $0.tool == .mosaic })
+                || currentAnnotation?.tool == .mosaic
+            let pixelated = needsMosaic ? ensurePixelatedImage() : nil
             for annotation in document.annotations {
-                annotation.draw(in: fullRect, pixelated: pixelatedImage)
+                annotation.draw(in: fullRect, pixelated: pixelated)
             }
-            currentAnnotation?.draw(in: fullRect, pixelated: pixelatedImage)
+            currentAnnotation?.draw(in: fullRect, pixelated: pixelated)
             NSGraphicsContext.restoreGraphicsState()
 
             drawSelectionChrome(rect: liveRect, showHandles: selection != nil)
@@ -272,7 +307,7 @@ public final class ScreenshotCanvasView: NSView, NSTextFieldDelegate {
     }
 
     private func drawWindowHighlight() {
-        guard highlightWindows, let window = hoveredWindow else { return }
+        guard highlightWindows, let window = hoveredWindow, let screenImage else { return }
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: window.rect).addClip()
         screenImage.draw(

@@ -90,8 +90,15 @@ final class ScreenshotOverlayController: NSObject, ScreenshotCanvasDelegate {
     func close() {
         toolbar?.removeFromSuperview()
         toolbar = nil
-        window.orderOut(nil)
+        canvas.releaseResources()
+        canvas.removeFromSuperview()
+        contentView.layer?.contents = nil
+        contentView.wantsLayer = false
+        window.makeFirstResponder(nil)
         window.contentView = nil
+        window.orderOut(nil)
+        window.close()
+        CATransaction.flush()
     }
 
     func clearSelection() {
@@ -243,7 +250,7 @@ final class ScreenshotSession {
         case cancelled
     }
 
-    private let captures: [(screen: NSScreen, captured: CapturedScreen)]
+    private var captures: [(screen: NSScreen, captured: CapturedScreen)]
     private let config: ZhuoAppConfig
     private let onInkChange: (ScreenshotColor, CGFloat) -> Void
     private let completion: (Result) -> Void
@@ -274,6 +281,7 @@ final class ScreenshotSession {
             overlay.session = self
             overlays.append(overlay)
         }
+        captures.removeAll()
         overlays.forEach { $0.show() }
 
         let mouseLocation = NSEvent.mouseLocation
@@ -291,6 +299,7 @@ final class ScreenshotSession {
     func finish(_ result: Result) {
         guard !hasFinished else { return }
         hasFinished = true
+        captures.removeAll()
         overlays.forEach { $0.close() }
         overlays.removeAll()
         completion(result)
