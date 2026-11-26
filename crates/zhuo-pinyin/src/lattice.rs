@@ -7,6 +7,10 @@ use crate::typo::typo_candidates;
 const TRAILING_PREFIX_PENALTY_Q8: i16 = 380;
 /// Extra cost of speculatively extending a tail that already is a syllable (`fan|ti` -> `fan|tie`).
 const SPECULATIVE_EXTENSION_PENALTY_Q8: i16 = 900;
+/// Penalty for splitting inside a valid syllable before an un-apostrophed zero-initial
+/// `a/o/e` syllable after a vowel (`xi|an` inside `xian`, `yu|e` inside `yue`), while
+/// leaving explicit apostrophes (`xi'an`) and consonant-coda transitions (`fang|an`) unpenalized.
+const VOWEL_HIATUS_PENALTY_Q8: i16 = 220;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MatchKind {
@@ -262,6 +266,28 @@ fn build_full_pinyin_dag(
         }
 
         i += 1;
+    }
+
+    // Penalize un-apostrophed zero-initial `a/o/e` splits that bisect a valid Exact syllable
+    // (`xi|an` inside `xian`, `yu|e` inside `yue`), while leaving explicit `xi'an` unpenalized.
+    let mut spanned_by_exact = vec![false; n + 1];
+    for e in edges.iter() {
+        if e.match_kind == MatchKind::Exact && e.end > e.start + 1 {
+            for flag in &mut spanned_by_exact[(e.start as usize + 1)..(e.end as usize)] {
+                *flag = true;
+            }
+        }
+    }
+    for e in edges.iter_mut() {
+        let s = e.start as usize;
+        if s > 0
+            && matches!(e.match_kind, MatchKind::Exact | MatchKind::Fuzzy)
+            && matches!(bytes[s - 1], b'a' | b'e' | b'i' | b'o' | b'u' | b'v')
+            && matches!(bytes[s], b'a' | b'o' | b'e')
+            && spanned_by_exact[s]
+        {
+            e.penalty_q8 = e.penalty_q8.saturating_add(VOWEL_HIATUS_PENALTY_Q8);
+        }
     }
 
     if enable_typo && !can_reach_end_without_typo(bytes, edges) {
@@ -671,5 +697,30 @@ mod tests {
             .edges
             .iter()
             .any(|e| e.match_kind == MatchKind::Prefix));
+    }
+
+    #[test]
+    fn dag_penalizes_unapostrophed_vowel_hiatus_splits() {
+        let lat = build_syllable_dag("xian", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        let xian = lat
+            .edges
+            .iter()
+            .find(|e| e.start == 0 && e.end == 4 && e.syllable.text() == "xian")
+            .unwrap();
+        let an = lat
+            .edges
+            .iter()
+            .find(|e| e.start == 2 && e.end == 4 && e.syllable.text() == "an")
+            .unwrap();
+        assert_eq!(xian.penalty_q8, 0);
+        assert!(an.penalty_q8 >= VOWEL_HIATUS_PENALTY_Q8);
+
+        let lat_split = build_syllable_dag("xi'an", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        let an_split = lat_split
+            .edges
+            .iter()
+            .find(|e| e.start == 3 && e.end == 5 && e.syllable.text() == "an")
+            .unwrap();
+        assert_eq!(an_split.penalty_q8, 0);
     }
 }

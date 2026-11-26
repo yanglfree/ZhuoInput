@@ -2,17 +2,22 @@ use crate::config::{CharsetMode, EngineConfig};
 use crate::macros::dynamic_macro_candidates;
 use crate::v_mode::evaluate_v_mode;
 use rustc_hash::{FxHashMap, FxHashSet};
-use zhuo_dict::{SystemDict, UserLexicon};
+use std::borrow::Cow;
+use zhuo_dict::{hash_str, hash_two_word_ctx, DictEntryRef, SystemDict, UserLexicon};
 use zhuo_pinyin::{
     build_syllable_dag_with_options, t9_digits_to_dag, MatchKind, SyllableEdge, SyllableId,
     SyllableLattice,
 };
 
-const BEAM_WIDTH: usize = 6;
-const SEGMENT_PENALTY_Q8: i32 = 340;
-const MULTI_CHAR_LEN_BONUS_Q8: i32 = 160;
-const COVERAGE_WEIGHT_PER_BYTE: i32 = 550;
+const BEAM_WIDTH: usize = 8;
+const SEGMENT_PENALTY_Q8: i32 = 880;
+const MULTI_CHAR_LEN_BONUS_Q8: i32 = 140;
+const COVERAGE_WEIGHT_PER_BYTE: i32 = 2200;
 const FULL_SPAN_BONUS_Q8: i32 = 9000;
+const MAX_SYS_BIGRAM_Q8: i32 = 1750;
+const MAX_BACKOFF_BIGRAM_Q8: i32 = 420;
+const MAX_EOS_BIGRAM_Q8: i32 = 360;
+const MAX_EDGE_SYLS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CandidateSource {
@@ -47,23 +52,62 @@ pub struct DecodeOutput {
 }
 
 #[derive(Debug, Clone)]
-struct WordEdge {
-    start: usize,
-    end: usize,
-    word: String,
-    syllables: Vec<SyllableId>,
-    boundaries: Vec<(u16, u16)>,
+struct WordEdge<'a> {
+    start: u16,
+    end: u16,
+    word: Cow<'a, str>,
+    word_hash: u32,
+    first_char_hash: u32,
+    last_char_hash: u32,
+    char_len: u8,
+    syllables: [SyllableId; MAX_EDGE_SYLS],
+    boundaries: [(u16, u16); MAX_EDGE_SYLS],
+    syl_len: u8,
     base_score: i32,
     is_user: bool,
     has_typo: bool,
     has_prefix: bool,
 }
 
+#[inline]
+fn word_hashes(s: &str) -> (u32, u32, u32, u8) {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return (0, 0, 0, 0);
+    };
+    let mut last = first;
+    let mut len = 1u8;
+    for ch in chars {
+        last = ch;
+        len = len.saturating_add(1);
+    }
+    let wh = hash_str(s);
+    if len == 1 {
+        (wh, wh, wh, 1)
+    } else {
+        let mut buf = [0u8; 4];
+        let fh = hash_str(first.encode_utf8(&mut buf));
+        let lh = hash_str(last.encode_utf8(&mut buf));
+        (wh, fh, lh, len)
+    }
+}
+
+impl<'a> WordEdge<'a> {
+    #[inline]
+    fn syllables_slice(&self) -> &[SyllableId] {
+        &self.syllables[..self.syl_len as usize]
+    }
+
+    #[inline]
+    fn boundaries_slice(&self) -> &[(u16, u16)] {
+        &self.boundaries[..self.syl_len as usize]
+    }
+}
+
 #[derive(Debug, Clone)]
-struct BeamState {
+struct BeamPath<'a> {
     score: i32,
-    last_word: String,
-    segments: Vec<WordEdge>,
+    segments: Vec<WordEdge<'a>>,
 }
 
 pub struct LatticeDecoder;
@@ -145,23 +189,23 @@ impl LatticeDecoder {
             best_boundaries = best
                 .segments
                 .iter()
-                .flat_map(|seg| seg.boundaries.iter().copied())
+                .flat_map(|seg| seg.boundaries_slice().iter().copied())
                 .collect();
         }
         for (idx, path) in full_paths.iter().take(3).enumerate() {
             let used_typo = path.segments.iter().any(|s| s.has_typo);
             if path.segments.len() >= 2 && (idx == 0 || used_typo) {
                 let sentence_text: String =
-                    path.segments.iter().map(|s| s.word.as_str()).collect();
+                    path.segments.iter().map(|s| s.word.as_ref()).collect();
                 let syls: Vec<SyllableId> = path
                     .segments
                     .iter()
-                    .flat_map(|s| s.syllables.iter().copied())
+                    .flat_map(|s| s.syllables_slice().iter().copied())
                     .collect();
                 let bnds: Vec<(u16, u16)> = path
                     .segments
                     .iter()
-                    .flat_map(|s| s.boundaries.iter().copied())
+                    .flat_map(|s| s.boundaries_slice().iter().copied())
                     .collect();
                 let rank_adj = match idx {
                     0 => 300,
@@ -189,48 +233,48 @@ impl LatticeDecoder {
         }
 
         // 5. Prefix/Exact words starting at offset 0 (allows progressive selection!)
-        let mut prefix_words: Vec<&WordEdge> = word_edges
+        let mut prefix_words: Vec<&WordEdge<'_>> = word_edges
             .iter()
             .filter(|we| we.start == 0)
             .collect();
         prefix_words.sort_by(|a, b| {
-            let a_full = a.end == raw_tail.len();
-            let b_full = b.end == raw_tail.len();
+            let a_full = a.end as usize == raw_tail.len();
+            let b_full = b.end as usize == raw_tail.len();
             b_full
                 .cmp(&a_full)
-                .then_with(|| b.syllables.len().cmp(&a.syllables.len()))
+                .then_with(|| b.syl_len.cmp(&a.syl_len))
                 .then_with(|| b.base_score.cmp(&a.base_score))
         });
 
         for we in prefix_words.into_iter().take(120) {
             let source = if we.is_user {
                 CandidateSource::UserPhrase
-            } else if we.syllables.len() > 1 {
+            } else if we.syl_len > 1 {
                 CandidateSource::SystemPhrase
             } else {
                 CandidateSource::SingleChar
             };
-            let full_bonus = if we.end == raw_tail.len() {
-                if we.has_prefix && we.syllables.len() >= 3 {
-                    FULL_SPAN_BONUS_Q8 - 250
+            let full_bonus = if we.end as usize == raw_tail.len() {
+                if we.has_prefix && we.syl_len >= 3 {
+                    FULL_SPAN_BONUS_Q8 - SEGMENT_PENALTY_Q8 - 250
                 } else {
-                    FULL_SPAN_BONUS_Q8 + 500
+                    FULL_SPAN_BONUS_Q8 - SEGMENT_PENALTY_Q8 + 400
                 }
             } else {
                 0
             };
             let coverage_bonus = (we.end as i32) * COVERAGE_WEIGHT_PER_BYTE;
-            let len_bonus = (we.syllables.len() as i32) * 180;
+            let len_bonus = (we.syl_len as i32) * 180;
             candidates.push(Candidate {
-                text: we.word.clone(),
+                text: we.word.to_string(),
                 comment: if we.has_typo {
                     "纠错".to_string()
                 } else {
                     String::new()
                 },
-                consumed_bytes: we.end,
-                syllables: we.syllables.clone(),
-                boundaries: we.boundaries.clone(),
+                consumed_bytes: we.end as usize,
+                syllables: we.syllables_slice().to_vec(),
+                boundaries: we.boundaries_slice().to_vec(),
                 score: we.base_score + full_bonus + coverage_bonus + len_bonus,
                 source,
                 has_typo: we.has_typo,
@@ -447,12 +491,12 @@ impl LatticeDecoder {
     }
 }
 
-fn collect_word_edges(
+fn collect_word_edges<'a>(
     lattice: &SyllableLattice,
-    system: &SystemDict,
+    system: &'a SystemDict,
     user: &UserLexicon,
     now_ms: u64,
-) -> Vec<WordEdge> {
+) -> Vec<WordEdge<'a>> {
     let mut by_start: Vec<Vec<&SyllableEdge>> = vec![Vec::new(); lattice.raw_len + 1];
     for e in &lattice.edges {
         if (e.start as usize) < lattice.raw_len {
@@ -460,14 +504,17 @@ fn collect_word_edges(
         }
     }
 
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(lattice.raw_len * 16);
+    let mut sys_buf: Vec<DictEntryRef<'a>> = Vec::with_capacity(24);
+    let mut path_syls: Vec<SyllableId> = Vec::with_capacity(MAX_EDGE_SYLS);
+    let mut path_bnds: Vec<(u16, u16)> = Vec::with_capacity(MAX_EDGE_SYLS);
     for start in 0..lattice.raw_len {
         if by_start[start].is_empty() {
             continue;
         }
         // Enumerate syllable paths of length 1..=5 starting at `start`
-        let mut path_syls: Vec<SyllableId> = Vec::with_capacity(6);
-        let mut path_bnds: Vec<(u16, u16)> = Vec::with_capacity(6);
+        path_syls.clear();
+        path_bnds.clear();
         let mut path_count = 0usize;
         let edge_base = out.len();
         enum_paths(
@@ -487,32 +534,44 @@ fn collect_word_edges(
                     if start == 0 {
                         if lattice.raw_len == 1 { 10 } else { 24 }
                     } else if has_prefix {
-                        1
+                        2
                     } else {
-                        5
+                        16
                     }
                 } else if has_prefix {
                     4
                 } else {
-                    8
+                    12
                 };
-                let sys_entries = system.lookup_exact(syls, limit);
+                system.lookup_exact_into(syls, limit, &mut sys_buf);
+
+                let syl_len = syls.len().min(MAX_EDGE_SYLS);
+                let mut syl_arr = [SyllableId::INVALID; MAX_EDGE_SYLS];
+                syl_arr[..syl_len].copy_from_slice(&syls[..syl_len]);
+                let mut bnd_arr = [(0u16, 0u16); MAX_EDGE_SYLS];
+                bnd_arr[..syl_len].copy_from_slice(&bnds[..syl_len]);
 
                 // Lookup user lexicon first
                 for (uword, uboost) in user.lookup_exact(syls, now_ms) {
-                    let sys_q8 = sys_entries
+                    let sys_q8 = sys_buf
                         .iter()
                         .find(|e| e.word == uword)
                         .map(|e| (e.unigram_q8 as i32) / 4)
                         .unwrap_or(0);
+                    let (word_hash, first_char_hash, last_char_hash, char_len) = word_hashes(&uword);
                     out.push(WordEdge {
-                        start,
-                        end,
-                        word: uword,
-                        syllables: syls.to_vec(),
-                        boundaries: bnds.to_vec(),
+                        start: start as u16,
+                        end: end as u16,
+                        word: Cow::Owned(uword),
+                        word_hash,
+                        first_char_hash,
+                        last_char_hash,
+                        char_len,
+                        syllables: syl_arr,
+                        boundaries: bnd_arr,
+                        syl_len: syl_len as u8,
                         base_score: uboost as i32 + sys_q8 - edge_penalty
-                            + (syls.len() as i32 * MULTI_CHAR_LEN_BONUS_Q8),
+                            + (syl_len as i32 * MULTI_CHAR_LEN_BONUS_Q8),
                         is_user: true,
                         has_typo,
                         has_prefix,
@@ -520,21 +579,28 @@ fn collect_word_edges(
                 }
 
                 // Lookup system dict
-                for entry in sys_entries {
+                let len_bonus = if syl_len > 1 {
+                    (syl_len as i32) * MULTI_CHAR_LEN_BONUS_Q8
+                } else {
+                    0
+                };
+                for &entry in &sys_buf {
                     if user.is_suppressed(entry.word) {
                         continue;
                     }
-                    let len_bonus = if syls.len() > 1 {
-                        (syls.len() as i32) * MULTI_CHAR_LEN_BONUS_Q8
-                    } else {
-                        0
-                    };
+                    let (word_hash, first_char_hash, last_char_hash, char_len) =
+                        word_hashes(entry.word);
                     out.push(WordEdge {
-                        start,
-                        end,
-                        word: entry.word.to_string(),
-                        syllables: syls.to_vec(),
-                        boundaries: bnds.to_vec(),
+                        start: start as u16,
+                        end: end as u16,
+                        word: Cow::Borrowed(entry.word),
+                        word_hash,
+                        first_char_hash,
+                        last_char_hash,
+                        char_len,
+                        syllables: syl_arr,
+                        boundaries: bnd_arr,
+                        syl_len: syl_len as u8,
                         base_score: entry.unigram_q8 as i32 - edge_penalty + len_bonus,
                         is_user: false,
                         has_typo,
@@ -543,11 +609,11 @@ fn collect_word_edges(
                 }
             },
         );
-        if start > 0 && out.len().saturating_sub(edge_base) > 12 {
+        if start > 0 && out.len().saturating_sub(edge_base) > 16 {
             let mut one_syl_prefixes = Vec::new();
             let mut kept = Vec::with_capacity(out.len() - edge_base);
             for we in out.drain(edge_base..) {
-                if we.has_prefix && we.syllables.len() == 1 && we.end == lattice.raw_len {
+                if we.has_prefix && we.syl_len == 1 && we.end as usize == lattice.raw_len {
                     one_syl_prefixes.push(we);
                 } else {
                     kept.push(we);
@@ -638,29 +704,81 @@ fn enum_paths<F>(
     }
 }
 
-fn run_beam_viterbi(
+#[derive(Debug, Clone, Copy)]
+struct PathNode {
+    parent: Option<u32>,
+    edge_idx: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BeamState<'a> {
+    score: i32,
+    last_word: &'a str,
+    last_hash: u32,
+    ctx_pair_hash: u32,
+    last_char_hash: u32,
+    last_char_len: u8,
+    is_bos: bool,
+    node_idx: Option<u32>,
+}
+
+fn reconstruct_segments<'a>(
+    word_edges: &[WordEdge<'a>],
+    nodes: &[PathNode],
+    mut node_idx: Option<u32>,
+) -> Vec<WordEdge<'a>> {
+    let mut segs = Vec::new();
+    while let Some(idx) = node_idx {
+        let node = nodes[idx as usize];
+        segs.push(word_edges[node.edge_idx as usize].clone());
+        node_idx = node.parent;
+    }
+    segs.reverse();
+    segs
+}
+
+fn run_beam_viterbi<'a>(
     lattice: &SyllableLattice,
-    word_edges: &[WordEdge],
-    prev_committed: Option<&str>,
+    word_edges: &'a [WordEdge<'a>],
+    prev_committed: Option<&'a str>,
     system: &SystemDict,
     user: &UserLexicon,
     now_ms: u64,
-) -> Vec<BeamState> {
+) -> Vec<BeamPath<'a>> {
     let n = lattice.raw_len;
-    let mut by_start: Vec<Vec<&WordEdge>> = vec![Vec::new(); n + 1];
-    for we in word_edges {
-        if we.start <= n {
-            by_start[we.start].push(we);
+    let mut by_start: Vec<Vec<u32>> = vec![Vec::new(); n + 1];
+    for (idx, we) in word_edges.iter().enumerate() {
+        let s = we.start as usize;
+        if s <= n {
+            by_start[s].push(idx as u32);
         }
     }
 
-    let mut beams: Vec<Vec<BeamState>> = vec![Vec::new(); n + 1];
+    let bos_hash = hash_str("^");
+    let eos_hash = hash_str("$");
+    let prev_str = prev_committed.unwrap_or("");
+    let (_, _, prev_last_ch_hash, prev_char_len) = word_hashes(prev_str);
+    let init_is_bos = prev_str.is_empty();
+    let init_last_hash = if init_is_bos {
+        bos_hash
+    } else {
+        hash_str(prev_str)
+    };
+
+    let mut nodes: Vec<PathNode> = Vec::with_capacity(n * BEAM_WIDTH * 12);
+    let mut beams: Vec<Vec<BeamState<'a>>> = vec![Vec::new(); n + 1];
     beams[0].push(BeamState {
         score: 0,
-        last_word: prev_committed.unwrap_or("").to_string(),
-        segments: Vec::new(),
+        last_word: prev_str,
+        last_hash: init_last_hash,
+        ctx_pair_hash: 0,
+        last_char_hash: prev_last_ch_hash,
+        last_char_len: prev_char_len,
+        is_bos: init_is_bos,
+        node_idx: None,
     });
 
+    let mut kept_states: Vec<BeamState<'a>> = Vec::with_capacity(BEAM_WIDTH);
     for pos in 0..n {
         if beams[pos].is_empty() {
             continue;
@@ -671,41 +789,99 @@ fn run_beam_viterbi(
             next_pos += 1;
         }
         if next_pos != pos {
-            let cloned = beams[pos].clone();
-            beams[next_pos].extend(cloned);
+            let cur = std::mem::take(&mut beams[pos]);
+            beams[next_pos].extend(cur);
             continue;
         }
 
-        let current_states = std::mem::take(&mut beams[pos]);
-        // Deduplicate & prune current beam
-        let mut best_states = current_states;
-        best_states.sort_by(|a, b| b.score.cmp(&a.score));
-        best_states.truncate(BEAM_WIDTH);
+        let mut raw_states = std::mem::take(&mut beams[pos]);
+        raw_states.sort_by(|a, b| b.score.cmp(&a.score));
+        kept_states.clear();
+        for st in raw_states {
+            if !kept_states
+                .iter()
+                .any(|k| k.last_hash == st.last_hash && k.ctx_pair_hash == st.ctx_pair_hash)
+            {
+                kept_states.push(st);
+                if kept_states.len() >= BEAM_WIDTH {
+                    break;
+                }
+            }
+        }
 
-        for state in &best_states {
-            for &we in &by_start[pos] {
-                let bi_sys = if state.last_word.is_empty() {
+        for state in &kept_states {
+            for &edge_idx in &by_start[pos] {
+                let we = &word_edges[edge_idx as usize];
+                let direct_sys = system.bigram_bonus_hashed(state.last_hash, we.word_hash) as i32;
+                let two_ctx_sys = if state.ctx_pair_hash != 0 {
+                    system.bigram_bonus_hashed(state.ctx_pair_hash, we.word_hash) as i32
+                } else {
+                    0
+                };
+                let bi_sys = if direct_sys != 0 || two_ctx_sys != 0 {
+                    (direct_sys + two_ctx_sys).clamp(-1200, MAX_SYS_BIGRAM_Q8)
+                } else if !state.is_bos && (state.last_char_len >= 2 || we.char_len >= 2) {
+                    let b1 = if state.last_char_len >= 2 {
+                        system.bigram_bonus_hashed(state.last_char_hash, we.word_hash) as i32
+                    } else {
+                        0
+                    };
+                    let b2 = if we.char_len >= 2 {
+                        system.bigram_bonus_hashed(state.last_hash, we.first_char_hash) as i32
+                    } else {
+                        0
+                    };
+                    ((b1.max(b2) * 9) / 16).min(MAX_BACKOFF_BIGRAM_Q8)
+                } else {
+                    0
+                };
+                let eos_bonus = if we.end as usize == n && !we.has_prefix && n >= 6 {
+                    let eos_raw = system.bigram_bonus_hashed(we.word_hash, eos_hash) as i32;
+                    if eos_raw < 0 {
+                        eos_raw.max(-900)
+                    } else {
+                        (eos_raw / 2).min(MAX_EOS_BIGRAM_Q8)
+                    }
+                } else {
+                    0
+                };
+                let bi_usr = if state.is_bos {
                     0
                 } else {
-                    system.bigram_bonus(&state.last_word, &we.word) as i32
+                    user.bigram_bonus(state.last_word, we.word.as_ref(), now_ms) as i32
                 };
-                let bi_usr = if state.last_word.is_empty() {
-                    0
+                let new_score = state.score
+                    + we.base_score
+                    + bi_sys
+                    + eos_bonus
+                    + bi_usr
+                    - SEGMENT_PENALTY_Q8;
+                let new_node_idx = nodes.len() as u32;
+                nodes.push(PathNode {
+                    parent: state.node_idx,
+                    edge_idx,
+                });
+                let next_ctx_hash = if !state.is_bos
+                    && state.last_char_len <= 2
+                    && we.char_len <= 2
+                    && state.last_char_len + we.char_len <= 4
+                {
+                    hash_two_word_ctx(state.last_word, we.word.as_ref())
                 } else {
-                    user.bigram_bonus(&state.last_word, &we.word, now_ms) as i32
+                    0
                 };
-                let new_score =
-                    state.score + we.base_score + bi_sys + bi_usr - SEGMENT_PENALTY_Q8;
-                let mut new_segs = state.segments.clone();
-                new_segs.push(we.clone());
-                beams[we.end].push(BeamState {
+                beams[we.end as usize].push(BeamState {
                     score: new_score,
-                    last_word: we.word.clone(),
-                    segments: new_segs,
+                    last_word: we.word.as_ref(),
+                    last_hash: we.word_hash,
+                    ctx_pair_hash: next_ctx_hash,
+                    last_char_hash: we.last_char_hash,
+                    last_char_len: we.char_len,
+                    is_bos: false,
+                    node_idx: Some(new_node_idx),
                 });
             }
         }
-        beams[pos] = best_states;
     }
 
     let mut finals = std::mem::take(&mut beams[n]);
@@ -714,9 +890,13 @@ fn run_beam_viterbi(
     let mut seen_sentences = FxHashMap::default();
     let mut top = Vec::new();
     for st in finals {
-        let text: String = st.segments.iter().map(|s| s.word.as_str()).collect();
+        let segments = reconstruct_segments(word_edges, &nodes, st.node_idx);
+        let text: String = segments.iter().map(|s| s.word.as_ref()).collect();
         if seen_sentences.insert(text, ()).is_none() {
-            top.push(st);
+            top.push(BeamPath {
+                score: st.score,
+                segments,
+            });
             if top.len() >= 3 {
                 break;
             }

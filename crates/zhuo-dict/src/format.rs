@@ -150,6 +150,27 @@ pub fn hash_str(s: &str) -> u32 {
     h
 }
 
+/// Zero-allocation FNV-1a 32-bit hash for a 2-word left context key `"2:<prev2>|<prev1>"`.
+#[inline]
+pub fn hash_two_word_ctx(prev2: &str, prev1: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for &b in b"2:" {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    for &b in prev2.as_bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h ^= b'|' as u32;
+    h = h.wrapping_mul(0x0100_0193);
+    for &b in prev1.as_bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
 /// FNV-1a 32-bit hash over a syllable sequence.
 #[inline]
 pub fn hash_syllables(syls: &[SyllableId]) -> u32 {

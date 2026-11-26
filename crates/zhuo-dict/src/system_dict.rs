@@ -60,6 +60,9 @@ impl<'a> DictEntryRef<'a> {
 pub struct SystemDict {
     backing: DictBacking,
     header: ZdictHeader,
+    /// In-memory 16-bit prefix index over sorted `bigram_records` (`prev_hash >> 16`).
+    /// Keeps `.zdict` v1 untouched on disk while narrowing every lookup to ~15 contiguous records.
+    bigram_buckets: Vec<u32>,
 }
 
 impl SystemDict {
@@ -85,7 +88,33 @@ impl SystemDict {
         if crc != header.payload_crc32 {
             return Err(DictError::ChecksumMismatch);
         }
-        Ok(Self { backing, header })
+        let total_bigrams = header.bigram_count as usize;
+        let bigrams_end = header.bigrams_offset as usize + total_bigrams * BIGRAM_RECORD_SIZE;
+        if bigrams_end > expected_end {
+            return Err(DictError::Truncated);
+        }
+        let mut bigram_buckets = vec![0u32; 65_537];
+        if total_bigrams > 0 {
+            let base = header.bigrams_offset as usize;
+            let mut cur_bucket = 0usize;
+            for idx in 0..total_bigrams {
+                let prev_hash = get_u32(buf, base + idx * BIGRAM_RECORD_SIZE);
+                let b = (prev_hash >> 16) as usize;
+                while cur_bucket < b {
+                    cur_bucket += 1;
+                    bigram_buckets[cur_bucket] = idx as u32;
+                }
+            }
+            while cur_bucket < 65_536 {
+                cur_bucket += 1;
+                bigram_buckets[cur_bucket] = total_bigrams as u32;
+            }
+        }
+        Ok(Self {
+            backing,
+            header,
+            bigram_buckets,
+        })
     }
 
     pub fn entry_count(&self) -> u32 {
@@ -149,17 +178,43 @@ impl SystemDict {
     }
 
     pub fn lookup_exact(&self, syls: &[SyllableId], limit: usize) -> Vec<DictEntryRef<'_>> {
-        if syls.is_empty() {
-            return Vec::new();
+        let mut out = Vec::new();
+        self.lookup_exact_into(syls, limit, &mut out);
+        out
+    }
+
+    pub fn lookup_exact_into<'a>(
+        &'a self,
+        syls: &[SyllableId],
+        limit: usize,
+        out: &mut Vec<DictEntryRef<'a>>,
+    ) {
+        out.clear();
+        if syls.is_empty() || limit == 0 {
+            return;
         }
         if syls.len() == 1 {
-            return self.lookup_single(syls[0], limit);
+            let idx = syls[0].0 as usize;
+            if idx == 0 || idx >= SINGLE_SYL_SLOTS {
+                return;
+            }
+            let buf = self.bytes();
+            let slot_off = self.header.single_offset as usize + idx * 8;
+            let start = get_u32(buf, slot_off);
+            let count = get_u32(buf, slot_off + 4);
+            let take = (count as usize).min(limit);
+            for i in 0..take {
+                if let Some(entry) = self.get_entry(start + i as u32) {
+                    out.push(entry);
+                }
+            }
+            return;
         }
         let target_key = (syls[0].0, syls.len() as u8, hash_syllables(syls));
         let buf = self.bytes();
         let total = self.header.multi_bucket_count as usize;
         if total == 0 {
-            return Vec::new();
+            return;
         }
         let base = self.header.multi_offset as usize;
 
@@ -176,16 +231,15 @@ impl SystemDict {
             }
         }
         if lo >= total {
-            return Vec::new();
+            return;
         }
         let off = base + lo * MULTI_RECORD_SIZE;
         let k = (get_u16(buf, off), buf[off + 2], get_u32(buf, off + 4));
         if k != target_key {
-            return Vec::new();
+            return;
         }
         let start = get_u32(buf, off + 8);
         let count = get_u32(buf, off + 12) as usize;
-        let mut out = Vec::with_capacity(count.min(limit));
         for i in 0..count {
             if let Some(e) = self.get_entry(start + i as u32) {
                 if e.matches_syllables(syls) {
@@ -196,7 +250,6 @@ impl SystemDict {
                 }
             }
         }
-        out
     }
 
     pub fn lookup_initials(&self, initials: &[u8], limit: usize) -> Vec<DictEntryRef<'_>> {
@@ -241,15 +294,23 @@ impl SystemDict {
     }
 
     pub fn bigram_bonus(&self, prev: &str, curr: &str) -> i16 {
-        let total = self.header.bigram_count as usize;
-        if total == 0 || prev.is_empty() || curr.is_empty() {
+        if prev.is_empty() || curr.is_empty() {
             return 0;
         }
-        let target = (hash_str(prev), hash_str(curr));
+        self.bigram_bonus_hashed(hash_str(prev), hash_str(curr))
+    }
+
+    pub fn bigram_bonus_hashed(&self, prev_hash: u32, curr_hash: u32) -> i16 {
+        let total = self.header.bigram_count as usize;
+        if total == 0 || prev_hash == 0 || curr_hash == 0 {
+            return 0;
+        }
+        let target = (prev_hash, curr_hash);
         let buf = self.bytes();
         let base = self.header.bigrams_offset as usize;
-        let mut lo = 0usize;
-        let mut hi = total;
+        let bucket = (prev_hash >> 16) as usize;
+        let mut lo = self.bigram_buckets[bucket] as usize;
+        let mut hi = (self.bigram_buckets[bucket + 1] as usize).min(total);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let off = base + mid * BIGRAM_RECORD_SIZE;

@@ -22,6 +22,8 @@ pub struct RawWordEntry {
 #[derive(Debug, Default)]
 pub struct DictBuilder {
     entries: Vec<RawWordEntry>,
+    curated_entries: Vec<RawWordEntry>,
+    corpus_unigrams: FxHashMap<String, f64>,
     bigrams: Vec<(String, String, f64)>,
     s2t_chars: FxHashMap<char, char>,
     s2t_phrases: FxHashMap<String, String>,
@@ -34,6 +36,26 @@ impl DictBuilder {
 
     pub fn add_entries<I: IntoIterator<Item = RawWordEntry>>(&mut self, iter: I) {
         self.entries.extend(iter);
+    }
+
+    pub fn add_curated_entries<I: IntoIterator<Item = RawWordEntry>>(&mut self, iter: I) {
+        self.curated_entries.extend(iter);
+    }
+
+    pub fn add_corpus_unigrams<I: IntoIterator<Item = (String, f64)>>(&mut self, iter: I) {
+        for (word, weight) in iter {
+            if word.is_empty() || !weight.is_finite() || weight <= 0.0 {
+                continue;
+            }
+            self.corpus_unigrams
+                .entry(word)
+                .and_modify(|cur| {
+                    if weight > *cur {
+                        *cur = weight;
+                    }
+                })
+                .or_insert(weight);
+        }
     }
 
     pub fn add_bigrams<I: IntoIterator<Item = (String, String, f64)>>(&mut self, iter: I) {
@@ -55,7 +77,10 @@ impl DictBuilder {
     pub fn build_bytes(self) -> Result<Vec<u8>, DictError> {
         // 1. Deduplicate (word, syllables) keeping max weight
         let mut dedup: FxHashMap<(String, Vec<SyllableId>), f64> =
-            FxHashMap::with_capacity_and_hasher(self.entries.len(), Default::default());
+            FxHashMap::with_capacity_and_hasher(
+                self.entries.len() + self.curated_entries.len(),
+                Default::default(),
+            );
         for e in self.entries {
             if e.word.is_empty() || e.syllables.is_empty() || e.syllables.len() > 16 {
                 continue;
@@ -70,6 +95,76 @@ impl DictBuilder {
                     }
                 })
                 .or_insert(w);
+        }
+
+        // Recalibrate base weights from corpus unigrams when provided, preserving
+        // polyphonic reading ratios per word (e.g. `的 de/di`).
+        if !self.corpus_unigrams.is_empty() {
+            let mut word_base_sum: FxHashMap<String, f64> =
+                FxHashMap::with_capacity_and_hasher(dedup.len(), Default::default());
+            let mut uncalibrated_max = 1.0_f64;
+            for ((word, _), &w) in &dedup {
+                uncalibrated_max = uncalibrated_max.max(w);
+                *word_base_sum.entry(word.clone()).or_insert(0.0) += w;
+            }
+            let max_corpus = self
+                .corpus_unigrams
+                .values()
+                .copied()
+                .fold(1.0_f64, f64::max);
+            let uncalibrated_scale = (max_corpus / uncalibrated_max) * 0.08;
+            for ((word, syls), w) in &mut dedup {
+                // Only replace 1..=2 syllable weights from corpus unigrams; 3+ syllable entries
+                // keep their curated dictionary balance so corpus segmentation never inverts
+                // compositional pairs like `他是一个` vs `它是一个`.
+                if syls.len() <= 2 {
+                    if let Some(&target_w) = self.corpus_unigrams.get(word) {
+                        let base_sum = word_base_sum.get(word).copied().unwrap_or(0.0);
+                        if base_sum > 0.0 {
+                            *w = (target_w * (*w / base_sum)).max(1.0);
+                        } else {
+                            *w = target_w.max(1.0);
+                        }
+                        continue;
+                    }
+                }
+                *w = (*w * uncalibrated_scale).max(1.0);
+            }
+        }
+
+        if !self.curated_entries.is_empty() {
+            let recalibrated_max = dedup.values().copied().fold(1.0_f64, f64::max);
+            let curated_max = self
+                .curated_entries
+                .iter()
+                .map(|e| e.weight.max(1.0))
+                .fold(1.0_f64, f64::max);
+            let has_corpus = !self.corpus_unigrams.is_empty();
+            let curated_scale = if !has_corpus {
+                1.0
+            } else {
+                (recalibrated_max / curated_max) * 0.02
+            };
+            for e in self.curated_entries {
+                if e.word.is_empty() || e.syllables.is_empty() || e.syllables.len() > 16 {
+                    continue;
+                }
+                let is_single = e.syllables.len() == 1;
+                let key = (e.word, e.syllables);
+                // Never override corpus-calibrated 1-char weights with static seed weights.
+                if has_corpus && is_single && dedup.contains_key(&key) {
+                    continue;
+                }
+                let w = (e.weight.max(1.0) * curated_scale).max(1.0);
+                dedup
+                    .entry(key)
+                    .and_modify(|cur| {
+                        if w > *cur {
+                            *cur = w;
+                        }
+                    })
+                    .or_insert(w);
+            }
         }
 
         let max_weight = dedup
@@ -200,15 +295,23 @@ impl DictBuilder {
                 .then_with(|| a.1.cmp(&b.1))
         });
 
-        // 5. Build Bigrams
+        // 5. Build Bigrams (signed Q8 bonuses/penalties, keeping max positive or negative override)
         let mut bigram_map: FxHashMap<(u32, u32), i16> = FxHashMap::default();
         for (prev, curr, w) in self.bigrams {
-            let bonus = (w.max(1.0).ln() * 90.0).round().clamp(40.0, 900.0) as i16;
+            if prev.is_empty() || curr.is_empty() || !w.is_finite() {
+                continue;
+            }
+            let bonus = w.round().clamp(-16384.0, i16::MAX as f64) as i16;
+            if bonus == 0 {
+                continue;
+            }
             let k = (hash_str(&prev), hash_str(&curr));
             bigram_map
                 .entry(k)
                 .and_modify(|cur| {
-                    if bonus > *cur {
+                    if (bonus < 0 && (*cur >= 0 || bonus < *cur))
+                        || (bonus > 0 && *cur > 0 && bonus > *cur)
+                    {
                         *cur = bonus;
                     }
                 })
@@ -453,5 +556,97 @@ mod tests {
 
         assert!(dict.bigram_bonus("今天", "天气") > 0);
         assert_eq!(dict.convert_s2t("头发以后"), "頭髮以後");
+    }
+
+    #[test]
+    fn bigram_builder_merges_duplicates_clamps_i16_and_skips_empty_prev() {
+        let mut b = DictBuilder::new();
+        b.add_entries([RawWordEntry {
+            word: "测试".into(),
+            syllables: vec![lookup_syllable("ce").unwrap(), lookup_syllable("shi").unwrap()],
+            weight: 1000.0,
+        }]);
+        b.add_bigrams([
+            ("".into(), "天气".into(), 500.0),
+            ("今天".into(), "".into(), 500.0),
+            ("今天".into(), "天气".into(), 120.0),
+            ("今天".into(), "天气".into(), 650.0),
+            ("今天".into(), "下雨".into(), 999_999.0),
+            ("无效".into(), "零分".into(), 0.0),
+            ("把".into(), "$".into(), -900.0),
+            ("超级".into(), "负分".into(), -999_999.0),
+        ]);
+
+        let dict = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        assert_eq!(dict.bigram_count(), 4);
+        assert_eq!(dict.bigram_bonus("今天", "天气"), 650);
+        assert_eq!(dict.bigram_bonus("今天", "下雨"), i16::MAX);
+        assert_eq!(dict.bigram_bonus("", "天气"), 0);
+        assert_eq!(dict.bigram_bonus("无效", "零分"), 0);
+        assert_eq!(dict.bigram_bonus("把", "$"), -900);
+        assert_eq!(dict.bigram_bonus("超级", "负分"), -16384);
+    }
+
+    #[test]
+    fn corpus_unigrams_preserve_polyphonic_ratios_and_curated_fallback() {
+        let mut b = DictBuilder::new();
+        b.add_entries([
+            RawWordEntry {
+                word: "的".into(),
+                syllables: vec![lookup_syllable("de").unwrap()],
+                weight: 900.0,
+            },
+            RawWordEntry {
+                word: "的".into(),
+                syllables: vec![lookup_syllable("di").unwrap()],
+                weight: 100.0,
+            },
+            RawWordEntry {
+                word: "优点".into(),
+                syllables: vec![lookup_syllable("you").unwrap(), lookup_syllable("dian").unwrap()],
+                weight: 500_000.0,
+            },
+            RawWordEntry {
+                word: "有点".into(),
+                syllables: vec![lookup_syllable("you").unwrap(), lookup_syllable("dian").unwrap()],
+                weight: 500_000.0,
+            },
+        ]);
+        b.add_curated_entries([RawWordEntry {
+            word: "卓输入法".into(),
+            syllables: vec![
+                lookup_syllable("zhuo").unwrap(),
+                lookup_syllable("shu").unwrap(),
+                lookup_syllable("ru").unwrap(),
+                lookup_syllable("fa").unwrap(),
+            ],
+            weight: 200_000.0,
+        }]);
+        b.add_corpus_unigrams([
+            ("的".into(), 10_000_000.0),
+            ("有点".into(), 1_000_000.0),
+            ("优点".into(), 100_000.0),
+        ]);
+
+        let dict = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let de = dict.lookup_exact(&[lookup_syllable("de").unwrap()], 4);
+        let di = dict.lookup_exact(&[lookup_syllable("di").unwrap()], 4);
+        assert!(de[0].unigram_q8 > di[0].unigram_q8);
+        let youdian = dict.lookup_exact(
+            &[lookup_syllable("you").unwrap(), lookup_syllable("dian").unwrap()],
+            4,
+        );
+        assert_eq!(youdian[0].word, "有点");
+        assert_eq!(youdian[1].word, "优点");
+        let zhuo = dict.lookup_exact(
+            &[
+                lookup_syllable("zhuo").unwrap(),
+                lookup_syllable("shu").unwrap(),
+                lookup_syllable("ru").unwrap(),
+                lookup_syllable("fa").unwrap(),
+            ],
+            4,
+        );
+        assert_eq!(zhuo[0].word, "卓输入法");
     }
 }

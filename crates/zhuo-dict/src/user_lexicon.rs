@@ -273,7 +273,7 @@ impl UserLexicon {
     }
 
     pub fn lookup_exact(&self, syllables: &[SyllableId], now_ms: u64) -> Vec<(String, i16)> {
-        if syllables.is_empty() {
+        if syllables.is_empty() || self.by_syl.is_empty() {
             return Vec::new();
         }
         let key = syllables_to_key(syllables);
@@ -295,6 +295,9 @@ impl UserLexicon {
     }
 
     pub fn lookup_initials(&self, initials: &[u8], now_ms: u64, limit: usize) -> Vec<(String, i16)> {
+        if self.by_initials.is_empty() {
+            return Vec::new();
+        }
         let Ok(ikey) = std::str::from_utf8(initials) else {
             return Vec::new();
         };
