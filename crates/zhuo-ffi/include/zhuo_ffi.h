@@ -14,7 +14,8 @@ typedef struct ZhuoSession ZhuoSession;
 typedef enum ZhuoPlatform {
     ZHUO_PLATFORM_MACOS = 0,
     ZHUO_PLATFORM_WINDOWS = 1,
-    ZHUO_PLATFORM_HARMONY = 2
+    ZHUO_PLATFORM_HARMONY = 2,
+    ZHUO_PLATFORM_MOBILE = 3
 } ZhuoPlatform;
 
 typedef enum ZhuoKeyEventKind {
@@ -113,6 +114,36 @@ bool zhuo_session_toggle_input_mode(ZhuoSession* session, ZhuoKeyResult* out_res
 bool zhuo_session_toggle_charset(ZhuoSession* session, ZhuoKeyResult* out_result);
 bool zhuo_session_toggle_punctuation(ZhuoSession* session, ZhuoKeyResult* out_result);
 void zhuo_session_set_t9(ZhuoSession* session, bool enabled);
+
+uint32_t zhuo_session_total_candidates(const ZhuoSession* session);
+const ZhuoCandidateC* zhuo_session_peek_candidates(
+    ZhuoSession* session,
+    uint32_t offset,
+    uint32_t limit,
+    uint32_t* out_count
+);
+bool zhuo_session_select_candidate_at(
+    ZhuoSession* session,
+    uint32_t global_index,
+    ZhuoKeyResult* out_result
+);
+bool zhuo_session_suppress_candidate_at(
+    ZhuoSession* session,
+    uint32_t global_index,
+    ZhuoKeyResult* out_result
+);
+bool zhuo_session_move_caret(
+    ZhuoSession* session,
+    int32_t delta,
+    bool by_syllable,
+    ZhuoKeyResult* out_result
+);
+char* zhuo_session_get_t9_syllables_json(const ZhuoSession* session);
+bool zhuo_session_filter_t9_syllable(
+    ZhuoSession* session,
+    const char* syllable,
+    ZhuoKeyResult* out_result
+);
 
 #ifdef __cplusplus
 }

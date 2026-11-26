@@ -120,7 +120,20 @@ pub fn from_windows_vk(vk: u32, unicode: u32) -> KeyCode {
                     return KeyCode::Char(ch);
                 }
             }
-            KeyCode::Unknown(vk)
+            // Fallback when modifier chords (e.g. Ctrl+Shift+F, Ctrl+.) yield control chars or 0.
+            match vk {
+                0x41..=0x5A => KeyCode::Char((vk as u8 + 32) as char),
+                0x30..=0x39 => KeyCode::Char(vk as u8 as char),
+                0xBE => KeyCode::Char('.'),
+                0xBC => KeyCode::Char(','),
+                0xBD => KeyCode::Char('-'),
+                0xBB => KeyCode::Char('='),
+                0xDB => KeyCode::Char('['),
+                0xDD => KeyCode::Char(']'),
+                0xBA => KeyCode::Char(';'),
+                0xDE => KeyCode::Char('\''),
+                _ => KeyCode::Unknown(vk),
+            }
         }
     }
 }
@@ -155,6 +168,36 @@ pub fn from_harmony_keycode(code: i32, unicode: u32) -> KeyCode {
                 }
             }
             KeyCode::Unknown(code as u32)
+        }
+    }
+}
+
+/// Translate mobile virtual/touch key codes (`ZHUO_PLATFORM_MOBILE = 3`) + Unicode scalar into `KeyCode`.
+pub fn from_mobile_keycode(code: u32, unicode: u32) -> KeyCode {
+    match code {
+        1 => KeyCode::Backspace,
+        2 => KeyCode::Delete,
+        3 => KeyCode::Return,
+        4 => KeyCode::Escape,
+        5 => KeyCode::Tab,
+        6 => KeyCode::Space,
+        7 => KeyCode::Left,
+        8 => KeyCode::Right,
+        9 => KeyCode::Up,
+        10 => KeyCode::Down,
+        11 => KeyCode::Home,
+        12 => KeyCode::End,
+        13 => KeyCode::PageUp,
+        14 => KeyCode::PageDown,
+        15 => KeyCode::ShiftLeft,
+        16 => KeyCode::CapsLock,
+        _ => {
+            if let Some(ch) = char::from_u32(unicode) {
+                if !ch.is_control() {
+                    return KeyCode::Char(ch);
+                }
+            }
+            KeyCode::Unknown(code)
         }
     }
 }

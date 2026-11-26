@@ -477,6 +477,12 @@ pub fn t9_digits_to_dag(digits: &str, fuzzy: FuzzyFlags) -> SyllableLattice {
         );
     }
 
+    let apostrophes: Vec<usize> = bytes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &b)| (b == b'\'').then_some(idx))
+        .collect();
+
     edges.sort_by_key(|e| (e.start, e.end, e.syllable.0, e.penalty_q8));
     edges.dedup_by_key(|e| (e.start, e.end, e.syllable.0));
 
@@ -485,7 +491,7 @@ pub fn t9_digits_to_dag(digits: &str, fuzzy: FuzzyFlags) -> SyllableLattice {
         clean_chars: digits.to_string(),
         edges,
         abbrev_edges,
-        apostrophes: Vec::new(),
+        apostrophes,
         is_t9: true,
     }
 }
@@ -803,6 +809,21 @@ mod tests {
 
         let lat = t9_digits_to_dag("0164", FuzzyFlags::empty());
         assert!(!lat.edges_from(2).collect::<Vec<_>>().is_empty());
+
+        let split = t9_digits_to_dag("94'26", FuzzyFlags::empty());
+        assert_eq!(split.apostrophes, vec![2]);
+        assert!(split
+            .edges
+            .iter()
+            .any(|e| e.start == 0 && e.end == 2 && e.syllable.text() == "xi"));
+        assert!(split
+            .edges
+            .iter()
+            .any(|e| e.start == 3 && e.end == 5 && e.syllable.text() == "an"));
+        assert!(!split
+            .edges
+            .iter()
+            .any(|e| e.syllable.text() == "xian"));
     }
 
     #[test]

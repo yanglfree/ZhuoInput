@@ -400,6 +400,9 @@ impl LatticeDecoder {
         let mut seen = FxHashSet::default();
         let mut deduped = Vec::with_capacity(candidates.len().min(64));
         for mut c in candidates {
+            if user.is_suppressed(&c.text) {
+                continue;
+            }
             if config.charset == CharsetMode::Traditional
                 && !matches!(c.source, CandidateSource::VMode | CandidateSource::Macro | CandidateSource::RawAscii)
             {

@@ -12,7 +12,7 @@ pub use config::{
 };
 pub use decoder::{Candidate, CandidateSource, DecoderTuning, LatticeDecoder};
 pub use keymap::{
-    from_harmony_keycode, from_macos_keycode, from_windows_vk, KeyCode, KeyEvent, KeyEventKind,
-    Modifiers,
+    from_harmony_keycode, from_macos_keycode, from_mobile_keycode, from_windows_vk, KeyCode,
+    KeyEvent, KeyEventKind, Modifiers,
 };
 pub use session::{CandidateView, InputSession, KeyOutcome, ZhuoEngineCore};

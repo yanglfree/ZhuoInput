@@ -20,7 +20,7 @@ use zhuo_dict::{
     import_auto_file, parse_custom_phrases, DictError, ImportedLexicon, SystemDict, UserLexicon,
     UserLexiconStats,
 };
-use zhuo_pinyin::SyllableId;
+use zhuo_pinyin::{t9_digits_to_dag, SyllableId};
 
 #[derive(Debug, Clone)]
 pub struct CandidateView {
@@ -221,6 +221,7 @@ pub struct InputSession {
     last_ts_ms: u64,
     last_tz_offset: i16,
     is_t9: bool,
+    t9_syllable_filter: Option<String>,
 }
 
 impl InputSession {
@@ -243,6 +244,7 @@ impl InputSession {
             last_ts_ms: 0,
             last_tz_offset: 0,
             is_t9: false,
+            t9_syllable_filter: None,
         }
     }
 
@@ -258,7 +260,12 @@ impl InputSession {
     pub fn on_activate(&mut self, app_id: &str) -> KeyOutcome {
         self.active_app_id = app_id.to_string();
         let cfg = read_lock(&self.engine.config).clone();
-        if cfg.ascii_default_apps.iter().any(|id| id == app_id) {
+        let base = app_id.rsplit(['/', '\\']).next().unwrap_or(app_id);
+        if cfg
+            .ascii_default_apps
+            .iter()
+            .any(|id| id == app_id || (!base.is_empty() && id.eq_ignore_ascii_case(base)))
+        {
             self.input_mode = InputMode::Ascii;
         } else {
             self.input_mode = InputMode::Chinese;
@@ -292,6 +299,7 @@ impl InputSession {
         self.candidates.clear();
         self.best_boundaries.clear();
         self.highlighted = 0;
+        self.t9_syllable_filter = None;
     }
 
     fn clamp_caret(&mut self) {
@@ -473,6 +481,96 @@ impl InputSession {
         let page = self.highlighted / page_size;
         let abs_idx = page * page_size + index_in_page;
         self.commit_candidate_at(abs_idx)
+    }
+
+    pub fn total_candidates(&self) -> usize {
+        self.candidates.len()
+    }
+
+    pub fn candidates_range(&self, offset: usize, limit: usize) -> &[Candidate] {
+        if offset >= self.candidates.len() || limit == 0 {
+            return &[];
+        }
+        let end = offset.saturating_add(limit).min(self.candidates.len());
+        &self.candidates[offset..end]
+    }
+
+    pub fn select_candidate_global(&mut self, abs_idx: usize) -> KeyOutcome {
+        self.commit_candidate_at(abs_idx)
+    }
+
+    pub fn suppress_candidate_global(&mut self, abs_idx: usize) -> KeyOutcome {
+        if let Some(cand) = self.candidates.get(abs_idx).cloned() {
+            write_lock(&self.engine.user_lexicon).suppress_word(&cand.text);
+            self.redecode();
+            return self.build_outcome(true, None, Some(format!("已删:{}", cand.text)));
+        }
+        self.build_outcome(false, None, None)
+    }
+
+    pub fn move_caret(&mut self, delta: i32, by_syllable: bool) -> KeyOutcome {
+        if self.is_empty() || delta == 0 {
+            return self.build_outcome(!self.is_empty(), None, None);
+        }
+        let is_shuangpin = read_lock(&self.engine.config).pinyin_schema.is_shuangpin();
+        let steps = delta.unsigned_abs();
+        for _ in 0..steps {
+            if delta < 0 {
+                if by_syllable {
+                    self.move_caret_syllable_left(is_shuangpin);
+                } else {
+                    self.move_caret_char_left();
+                }
+            } else if by_syllable {
+                self.move_caret_syllable_right(is_shuangpin);
+            } else {
+                self.move_caret_char_right();
+            }
+        }
+        self.build_outcome(true, None, None)
+    }
+
+    pub fn t9_syllables(&self) -> Vec<String> {
+        if !self.is_t9 || self.raw_input.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<String> = Vec::new();
+        for cand in &self.candidates {
+            if let Some(first_syl) = cand.syllables.first() {
+                let text = first_syl.text();
+                if !out.iter().any(|s| s == text) {
+                    out.push(text.to_string());
+                }
+            }
+        }
+        let cfg = read_lock(&self.engine.config);
+        let lower = self.raw_input.to_ascii_lowercase();
+        let lattice = t9_digits_to_dag(&lower, cfg.fuzzy_flags);
+        for edge in lattice.edges_from(0) {
+            let text = edge.syllable.text();
+            if !out.iter().any(|s| s == text) {
+                out.push(text.to_string());
+            }
+        }
+        out
+    }
+
+    pub fn filter_t9_syllable(&mut self, syllable: Option<&str>) -> KeyOutcome {
+        if !self.is_t9 || self.raw_input.is_empty() {
+            self.t9_syllable_filter = None;
+            return self.build_outcome(false, None, None);
+        }
+        let next = syllable
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        if next == self.t9_syllable_filter {
+            self.t9_syllable_filter = None;
+        } else {
+            self.t9_syllable_filter = next;
+        }
+        self.redecode();
+        self.build_outcome(true, None, None)
     }
 
     pub fn step_page(&mut self, forward: bool) -> KeyOutcome {
@@ -731,6 +829,7 @@ impl InputSession {
         // 5. While composing
         match event.key {
             KeyCode::Backspace => {
+                self.t9_syllable_filter = None;
                 if self.raw_input.len() <= 1 && self.locked_segments.is_empty() && !self.is_empty() {
                     self.note_rejected_composition();
                 }
@@ -763,6 +862,7 @@ impl InputSession {
                 self.build_outcome(true, None, None)
             }
             KeyCode::Delete => {
+                self.t9_syllable_filter = None;
                 self.clamp_caret();
                 if self.caret < self.raw_input.len() {
                     self.raw_input.remove(self.caret);
@@ -831,6 +931,21 @@ impl InputSession {
             KeyCode::Char('-' | '[') => self.step_page(false),
             KeyCode::Char('=' | ']') => self.step_page(true),
             KeyCode::Char(ch) if ('1'..='9').contains(&ch) => {
+                if self.is_t9 {
+                    if ('2'..='9').contains(&ch) {
+                        self.t9_syllable_filter = None;
+                        self.insert_raw_char(ch);
+                        self.redecode();
+                        return self.build_outcome(true, None, None);
+                    }
+                    // '1' acts as explicit syllable separator in T9 composition
+                    if !self.raw_input.is_empty() && !self.raw_input.ends_with('\'') {
+                        self.t9_syllable_filter = None;
+                        self.insert_raw_char('\'');
+                        self.redecode();
+                    }
+                    return self.build_outcome(true, None, None);
+                }
                 // In v-mode, digits belong to the expression/number!
                 if self.is_v_mode_active() {
                     self.insert_raw_char(ch);
@@ -928,6 +1043,25 @@ impl InputSession {
         self.best_boundaries = decoded.best_boundaries;
         self.highlighted = 0;
         self.apply_rejection_penalties();
+        if self.is_t9 {
+            if let Some(ref filter_syl) = self.t9_syllable_filter {
+                let mut matched = Vec::with_capacity(self.candidates.len());
+                let mut rest = Vec::with_capacity(self.candidates.len());
+                for cand in self.candidates.drain(..) {
+                    if cand
+                        .syllables
+                        .first()
+                        .is_some_and(|s| s.text() == filter_syl.as_str())
+                    {
+                        matched.push(cand);
+                    } else {
+                        rest.push(cand);
+                    }
+                }
+                matched.extend(rest);
+                self.candidates = matched;
+            }
+        }
     }
 
     /// Retyping a code whose head candidate the user already dismissed must not show it first again.
@@ -1020,6 +1154,7 @@ impl InputSession {
             });
             self.raw_input = remaining;
             self.caret = self.raw_input.len();
+            self.t9_syllable_filter = None;
             self.redecode();
             return self.build_outcome(true, None, None);
         }
@@ -2247,5 +2382,57 @@ mod tests {
         assert_eq!(res.preedit_text, "v2+3*4");
         assert!(res.commit_text.is_none());
         assert_eq!(res.candidates[0].text, "14");
+    }
+
+    #[test]
+    fn t9_multi_digit_separator_syllable_filter_and_touch_helpers() {
+        let eng = test_engine();
+        let mut s = InputSession::new(Arc::clone(&eng));
+        s.set_t9_mode(true);
+
+        // Multi-digit T9 input: 64426 -> ni'hao ("你好")
+        let res = type_chars(&mut s, "64426");
+        assert!(res.consumed);
+        assert!(res.commit_text.is_none());
+        assert_eq!(res.candidates.first().map(|c| c.text.as_str()), Some("你好"));
+        assert!(s.total_candidates() >= 1);
+
+        // T9 syllable rail lists options for "64426" (e.g. "ni", "mi")
+        let syls = s.t9_syllables();
+        assert!(syls.iter().any(|x| x == "ni"));
+        if syls.iter().any(|x| x == "mi") {
+            let filtered = s.filter_t9_syllable(Some("mi"));
+            assert!(!filtered.candidates.is_empty());
+            let cleared = s.filter_t9_syllable(Some("mi"));
+            assert_eq!(
+                cleared.candidates.first().map(|c| c.text.as_str()),
+                Some("你好")
+            );
+        }
+
+        // Touch caret movement & global suppress/select
+        let moved_left = s.move_caret(-1, false);
+        assert!(moved_left.consumed);
+        assert!(moved_left.preedit_caret_utf16 < res.preedit_caret_utf16);
+        let moved_right = s.move_caret(1, false);
+        assert_eq!(moved_right.preedit_caret_utf16, res.preedit_caret_utf16);
+
+        let suppressed = s.suppress_candidate_global(0);
+        assert!(suppressed.hud_badge.as_deref().unwrap_or("").contains("已删:你好"));
+        assert!(s
+            .candidates_range(0, 10)
+            .iter()
+            .all(|c| c.text != "你好"));
+
+        let committed = s.select_candidate_global(0);
+        assert!(committed.commit_text.is_some());
+
+        // T9 '1' inserts explicit syllable separator: 94126 -> 94'26 ("xi'an" / 西安)
+        let split_res = type_chars(&mut s, "94126");
+        assert!(split_res.preedit_text.contains('\''));
+        assert_eq!(
+            split_res.candidates.first().map(|c| c.text.as_str()),
+            Some("西安")
+        );
     }
 }

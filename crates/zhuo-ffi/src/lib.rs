@@ -7,9 +7,9 @@ use std::panic::catch_unwind;
 use std::ptr;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use zhuo_core::{
-    from_harmony_keycode, from_macos_keycode, from_windows_vk, CharsetMode, EngineConfig,
-    InputMode, InputSession, KeyEvent, KeyEventKind, KeyOutcome, Modifiers, PunctuationMode,
-    ZhuoEngineCore,
+    from_harmony_keycode, from_macos_keycode, from_mobile_keycode, from_windows_vk, CharsetMode,
+    EngineConfig, InputMode, InputSession, KeyEvent, KeyEventKind, KeyOutcome, Modifiers,
+    PunctuationMode, ZhuoEngineCore,
 };
 
 #[inline]
@@ -30,6 +30,8 @@ pub struct ZhuoSession {
     inner: InputSession,
     strings: Vec<CString>,
     cands: Vec<ZhuoCandidateC>,
+    peek_strings: Vec<CString>,
+    peek_cands: Vec<ZhuoCandidateC>,
 }
 
 #[repr(C)]
@@ -382,6 +384,8 @@ pub unsafe extern "C" fn zhuo_session_new(engine: *mut ZhuoEngine) -> *mut ZhuoS
             inner: eng.core.create_session(),
             strings: Vec::with_capacity(32),
             cands: Vec::with_capacity(16),
+            peek_strings: Vec::with_capacity(64),
+            peek_cands: Vec::with_capacity(32),
         }))
     })
     .unwrap_or(ptr::null_mut())
@@ -416,6 +420,7 @@ pub unsafe extern "C" fn zhuo_session_process_key(
         let key = match ev.platform {
             1 => from_windows_vk(ev.raw_keycode, ev.unicode),
             2 => from_harmony_keycode(ev.raw_keycode as i32, ev.unicode),
+            3 => from_mobile_keycode(ev.raw_keycode, ev.unicode),
             _ => from_macos_keycode(ev.raw_keycode as u16, ev.unicode),
         };
         let outcome = sess.inner.process_key(KeyEvent {
@@ -569,6 +574,163 @@ pub unsafe extern "C" fn zhuo_session_set_t9(session: *mut ZhuoSession, enabled:
             (&mut *session).inner.set_t9_mode(enabled);
         }
     });
+}
+
+fn sanitize_cstring(s: &str) -> CString {
+    let sanitized = if s.as_bytes().contains(&0) {
+        s.replace('\0', "")
+    } else {
+        s.to_string()
+    };
+    CString::new(sanitized).unwrap_or_default()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_total_candidates(session: *const ZhuoSession) -> u32 {
+    catch_unwind(|| {
+        if session.is_null() {
+            return 0;
+        }
+        (&*session).inner.total_candidates() as u32
+    })
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_peek_candidates(
+    session: *mut ZhuoSession,
+    offset: u32,
+    limit: u32,
+    out_count: *mut u32,
+) -> *const ZhuoCandidateC {
+    catch_unwind(|| {
+        if !out_count.is_null() {
+            *out_count = 0;
+        }
+        if session.is_null() || limit == 0 {
+            return ptr::null();
+        }
+        let sess = &mut *session;
+        sess.peek_strings.clear();
+        sess.peek_cands.clear();
+        let slice = sess
+            .inner
+            .candidates_range(offset as usize, limit as usize)
+            .to_vec();
+        for c in &slice {
+            let cs_text = sanitize_cstring(&c.text);
+            let text_ptr = cs_text.as_ptr();
+            sess.peek_strings.push(cs_text);
+
+            let cs_comment = sanitize_cstring(&c.comment);
+            let comment_ptr = cs_comment.as_ptr();
+            sess.peek_strings.push(cs_comment);
+
+            sess.peek_cands.push(ZhuoCandidateC {
+                text: text_ptr,
+                comment: comment_ptr,
+            });
+        }
+        if !out_count.is_null() {
+            *out_count = sess.peek_cands.len() as u32;
+        }
+        if sess.peek_cands.is_empty() {
+            ptr::null()
+        } else {
+            sess.peek_cands.as_ptr()
+        }
+    })
+    .unwrap_or(ptr::null())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_select_candidate_at(
+    session: *mut ZhuoSession,
+    global_index: u32,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let outcome = sess.inner.select_candidate_global(global_index as usize);
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_suppress_candidate_at(
+    session: *mut ZhuoSession,
+    global_index: u32,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let outcome = sess.inner.suppress_candidate_global(global_index as usize);
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_move_caret(
+    session: *mut ZhuoSession,
+    delta: i32,
+    by_syllable: bool,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let outcome = sess.inner.move_caret(delta, by_syllable);
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_get_t9_syllables_json(
+    session: *const ZhuoSession,
+) -> *mut c_char {
+    catch_unwind(|| {
+        if session.is_null() {
+            return ptr::null_mut();
+        }
+        let syls = (&*session).inner.t9_syllables();
+        serde_json::to_string(&syls)
+            .map(into_c_string)
+            .unwrap_or(ptr::null_mut())
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_filter_t9_syllable(
+    session: *mut ZhuoSession,
+    syllable: *const c_char,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let syl = cstr_to_str(syllable);
+        let outcome = sess.inner.filter_t9_syllable(syl);
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -739,6 +901,16 @@ mod tests {
             assert!(!zhuo_session_toggle_charset(ptr::null_mut(), &mut res));
             assert!(!zhuo_session_toggle_punctuation(ptr::null_mut(), &mut res));
             zhuo_session_set_t9(ptr::null_mut(), true);
+
+            let mut peek_count: u32 = 99;
+            assert_eq!(zhuo_session_total_candidates(ptr::null()), 0);
+            assert!(zhuo_session_peek_candidates(ptr::null_mut(), 0, 10, &mut peek_count).is_null());
+            assert_eq!(peek_count, 0);
+            assert!(!zhuo_session_select_candidate_at(ptr::null_mut(), 0, &mut res));
+            assert!(!zhuo_session_suppress_candidate_at(ptr::null_mut(), 0, &mut res));
+            assert!(!zhuo_session_move_caret(ptr::null_mut(), -1, false, &mut res));
+            assert!(zhuo_session_get_t9_syllables_json(ptr::null()).is_null());
+            assert!(!zhuo_session_filter_t9_syllable(ptr::null_mut(), ptr::null(), &mut res));
         }
     }
 
@@ -922,6 +1094,38 @@ mod tests {
             assert!(res.has_commit);
 
             zhuo_session_set_t9(sess, true);
+            for ch in ['6', '4', '4', '2', '6'] {
+                let ev = ZhuoKeyEvent {
+                    platform: 3, // ZHUO_PLATFORM_MOBILE
+                    kind: 0,
+                    raw_keycode: 0,
+                    unicode: ch as u32,
+                    modifiers: 0,
+                    timestamp_ms: 1_764_050_000_000,
+                    tz_offset_minutes: 480,
+                };
+                assert!(zhuo_session_process_key(sess, &ev, &mut res));
+            }
+            assert!(zhuo_session_total_candidates(sess) >= 1);
+            let mut peek_count: u32 = 0;
+            let peek_ptr = zhuo_session_peek_candidates(sess, 0, 10, &mut peek_count);
+            assert!(!peek_ptr.is_null() && peek_count >= 1);
+            let peek_first = CStr::from_ptr((*peek_ptr).text).to_str().unwrap();
+            assert_eq!(peek_first, "你好");
+
+            let syls_ptr = zhuo_session_get_t9_syllables_json(sess);
+            assert!(!syls_ptr.is_null());
+            let syls_json = CStr::from_ptr(syls_ptr).to_str().unwrap().to_string();
+            assert!(syls_json.contains("\"ni\""));
+            zhuo_string_free(syls_ptr);
+
+            let c_ni = CString::new("ni").unwrap();
+            assert!(zhuo_session_filter_t9_syllable(sess, c_ni.as_ptr(), &mut res));
+            assert!(zhuo_session_move_caret(sess, -1, false, &mut res));
+            assert!(zhuo_session_suppress_candidate_at(sess, 0, &mut res));
+            assert!(zhuo_session_select_candidate_at(sess, 0, &mut res));
+            assert!(res.has_commit);
+
             zhuo_session_reset(sess);
             assert!(zhuo_session_deactivate(sess).is_null());
 
