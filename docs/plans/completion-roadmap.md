@@ -2,7 +2,8 @@
 
 > 本文档是**可直接分派给其他 Agent 执行**的工作计划。每个工作包（WP）自包含：背景、目标、改动范围、步骤、验收标准、验证命令与交付要求。执行 Agent 只需阅读本文件 + 仓库根目录 `AGENTS.md` 即可开工。
 >
-> 基线日期：2026-11-26，基线提交：`beceb19`。
+> 初版基线：2026-11-26 14:00，提交 `beceb19`。
+> **复测更新：2026-11-26 18:00，提交 `00d380e`**（覆盖 `cf29653`…`00d380e` 共 6 个提交：英文候选与记忆、重输降频、首屏单字保底、拼音尾音/纠错修正、仿微信截图）。
 
 ---
 
@@ -46,18 +47,32 @@
 
 ---
 
-## 1. 基线现状（2026-11-26 实测）
+## 1. 基线现状
 
-| 项目 | 现状 | PRD 目标 |
+| 项目 | 14:00 `beceb19` | **18:00 `00d380e`** | PRD 目标 |
+| :--- | :--- | :--- | :--- |
+| 系统词库词条 | 552,266 | 552,266 | ≥ 350,000 ✅ |
+| 系统 bigram 条数 | 119 | **119（未变）** | —（实际决定整句质量） |
+| 自带 golden 集 Top-1 / Top-3 | 99.06% / 99.06% | 99.06% / 99.06%（106 条，多为单词，疑似过拟合） | ≥ 90% / ≥ 96% |
+| 盲测 30 句整句 Top-1 / Top-3 | 93.3% / 93.3% | **93.3% / 93.3%（未变）**，样本小，仅作信号 | ≥ 90% / ≥ 96% ❌ |
+| 解码 P99（golden / 盲测） | 0.749 ms / 0.741 ms | **0.384 ms / 0.454 ms** | < 1.0 ms（目标 < 0.5 ms）✅ |
+| Rust 单测 / macOS XCTest | 30 / 10 | **45 / 31**（其中截图 21） | — |
+| Windows TSF | 仅 3 个头文件 + 48 行 KeyTranslator | 未变 | 可用脚手架 |
+| HarmonyOS | UI + N-API 源码，无 `libzhuo_ffi.a`、无词库打包，不可运行 | 未变 | 可运行脚手架 |
+
+> 注：解码 P99 由当前 `eval` 以「整串一次解码」口径测得；逐键口径由 WP0 补齐后再确认。
+
+### 18:00 复测：近期改动对结论的影响
+
+| 改动（提交） | 影响 | 对本计划的影响 |
 | :--- | :--- | :--- |
-| 系统词库词条 | 552,266 | ≥ 350,000 ✅ |
-| 系统 bigram 条数 | **119** | —（实际决定整句质量） |
-| 自带 golden 集 Top-1 / Top-3 | 99.06% / 99.06%（106 条，多为单词，疑似过拟合） | ≥ 90% / ≥ 96% |
-| 盲测 30 句日常整句 Top-1 / Top-3 | 93.3% / **93.3%**（样本小，仅作信号） | ≥ 90% / ≥ 96% ❌ |
-| 单键解码 P99 | 0.749 ms | < 1.0 ms（目标 < 0.5 ms） |
-| Rust 单测 / macOS XCTest | 30 / 10 | — |
-| Windows TSF | 仅 3 个头文件 + 48 行 KeyTranslator | 可用脚手架 |
-| HarmonyOS | UI + N-API 源码，无 `libzhuo_ffi.a`、无词库打包，不可运行 | 可运行脚手架 |
+| 英文候选与记忆（`4214040`）：ASCII 原词进候选，选中即记忆，前缀联想 `wind`→`windows` | 新功能，用户词库新增 `english` 表与 `CommitEnglish` WAL 操作 | WP0 评测需确认干净拼音不被英文挤掉首选；WP3 的压缩与持久化需覆盖新表 |
+| 重输降频 + 首屏单字保底（`00d380e`） | 实际使用体验提升；golden/盲测 Top-1 不变 | WP2 组装候选时必须保留「首屏最后一位单字」与「降频」两条规则，并补测试 |
+| 拼音尾音补全 / 完整音节不拆 / 纠错按 id 查表（`cf29653`、`c4dc87b`、`db6fbcd`） | 修复切分边界错误，P99 明显下降 | WP5 中 `lattice`/`typo` 已从 3/3 增至 6/5 个测试，目标数量相应下调 |
+| 用户词库压缩改为按阈值（`WAL_COMPACT_THRESHOLD = 1000`），快照写入 `sync_all` | **部分**缓解持久化问题 | WP3 范围收窄：见下方根因更新 |
+| 仿微信截图（`72a1f07`，约 3,000 行 Swift，常驻 IMK 进程，全局热键，首次使用申请屏幕录制） | 新增可选功能；PRD 隐私条款已同步修改 | 新增 WP9：评估截图对输入法进程内存/稳定性的影响 |
+
+**结论**：近期改动改善了单字/英文/重输等交互细节和延迟，但**整句质量的两个根因（bigram 仅 119 条、整句只输出 Top-1）完全没变**，盲测指标不变；持久化问题部分缓解；Windows/HarmonyOS 状态不变。计划主线（WP0→WP1→WP2）优先级不变。
 
 盲测中已知的典型错误（WP0 必须纳入回归集，WP1/WP2 必须修复）：
 
@@ -73,8 +88,9 @@
 - `crates/zhuo-core/src/decoder.rs`：整句打分 = unigram + 手调常量（`BEAM_WIDTH`、`SEGMENT_PENALTY_Q8`、`MULTI_CHAR_LEN_BONUS_Q8`、`COVERAGE_WEIGHT_PER_BYTE`、`FULL_SPAN_BONUS_Q8`）+ 几乎为空的 bigram 加成。
 - `decoder.rs` 中仅当 `idx == 0 || used_typo` 才输出整句候选 → 第 2/3 名整句永不出现，Top-3 恒等于 Top-1。
 - `crates/zhuo-dict/src/system_dict.rs::bigram_bonus`：bigram 以 `(hash_str(prev), hash_str(curr)) -> i16` 排序数组 + 二分查找存储，记录大小 `BIGRAM_RECORD_SIZE`，格式可直接承载数十万条。
-- `crates/zhuo-core/src/session.rs::on_deactivate` 每次失焦都调用 `UserLexicon::compact()`（整表重写快照）；macOS 端 `deactivateServer` / `commitComposition` / 鼠标点击都会触发 → 主线程同步 IO。
-- `crates/zhuo-dict/src/user_lexicon.rs`：`append_wal` 与 `compact` 均未调用 `sync_all`。
+- `crates/zhuo-core/src/session.rs::on_deactivate` **仍然**每次失焦无条件调用 `UserLexicon::compact()`（整表 JSON 序列化 + `sync_all` + rename）；macOS 端 `deactivateServer` / `commitComposition` / 鼠标点击都会触发 → 主线程同步 IO。（18:00 复测：未修复）
+- `user_lexicon.rs`：`record_commit` / `record_english_commit` 在 `wal_records >= WAL_COMPACT_THRESHOLD`（1000）时**在提交热路径上同步**执行 `compact()`，每约 1000 次上屏出现一次可感知卡顿（规模随词库增长）。（18:00 新发现）
+- `user_lexicon.rs`：`compact` 已对快照文件 `sync_all`（已修复），但未同步父目录；`append_wal` 仍只 `write_all`，无 `sync_data`。
 - `session.rs::process_key`：`Left`/`Right` 被映射为候选高亮移动，preedit 光标恒在末尾。
 
 ---
@@ -95,6 +111,7 @@ flowchart LR
     WP7["WP7 Windows TSF MVP"]
     WP5 --> WP8["WP8 文档与构建卫生"]
     WP6 --> WP8
+    WP9["WP9 截图影响评估"]
 ```
 
 | WP | 优先级 | Cyclar | 可并行性 | 主要改动文件 |
@@ -108,6 +125,7 @@ flowchart LR
 | WP6 HarmonyOS 可运行 | P2 | 需要 | 独立 | `platforms/harmonyos`、`scripts/` |
 | WP7 Windows TSF MVP | P3 | 需要 | 独立，需 Windows 环境 | `platforms/windows` |
 | WP8 文档与构建卫生 | P2 | 不需要 | 最后 | `README.md`、`docs/`、`scripts/generate_macos_assets.swift` |
+| WP9 截图模块影响评估 | P2 | 不需要 | 独立，可随时分派 | `platforms/macos/Sources/Screenshot/` |
 
 > 并行时若两个 WP 同时修改 `session.rs`（WP3 只改 `on_deactivate`，WP4 改按键处理），后完成者负责合并冲突并重新跑全量门禁。
 
@@ -134,6 +152,7 @@ flowchart LR
    - 新增 `--json <out.json>` 输出机器可读结果（含每条错例的 rank）。
    - 新增 `--max-misses <n>` 控制错例打印条数；`--quiet-misses` 用于 test 集。
    - 延迟测量须模拟**逐键解码**（对每个前缀调用一次 decode，统计每次击键的耗时），而非整串一次性解码；在输出中注明口径。
+   - 新增「英文干扰率」指标：dev/test 中 Top-1 为 `RawAscii` 英文候选的比例（使用空用户词库时应为 0）；再用一个预置了 200 个常见英文词的临时用户词库跑一次，报告干扰率，防止英文记忆误伤中文首选。
 3. 新增 `scripts/eval_gate.sh`：对 dev + test 运行 eval，把结果写入 `build/eval/latest.json`，并与 `data/eval/baseline.json` 比较；任一指标回退超过 0.5 个百分点或 P99 超过 1.0 ms 则非零退出。
 4. 用当前 `main` 生成 `data/eval/baseline.json` 并提交。
 
@@ -196,12 +215,13 @@ flowchart LR
    - 排名 1：最佳整句（若段数 ≥ 2）或最佳全覆盖词组，二者按分数取高。
    - 第 2、3 名整句必须进入**首页**（`page_size` 默认值内），与全覆盖系统词组按分数交错，但不得挤掉全覆盖的用户词。
    - 单段路径（整句即一个词）不重复输出。
+   - **保留 `00d380e` / `4214040` 已有的排序规则，不得回归**：首屏无单字时把最佳单字放在首屏最后一位（decoder 第 9 步）；重输降频把被放弃的首候选排到最佳剩余候选之后；英文候选的排位规则（拼音无解时置顶、记住的词置顶、否则紧随中文首选、干净拼音不受影响）。整句第 2、3 名插入后需重新应用这三条规则。
 4. 性能：N-best 不得使逐键 P99 退化超过 0.1 ms。
 5. 若 WP1 已合入，在 `dev.tsv` 上重新校准 `DecoderTuning` 默认值。
 
 ### 验收标准
 - `test.tsv` Top-3 ≥ 97%，Top-1 不低于 WP1 结果。
-- 新增单测：给定构造词库，断言输出 3 条不同整句且顺序符合规则；断言单段路径不重复。
+- 新增单测：给定构造词库，断言输出 3 条不同整句且顺序符合规则；断言单段路径不重复；断言首屏单字保底、重输降频、英文候选排位三条规则在 N-best 下依然成立。
 - macOS `ZhuoInputTests` 全通过（候选顺序变化导致的既有断言，需判断是测试过时还是回归，并在报告说明）。
 - `./scripts/eval_gate.sh` 通过并更新基线。
 
@@ -215,14 +235,15 @@ flowchart LR
 失焦/提交时不再同步重写整表；WAL 具备断电级持久性。
 
 ### 步骤
-1. `UserLexicon` 新增压缩策略：仅当 WAL 条目数 ≥ `COMPACT_WAL_ENTRIES`（建议 2,000）或 WAL 文件 ≥ `COMPACT_WAL_BYTES`（建议 1 MiB）时才执行 `compact`；提供 `maybe_compact()`，`session.rs::on_deactivate` 改调它。
+1. 已有 `WAL_COMPACT_THRESHOLD = 1000`（按条数）。补充按 WAL 字节数阈值（建议 1 MiB），并抽出 `maybe_compact()`：`session.rs::on_deactivate` 改调它（**当前仍无条件 `compact()`**）；`record_commit` / `record_english_commit` 内的阈值压缩不得在调用线程同步执行，改为触发第 2 步的后台压缩。
 2. 压缩拆为两阶段：在读锁下序列化快照到内存 buffer → 释放锁后在后台线程写 `*.tmp`、`sync_all`、`rename`、同步父目录 → 短暂获取写锁截断已合并的 WAL 段（需处理压缩期间新增的 WAL 记录：推荐记录压缩开始时的 WAL 序号，只截断该序号之前的记录，或改为 WAL 分段轮转）。后台线程使用 `std::thread`，不引入异步运行时。
 3. `append_wal`：写入后 `sync_data`。若基准显示逐次提交 `sync_data` 使提交路径 P99 > 2 ms，则改为「每次提交 `flush` + 最长 1 秒 / 每 32 条批量 `sync_data`」，并在文档注释中说明丢失窗口。
 4. 进程退出路径（FFI `zhuo_engine_free` 或等价接口）执行一次同步压缩，保证干净退出时快照最新。
 5. 修复 FFI 中 `user_lexicon.write().unwrap()`：锁中毒时返回失败而非 panic（虽有 `catch_unwind`，但中毒后会永久失败），可用 `into_inner` 恢复。
 
 ### 验收标准
-- 新增基准/测试：20 万条用户词条下，`on_deactivate` 耗时 < 2 ms（release）。
+- 新增基准/测试：20 万条用户词条（含 1 万条英文词）下，`on_deactivate` 耗时 < 2 ms（release）；连续 5,000 次 `record_commit` 的单次 P99.9 < 2 ms（证明阈值压缩已离开热路径）。
+- 快照 / WAL 回放覆盖全部表：`words`、`bigrams`、`suppressed`、`english`。
 - 崩溃安全测试：在压缩各阶段（写 tmp 后、rename 前、截断 WAL 前）模拟中断，重新打开后数据无丢失、无重复计数。
 - 压缩期间并发 `record_commit` 的记录不丢失（测试覆盖）。
 - 全量门禁通过；macOS 手动验证：快速切换多个输入框无卡顿。
@@ -265,12 +286,13 @@ flowchart LR
 **Cyclar：不需要**
 
 ### 目标
-Rust 单测从 30 提升到 ≥ 120，覆盖核心算法的边界与回归。
+Rust 单测从 45（18:00 复测；初版 30）提升到 ≥ 120，覆盖核心算法的边界与回归。
 
 ### 必须覆盖
 - `zhuo-pinyin`：5 种双拼方案的**表驱动全音节测试**（每方案遍历全部合法音节，往返 编码→解码 一致）；12 组模糊音逐组测试；`'` 分隔、`v/ü` 归一、零声母（`an`、`ou`、`er`）；T9 映射。
 - `zhuo-core`：v 模式（四则运算优先级、括号、除零、大写金额边界 `0`、`0.05`、`100000000.01`、超长数字）、宏（时区与跨日）、智能数字标点（`192.168.1.1`、`14:30`、`3.`后接字母）、分应用规则、简繁切换、Shift 三种 toggle 动作。
-- `zhuo-dict`：`.zdict` 构建→加载往返、截断/损坏文件加载返回错误而非 panic、`.scel` 损坏输入、用户词库衰减与 MRU 排序、墓碑屏蔽后重新学习。
+- `zhuo-dict`：`.zdict` 构建→加载往返、截断/损坏文件加载返回错误而非 panic、`.scel` 损坏输入、用户词库衰减与 MRU 排序、墓碑屏蔽后重新学习、英文词表（大小写跟随最近一次、前缀联想排序、屏蔽后联想移除、损坏 WAL 尾帧回放）。
+- `zhuo-core` 补充：重输降频的 10 秒窗口边界（9.9 s / 10.1 s）、选中被降频词后解除、跨编码互不影响；首屏单字保底在 `page_size` 变化（5/7/9）下的位置。
 - `zhuo-ffi`：空指针、非法 UTF-8、会话释放后调用（以 API 契约为准）。
 - 可引入 `proptest` 作为 dev-dependency，对音节切分做「任意合法拼音串拼接后可完整切分」的属性测试。
 
@@ -340,8 +362,29 @@ Rust 单测从 30 提升到 ≥ 120，覆盖核心算法的边界与回归。
 5. 更新本计划文档：在各 WP 标题后标注完成状态与提交哈希。
 
 ### 验收标准
-- 连续执行两次 `./scripts/build_macos.sh --test` 后 `git status --short` 为空。
-- README / PRD 中所有指标与平台状态可在仓库内找到对应证据。
+- 连续执行两次 `./scripts/build_macos.sh --test` 后 `git status --short` 为空（18:00 复测：`MenuIcon.pdf` 仍会产生 diff）。
+- README / PRD 中所有指标与平台状态可在仓库内找到对应证据（18:00 复测：README 仍把 Windows/HarmonyOS 描述为「同步规划与脚手架」，未标注不可运行）。
+
+---
+
+## WP9 — 截图模块对输入法进程的影响评估与隔离
+
+**Cyclar：不需要（技术评估与稳定性加固，不改变功能范围）**
+
+### 背景
+`72a1f07` 在 IMK 输入法进程内新增约 3,000 行截图代码（`platforms/macos/Sources/Screenshot/`）：Carbon 全局热键、全屏 overlay、`ScreenCaptureKit`/CG 截屏、标注画布。输入法进程是所有 App 打字的关键路径，截图模块的崩溃、卡顿或内存驻留会直接变成「打字故障」；PRD 运行态 RSS 指标为 < 60 MB。
+
+### 步骤
+1. 测量并记录（Release 构建，安装后真实使用）：
+   - 冷启动后空闲 RSS；连续打字 5 分钟后 RSS；完成 1 次 / 10 次 5K 屏截图并关闭后 RSS（检查截图位图是否释放）。
+   - 截图 overlay 打开期间按键是否仍能正常输入（或明确定义为被截图独占）。
+2. 确认截图相关对象全部懒加载：未按热键前不创建 overlay 窗口、不加载截图资源、不触发屏幕录制权限检查。
+3. 审查截图路径中的强制解包、`fatalError`、未处理的 `throws`；任何失败须降级为关闭截图并提示，不得终止进程。
+4. 若第 1 步任一指标超标（空闲 RSS ≥ 60 MB，或截图后 RSS 未在 5 s 内回落到截图前 +10 MB 以内），在交付报告中给出「拆分为独立辅助进程（XPC / 独立 helper app）」的方案与工作量评估，不在本 WP 内实施。
+
+### 验收标准
+- 交付报告包含上述 RSS 数据表与截图期间输入行为结论。
+- 截图路径无可导致进程崩溃的强制解包 / `fatalError`；`ScreenshotTests` 与 `ZhuoInputTests` 全部通过。
 
 ---
 
@@ -349,10 +392,10 @@ Rust 单测从 30 提升到 ≥ 120，覆盖核心算法的边界与回归。
 
 | 批次 | 可同时分派 | 说明 |
 | :--- | :--- | :--- |
-| 第 1 批 | WP0、WP3、WP6 | 互不冲突；WP6 依赖本机 SDK |
+| 第 1 批 | WP0、WP3、WP6、WP9 | 互不冲突；WP6 依赖本机 SDK |
 | 第 2 批 | WP1、WP4 | WP0 完成后；WP4 与 WP3 都改 `session.rs`，注意合并 |
 | 第 3 批 | WP2 | WP1 合入后 |
 | 第 4 批 | WP5、WP7 | WP5 在 WP2/WP3/WP4 后；WP7 需要 Windows 环境 |
 | 第 5 批 | WP8 | 收尾 |
 
-**整体完成定义（Definition of Done）**：test 集 Top-1 ≥ 93%、Top-3 ≥ 97%；逐键 P99 < 1.0 ms；Rust 单测 ≥ 120；macOS 失焦无卡顿；HarmonyOS 可安装输入；README 平台状态真实；所有需求类 WP 在 Cyclar `ZIME` 中关闭。
+**整体完成定义（Definition of Done）**：test 集 Top-1 ≥ 93%、Top-3 ≥ 97%；逐键 P99 < 1.0 ms；Rust 单测 ≥ 120；macOS 失焦与连续上屏无卡顿；空闲 RSS < 60 MB；HarmonyOS 可安装输入；README 平台状态真实；所有需求类 WP 在 Cyclar `ZIME` 中关闭。
