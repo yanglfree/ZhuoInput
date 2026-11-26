@@ -10,7 +10,7 @@ pub use config::{
     CandidateOrientation, CandidateTheme, CharsetMode, EngineConfig, InputMode, PunctuationMode,
     ShiftToggleAction,
 };
-pub use decoder::{Candidate, CandidateSource, LatticeDecoder};
+pub use decoder::{Candidate, CandidateSource, DecoderTuning, LatticeDecoder};
 pub use keymap::{
     from_harmony_keycode, from_macos_keycode, from_windows_vk, KeyCode, KeyEvent, KeyEventKind,
     Modifiers,

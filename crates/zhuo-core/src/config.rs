@@ -1,3 +1,4 @@
+use crate::decoder::DecoderTuning;
 use serde::{Deserialize, Serialize};
 use zhuo_pinyin::{FuzzyFlags, PinyinSchema};
 
@@ -85,6 +86,9 @@ pub struct EngineConfig {
     pub enable_abbrev_pinyin: bool,
     pub enable_typo_correction: bool,
     pub ascii_default_apps: Vec<String>,
+    /// Internal decoder tuning constants; intentionally skipped from user config JSON and UI.
+    #[serde(skip)]
+    pub tuning: DecoderTuning,
 }
 
 impl Default for EngineConfig {
@@ -113,6 +117,7 @@ impl Default for EngineConfig {
                 "com.microsoft.VSCode".to_string(),
                 "com.jetbrains.intellij".to_string(),
             ],
+            tuning: DecoderTuning::default(),
         }
     }
 }

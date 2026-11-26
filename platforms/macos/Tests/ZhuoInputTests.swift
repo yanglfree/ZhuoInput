@@ -150,8 +150,11 @@ final class ZhuoInputTests: XCTestCase, @unchecked Sendable {
     func testProgressiveSegmentSelectionAndUTF16Caret() {
         typeAscii("jintiantianqi")
         XCTAssertEqual(client.markedSelectionRange.location, client.markedText.utf16.count)
-        // Candidate 1 is "今天天气"; Candidate 2 is "今天" (prefix lock)
-        XCTAssertTrue(sendKey(char: "2"))
+        // Page 1 shows top-3 distinct sentences before partial prefix locks like "今天".
+        let jintianIdx = ZhuoCandidatePanel.shared.lastResponse?.candidates.firstIndex(where: { $0.text == "今天" })
+        XCTAssertNotNil(jintianIdx)
+        XCTAssertLessThan(jintianIdx ?? 99, 7)
+        XCTAssertTrue(sendKey(char: String((jintianIdx ?? 0) + 1)))
         XCTAssertTrue(client.markedText.contains("今天"))
         XCTAssertEqual(client.markedSelectionRange.location, client.markedText.utf16.count)
         XCTAssertTrue(sendKey(char: " ", keyCode: 49))
@@ -244,12 +247,12 @@ final class ZhuoInputTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(sendKey(char: " ", keyCode: 49))
         XCTAssertEqual(client.insertedStrings.last, "用")
 
-        // 2) Prefix & mixed phrase: `meiy` includes `没有`, `meiyoud` includes `没有的`
+        // 2) Prefix & mixed phrase: `meiy` includes `没有` on Page 1, `meiyoud` includes `没有的`
         typeAscii("meiy")
         XCTAssertTrue(ZhuoCandidatePanel.shared.isVisible)
         let meiyIdx = ZhuoCandidatePanel.shared.lastResponse?.candidates.firstIndex(where: { $0.text == "没有" })
         XCTAssertNotNil(meiyIdx)
-        XCTAssertLessThan(meiyIdx ?? 99, 3)
+        XCTAssertLessThan(meiyIdx ?? 99, 5)
         XCTAssertTrue(sendKey(char: String((meiyIdx ?? 0) + 1)))
         XCTAssertEqual(client.insertedStrings.last, "没有")
 

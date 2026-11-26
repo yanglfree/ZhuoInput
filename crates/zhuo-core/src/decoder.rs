@@ -1,7 +1,7 @@
 use crate::config::{CharsetMode, EngineConfig};
 use crate::macros::dynamic_macro_candidates;
 use crate::v_mode::evaluate_v_mode;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::borrow::Cow;
 use zhuo_dict::{hash_str, hash_two_word_ctx, DictEntryRef, SystemDict, UserLexicon};
 use zhuo_pinyin::{
@@ -9,15 +9,54 @@ use zhuo_pinyin::{
     SyllableLattice,
 };
 
-const BEAM_WIDTH: usize = 8;
-const SEGMENT_PENALTY_Q8: i32 = 880;
-const MULTI_CHAR_LEN_BONUS_Q8: i32 = 140;
+const DEFAULT_BEAM_WIDTH: usize = 8;
+const DEFAULT_MAX_PER_STATE_SIG: usize = 2;
+const DEFAULT_FINAL_BEAM_WIDTH: usize = 24;
+const DEFAULT_SEGMENT_PENALTY_Q8: i32 = 880;
+const DEFAULT_MULTI_CHAR_LEN_BONUS_Q8: i32 = 140;
 const COVERAGE_WEIGHT_PER_BYTE: i32 = 2200;
 const FULL_SPAN_BONUS_Q8: i32 = 9000;
-const MAX_SYS_BIGRAM_Q8: i32 = 1750;
-const MAX_BACKOFF_BIGRAM_Q8: i32 = 420;
-const MAX_EOS_BIGRAM_Q8: i32 = 360;
+const DEFAULT_MAX_SYS_BIGRAM_Q8: i32 = 1750;
+const DEFAULT_MAX_BACKOFF_BIGRAM_Q8: i32 = 420;
+const DEFAULT_MAX_EOS_BIGRAM_Q8: i32 = 360;
 const MAX_EDGE_SYLS: usize = 5;
+
+/// Internal decoder tuning constants for Viterbi beam search and N-best sentence assembly.
+///
+/// Carried on `EngineConfig` with `#[serde(skip)]` so tests and eval sweeps can vary parameters
+/// programmatically without exposing them in persisted `config.json` or Preferences UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecoderTuning {
+    pub beam_width: usize,
+    pub max_per_state_sig: usize,
+    pub final_beam_width: usize,
+    pub segment_penalty_q8: i32,
+    pub multi_char_len_bonus_q8: i32,
+    pub coverage_weight_per_byte: i32,
+    pub full_span_bonus_q8: i32,
+    pub max_sys_bigram_q8: i32,
+    pub max_backoff_bigram_q8: i32,
+    pub max_eos_bigram_q8: i32,
+    pub sentence_rank_penalty: [i32; 3],
+}
+
+impl Default for DecoderTuning {
+    fn default() -> Self {
+        Self {
+            beam_width: DEFAULT_BEAM_WIDTH,
+            max_per_state_sig: DEFAULT_MAX_PER_STATE_SIG,
+            final_beam_width: DEFAULT_FINAL_BEAM_WIDTH,
+            segment_penalty_q8: DEFAULT_SEGMENT_PENALTY_Q8,
+            multi_char_len_bonus_q8: DEFAULT_MULTI_CHAR_LEN_BONUS_Q8,
+            coverage_weight_per_byte: COVERAGE_WEIGHT_PER_BYTE,
+            full_span_bonus_q8: FULL_SPAN_BONUS_Q8,
+            max_sys_bigram_q8: DEFAULT_MAX_SYS_BIGRAM_Q8,
+            max_backoff_bigram_q8: DEFAULT_MAX_BACKOFF_BIGRAM_Q8,
+            max_eos_bigram_q8: DEFAULT_MAX_EOS_BIGRAM_Q8,
+            sentence_rank_penalty: [300, -120, -260],
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CandidateSource {
@@ -180,11 +219,14 @@ impl LatticeDecoder {
             candidates.extend(dynamic_macro_candidates(&lower, now_ms, tz_offset_minutes));
         }
 
+        let tuning = &config.tuning;
+
         // 4. Build WordEdges across the SyllableLattice for Beam Viterbi
-        let word_edges = collect_word_edges(&lattice, system, user, now_ms);
+        let word_edges = collect_word_edges(&lattice, system, user, tuning, now_ms);
 
         // Run Beam-Search Viterbi
-        let full_paths = run_beam_viterbi(&lattice, &word_edges, prev_committed, system, user, now_ms);
+        let full_paths =
+            run_beam_viterbi(&lattice, &word_edges, prev_committed, system, user, tuning, now_ms);
         if let Some(best) = full_paths.first() {
             best_boundaries = best
                 .segments
@@ -192,43 +234,51 @@ impl LatticeDecoder {
                 .flat_map(|seg| seg.boundaries_slice().iter().copied())
                 .collect();
         }
-        for (idx, path) in full_paths.iter().take(3).enumerate() {
+        // Sentence N-best assembly rules:
+        // - Emit up to 3 text-distinct multi-segment sentences (`segments.len() >= 2`).
+        // - Single-segment paths (`segments.len() == 1`) are excluded here because Step 5 emits
+        //   all full-span words starting at offset 0 (preventing duplicate single-word candidates).
+        // - Rank #1 is best multi-segment sentence or best full-span phrase by score; 2nd & 3rd
+        //   distinct sentences are guaranteed a slot inside Page 1 after deduplication without
+        //   displacing full-span UserPhrase or CustomPhrase candidates.
+        let mut emitted_sentences = 0usize;
+        for path in &full_paths {
+            if path.segments.len() < 2 {
+                continue;
+            }
             let used_typo = path.segments.iter().any(|s| s.has_typo);
-            if path.segments.len() >= 2 && (idx == 0 || used_typo) {
-                let sentence_text: String =
-                    path.segments.iter().map(|s| s.word.as_ref()).collect();
-                let syls: Vec<SyllableId> = path
-                    .segments
-                    .iter()
-                    .flat_map(|s| s.syllables_slice().iter().copied())
-                    .collect();
-                let bnds: Vec<(u16, u16)> = path
-                    .segments
-                    .iter()
-                    .flat_map(|s| s.boundaries_slice().iter().copied())
-                    .collect();
-                let rank_adj = match idx {
-                    0 => 300,
-                    1 => -150,
-                    _ => -300,
-                };
-                candidates.push(Candidate {
-                    text: sentence_text,
-                    comment: if used_typo {
-                        "纠错".to_string()
-                    } else {
-                        String::new()
-                    },
-                    consumed_bytes: raw_tail.len(),
-                    syllables: syls,
-                    boundaries: bnds,
-                    score: path.score
-                        + FULL_SPAN_BONUS_Q8
-                        + (raw_tail.len() as i32 * COVERAGE_WEIGHT_PER_BYTE)
-                        + rank_adj,
-                    source: CandidateSource::Sentence,
-                    has_typo: used_typo,
-                });
+            let sentence_text: String = path.segments.iter().map(|s| s.word.as_ref()).collect();
+            let syls: Vec<SyllableId> = path
+                .segments
+                .iter()
+                .flat_map(|s| s.syllables_slice().iter().copied())
+                .collect();
+            let bnds: Vec<(u16, u16)> = path
+                .segments
+                .iter()
+                .flat_map(|s| s.boundaries_slice().iter().copied())
+                .collect();
+            let rank_adj = tuning.sentence_rank_penalty[emitted_sentences.min(2)];
+            emitted_sentences += 1;
+            candidates.push(Candidate {
+                text: sentence_text,
+                comment: if used_typo {
+                    "纠错".to_string()
+                } else {
+                    String::new()
+                },
+                consumed_bytes: raw_tail.len(),
+                syllables: syls,
+                boundaries: bnds,
+                score: path.score
+                    + tuning.full_span_bonus_q8
+                    + (raw_tail.len() as i32 * tuning.coverage_weight_per_byte)
+                    + rank_adj,
+                source: CandidateSource::Sentence,
+                has_typo: used_typo,
+            });
+            if emitted_sentences >= 3 {
+                break;
             }
         }
 
@@ -256,14 +306,14 @@ impl LatticeDecoder {
             };
             let full_bonus = if we.end as usize == raw_tail.len() {
                 if we.has_prefix && we.syl_len >= 3 {
-                    FULL_SPAN_BONUS_Q8 - SEGMENT_PENALTY_Q8 - 250
+                    tuning.full_span_bonus_q8 - tuning.segment_penalty_q8 - 250
                 } else {
-                    FULL_SPAN_BONUS_Q8 - SEGMENT_PENALTY_Q8 + 400
+                    tuning.full_span_bonus_q8 - tuning.segment_penalty_q8 + 400
                 }
             } else {
                 0
             };
-            let coverage_bonus = (we.end as i32) * COVERAGE_WEIGHT_PER_BYTE;
+            let coverage_bonus = (we.end as i32) * tuning.coverage_weight_per_byte;
             let len_bonus = (we.syl_len as i32) * 180;
             candidates.push(Candidate {
                 text: we.word.to_string(),
@@ -361,6 +411,49 @@ impl LatticeDecoder {
                     break;
                 }
             }
+        }
+
+        // Ensure 2nd and 3rd distinct sentences appear inside Page 1 (leaving slot `page_size - 1`
+        // available for Step 9 single-character fallback, without displacing full-span UserPhrase
+        // or CustomPhrase candidates).
+        let page_size = config.page_size.clamp(5, 9);
+        let is_protected_full_span = |c: &Candidate| -> bool {
+            c.consumed_bytes == raw_tail.len()
+                && matches!(
+                    c.source,
+                    CandidateSource::UserPhrase | CandidateSource::CustomPhrase
+                )
+        };
+        let safe_page1_limit = page_size.saturating_sub(1);
+        let mut extra_sentences: Vec<Candidate> = Vec::new();
+        let mut idx = safe_page1_limit;
+        while idx < deduped.len() {
+            if deduped[idx].source == CandidateSource::Sentence {
+                extra_sentences.push(deduped.remove(idx));
+            } else {
+                idx += 1;
+            }
+        }
+        for sent in extra_sentences {
+            let mut insert_at = deduped
+                .iter()
+                .position(|c| {
+                    !is_protected_full_span(c)
+                        && (c.consumed_bytes < raw_tail.len() || c.score <= sent.score)
+                })
+                .unwrap_or(deduped.len());
+            if insert_at >= safe_page1_limit {
+                // Find the last non-protected slot inside `0..safe_page1_limit`
+                let fallback_pos = (0..safe_page1_limit.min(deduped.len()))
+                    .rev()
+                    .find(|&i| !is_protected_full_span(&deduped[i]));
+                if let Some(pos) = fallback_pos {
+                    insert_at = pos;
+                } else {
+                    insert_at = deduped.len().min(page_size);
+                }
+            }
+            deduped.insert(insert_at, sent);
         }
 
         // 8. Keep the typed ASCII word selectable (`windows`) and recall remembered words.
@@ -467,7 +560,6 @@ impl LatticeDecoder {
         // 9. Keep single characters reachable: when a word-only first page is full (`shishi` ->
         // 事实/实施/试试/实时/适时/时时/实事), the character the user may want (`是`, `事`) would
         // only show up on page 2. Promote the best single character to the end of the first page.
-        let page_size = config.page_size.clamp(5, 9);
         if deduped.len() > page_size {
             let is_char = |c: &Candidate| {
                 !matches!(
@@ -495,6 +587,7 @@ fn collect_word_edges<'a>(
     lattice: &SyllableLattice,
     system: &'a SystemDict,
     user: &UserLexicon,
+    tuning: &DecoderTuning,
     now_ms: u64,
 ) -> Vec<WordEdge<'a>> {
     let mut by_start: Vec<Vec<&SyllableEdge>> = vec![Vec::new(); lattice.raw_len + 1];
@@ -571,7 +664,7 @@ fn collect_word_edges<'a>(
                         boundaries: bnd_arr,
                         syl_len: syl_len as u8,
                         base_score: uboost as i32 + sys_q8 - edge_penalty
-                            + (syl_len as i32 * MULTI_CHAR_LEN_BONUS_Q8),
+                            + (syl_len as i32 * tuning.multi_char_len_bonus_q8),
                         is_user: true,
                         has_typo,
                         has_prefix,
@@ -580,7 +673,7 @@ fn collect_word_edges<'a>(
 
                 // Lookup system dict
                 let len_bonus = if syl_len > 1 {
-                    (syl_len as i32) * MULTI_CHAR_LEN_BONUS_Q8
+                    (syl_len as i32) * tuning.multi_char_len_bonus_q8
                 } else {
                     0
                 };
@@ -716,6 +809,7 @@ struct BeamState<'a> {
     last_word: &'a str,
     last_hash: u32,
     ctx_pair_hash: u32,
+    path_hash: u32,
     last_char_hash: u32,
     last_char_len: u8,
     is_bos: bool,
@@ -743,6 +837,7 @@ fn run_beam_viterbi<'a>(
     prev_committed: Option<&'a str>,
     system: &SystemDict,
     user: &UserLexicon,
+    tuning: &DecoderTuning,
     now_ms: u64,
 ) -> Vec<BeamPath<'a>> {
     let n = lattice.raw_len;
@@ -765,20 +860,23 @@ fn run_beam_viterbi<'a>(
         hash_str(prev_str)
     };
 
-    let mut nodes: Vec<PathNode> = Vec::with_capacity(n * BEAM_WIDTH * 12);
+    let beam_width = tuning.beam_width.max(3);
+    let max_per_sig = tuning.max_per_state_sig.clamp(1, beam_width);
+    let mut nodes: Vec<PathNode> = Vec::with_capacity(n * beam_width * 12);
     let mut beams: Vec<Vec<BeamState<'a>>> = vec![Vec::new(); n + 1];
     beams[0].push(BeamState {
         score: 0,
         last_word: prev_str,
         last_hash: init_last_hash,
         ctx_pair_hash: 0,
+        path_hash: 0x811c_9dc5,
         last_char_hash: prev_last_ch_hash,
         last_char_len: prev_char_len,
         is_bos: init_is_bos,
         node_idx: None,
     });
 
-    let mut kept_states: Vec<BeamState<'a>> = Vec::with_capacity(BEAM_WIDTH);
+    let mut kept_states: Vec<BeamState<'a>> = Vec::with_capacity(beam_width);
     for pos in 0..n {
         if beams[pos].is_empty() {
             continue;
@@ -798,12 +896,20 @@ fn run_beam_viterbi<'a>(
         raw_states.sort_by(|a, b| b.score.cmp(&a.score));
         kept_states.clear();
         for st in raw_states {
-            if !kept_states
-                .iter()
-                .any(|k| k.last_hash == st.last_hash && k.ctx_pair_hash == st.ctx_pair_hash)
-            {
+            let mut same_sig_count = 0usize;
+            let mut exact_dup = false;
+            for k in &kept_states {
+                if k.last_hash == st.last_hash && k.ctx_pair_hash == st.ctx_pair_hash {
+                    if k.path_hash == st.path_hash {
+                        exact_dup = true;
+                        break;
+                    }
+                    same_sig_count += 1;
+                }
+            }
+            if !exact_dup && same_sig_count < max_per_sig {
                 kept_states.push(st);
-                if kept_states.len() >= BEAM_WIDTH {
+                if kept_states.len() >= beam_width {
                     break;
                 }
             }
@@ -819,7 +925,7 @@ fn run_beam_viterbi<'a>(
                     0
                 };
                 let bi_sys = if direct_sys != 0 || two_ctx_sys != 0 {
-                    (direct_sys + two_ctx_sys).clamp(-1200, MAX_SYS_BIGRAM_Q8)
+                    (direct_sys + two_ctx_sys).clamp(-1200, tuning.max_sys_bigram_q8)
                 } else if !state.is_bos && (state.last_char_len >= 2 || we.char_len >= 2) {
                     let b1 = if state.last_char_len >= 2 {
                         system.bigram_bonus_hashed(state.last_char_hash, we.word_hash) as i32
@@ -831,7 +937,7 @@ fn run_beam_viterbi<'a>(
                     } else {
                         0
                     };
-                    ((b1.max(b2) * 9) / 16).min(MAX_BACKOFF_BIGRAM_Q8)
+                    ((b1.max(b2) * 9) / 16).min(tuning.max_backoff_bigram_q8)
                 } else {
                     0
                 };
@@ -840,7 +946,7 @@ fn run_beam_viterbi<'a>(
                     if eos_raw < 0 {
                         eos_raw.max(-900)
                     } else {
-                        (eos_raw / 2).min(MAX_EOS_BIGRAM_Q8)
+                        (eos_raw / 2).min(tuning.max_eos_bigram_q8)
                     }
                 } else {
                     0
@@ -855,7 +961,7 @@ fn run_beam_viterbi<'a>(
                     + bi_sys
                     + eos_bonus
                     + bi_usr
-                    - SEGMENT_PENALTY_Q8;
+                    - tuning.segment_penalty_q8;
                 let new_node_idx = nodes.len() as u32;
                 nodes.push(PathNode {
                     parent: state.node_idx,
@@ -870,11 +976,14 @@ fn run_beam_viterbi<'a>(
                 } else {
                     0
                 };
+                let next_path_hash =
+                    state.path_hash.wrapping_mul(0x0100_0193) ^ we.word_hash;
                 beams[we.end as usize].push(BeamState {
                     score: new_score,
                     last_word: we.word.as_ref(),
                     last_hash: we.word_hash,
                     ctx_pair_hash: next_ctx_hash,
+                    path_hash: next_path_hash,
                     last_char_hash: we.last_char_hash,
                     last_char_len: we.char_len,
                     is_bos: false,
@@ -887,12 +996,13 @@ fn run_beam_viterbi<'a>(
     let mut finals = std::mem::take(&mut beams[n]);
     finals.sort_by(|a, b| b.score.cmp(&a.score));
 
-    let mut seen_sentences = FxHashMap::default();
+    let final_limit = tuning.final_beam_width.max(3);
+    let mut seen_sentences = FxHashSet::default();
     let mut top = Vec::new();
-    for st in finals {
+    for st in finals.into_iter().take(final_limit) {
         let segments = reconstruct_segments(word_edges, &nodes, st.node_idx);
         let text: String = segments.iter().map(|s| s.word.as_ref()).collect();
-        if seen_sentences.insert(text, ()).is_none() {
+        if seen_sentences.insert(text) {
             top.push(BeamPath {
                 score: st.score,
                 segments,
@@ -993,5 +1103,138 @@ fn abbrev_dfs(
                 seq.pop();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zhuo_dict::{DictBuilder, RawWordEntry};
+    use zhuo_pinyin::lookup_syllable;
+
+    fn entry(word: &str, syls: &[&str], weight: f64) -> RawWordEntry {
+        RawWordEntry {
+            word: word.to_string(),
+            syllables: syls.iter().map(|s| lookup_syllable(s).unwrap()).collect(),
+            weight,
+        }
+    }
+
+    #[test]
+    fn nbest_emits_three_distinct_sentences_without_duplicating_single_segment() {
+        let mut b = DictBuilder::new();
+        b.add_entries([
+            entry("在", &["zai"], 90_000.0),
+            entry("再", &["zai"], 70_000.0),
+            entry("讨论", &["tao", "lun"], 80_000.0),
+            entry("逃论", &["tao", "lun"], 40_000.0),
+            entry("讨", &["tao"], 5_000.0),
+            entry("论", &["lun"], 5_000.0),
+            entry("一下", &["yi", "xia"], 60_000.0),
+            entry("测试", &["ce", "shi"], 50_000.0),
+        ]);
+        let sys = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let user = UserLexicon::in_memory();
+        let cfg = EngineConfig {
+            page_size: 7,
+            ..EngineConfig::default()
+        };
+
+        let out = LatticeDecoder::decode(
+            "zaitaolunyixia",
+            None,
+            &sys,
+            &user,
+            &cfg,
+            1_764_050_000_000,
+            480,
+            false,
+        );
+        let sentences: Vec<&str> = out
+            .candidates
+            .iter()
+            .take(cfg.page_size)
+            .filter(|c| c.source == CandidateSource::Sentence)
+            .map(|c| c.text.as_str())
+            .collect();
+        assert_eq!(sentences.len(), 3);
+        assert_eq!(sentences[0], "在讨论一下");
+        assert_eq!(sentences[1], "再讨论一下");
+        assert_eq!(sentences[2], "在逃论一下");
+
+        // Single-segment whole-span input (`ceshi` -> `测试`) must not duplicate as Sentence.
+        let single_out = LatticeDecoder::decode(
+            "ceshi",
+            None,
+            &sys,
+            &user,
+            &cfg,
+            1_764_050_000_000,
+            480,
+            false,
+        );
+        let test_count = single_out
+            .candidates
+            .iter()
+            .filter(|c| c.text == "测试")
+            .count();
+        assert_eq!(test_count, 1);
+    }
+
+    #[test]
+    fn nbest_keeps_page1_single_char_fallback_english_ranking_and_user_phrase_priority() {
+        let mut b = DictBuilder::new();
+        b.add_entries([
+            entry("是", &["shi"], 50_000.0),
+            entry("事", &["shi"], 30_000.0),
+            entry("好", &["hao"], 45_000.0),
+            entry("号", &["hao"], 25_000.0),
+            entry("你好", &["ni", "hao"], 10_000.0),
+            entry("是好", &["shi", "hao"], 9_000.0),
+            entry("事好", &["shi", "hao"], 8_000.0),
+            entry("视好", &["shi", "hao"], 7_000.0),
+            entry("市好", &["shi", "hao"], 6_000.0),
+            entry("示好", &["shi", "hao"], 5_000.0),
+            entry("式好", &["shi", "hao"], 4_000.0),
+        ]);
+        let sys = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let mut user = UserLexicon::in_memory();
+        let shihao_syls = [lookup_syllable("shi").unwrap(), lookup_syllable("hao").unwrap()];
+        user.record_commit("试好", &shihao_syls, None, 1_764_050_000_000);
+        let cfg = EngineConfig {
+            page_size: 5,
+            ..EngineConfig::default()
+        };
+
+        let out = LatticeDecoder::decode(
+            "shihao",
+            None,
+            &sys,
+            &user,
+            &cfg,
+            1_764_050_000_000,
+            480,
+            false,
+        );
+        let page1: Vec<&Candidate> = out.candidates.iter().take(cfg.page_size).collect();
+        // Full-span UserPhrase must remain on Page 1 even alongside N-best sentences.
+        assert!(page1
+            .iter()
+            .any(|c| c.text == "试好" && c.source == CandidateSource::UserPhrase));
+        // Best single char stays reachable on Page 1.
+        assert!(page1.iter().any(|c| c.text.chars().count() == 1));
+        // Clean pinyin without English memory must not displace Top-1 Chinese with RawAscii.
+        assert_ne!(out.candidates[0].source, CandidateSource::RawAscii);
+    }
+
+    #[test]
+    fn decoder_tuning_is_skipped_from_config_json() {
+        let mut cfg = EngineConfig::default();
+        cfg.tuning.beam_width = 16;
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(!json.contains("beam_width"));
+        assert!(!json.contains("sentence_rank_penalty"));
+        let decoded: EngineConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.tuning, DecoderTuning::default());
     }
 }
