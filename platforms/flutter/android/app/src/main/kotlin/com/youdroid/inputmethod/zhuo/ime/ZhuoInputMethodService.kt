@@ -1,0 +1,268 @@
+package com.youdroid.inputmethod.zhuo.ime
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.inputmethodservice.InputMethodService
+import android.os.Build
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import com.youdroid.inputmethod.zhuo.MainActivity
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.TimeZone
+
+class ZhuoInputMethodService : InputMethodService() {
+    private var engineReady = false
+    private var isT9 = false
+    private var keyboardView: ZhuoKeyboardView? = null
+    private var activeFilterSyllable: String? = null
+
+    private val reloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == MainActivity.ACTION_RELOAD_CONFIG) {
+                syncConfigAndPhrases()
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        initEngineIfNeeded()
+        val filter = IntentFilter(MainActivity.ACTION_RELOAD_CONFIG)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(reloadReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(reloadReceiver, filter)
+        }
+    }
+
+    override fun onDestroy() {
+        try {
+            unregisterReceiver(reloadReceiver)
+        } catch (_: Exception) {
+        }
+        if (engineReady) {
+            ZhuoNativeBridge.nativeDestroy()
+            engineReady = false
+        }
+        super.onDestroy()
+    }
+
+    override fun onCreateInputView(): View {
+        initEngineIfNeeded()
+        val view = ZhuoKeyboardView(this).apply {
+            onCharacterTap = { ch -> handleCharacter(ch) }
+            onMobileKeyTap = { code -> handleMobileKey(code) }
+            onSelectCandidateInPage = { idx ->
+                val out = AndroidKeyOutcome.fromJson(ZhuoNativeBridge.nativeSelectCandidate(idx))
+                applyOutcome(out)
+            }
+            onSelectCandidateGlobal = { globalIdx ->
+                val out = AndroidKeyOutcome.fromJson(ZhuoNativeBridge.nativeSelectCandidateAt(globalIdx))
+                applyOutcome(out)
+            }
+            onSuppressCandidateGlobal = { globalIdx ->
+                val out = AndroidKeyOutcome.fromJson(ZhuoNativeBridge.nativeSuppressCandidateAt(globalIdx))
+                applyOutcome(out)
+            }
+            onPeekCandidates = {
+                ZhuoNativeBridge.parseCandidatesJson(ZhuoNativeBridge.nativePeekCandidates(0, 100))
+            }
+            onToggleMode = {
+                val out = AndroidKeyOutcome.fromJson(ZhuoNativeBridge.nativeToggleInputMode())
+                applyOutcome(out)
+            }
+            onToggleCharset = {
+                val out = AndroidKeyOutcome.fromJson(ZhuoNativeBridge.nativeToggleCharset())
+                applyOutcome(out)
+            }
+            onToggleLayout = {
+                isT9 = !isT9
+                activeFilterSyllable = null
+                ZhuoNativeBridge.nativeSetT9(isT9)
+                setLayoutT9(isT9)
+                applyOutcome(
+                    AndroidKeyOutcome.fromJson(
+                        ZhuoNativeBridge.nativeActivate(currentInputEditorInfo?.packageName ?: "")
+                    )
+                )
+            }
+            onFilterT9Syllable = { syl ->
+                activeFilterSyllable = if (activeFilterSyllable == syl) null else syl
+                val out = AndroidKeyOutcome.fromJson(ZhuoNativeBridge.nativeFilterT9Syllable(syl))
+                applyOutcome(out)
+            }
+            onDirectCommit = { text ->
+                currentInputConnection?.commitText(text, 1)
+            }
+            onHideRequested = { requestHideSelf(0) }
+        }
+        keyboardView = view
+        view.setLayoutT9(isT9)
+        return view
+    }
+
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        initEngineIfNeeded()
+        syncConfigAndPhrases()
+        if (engineReady) {
+            val appId = attribute?.packageName ?: ""
+            val out = AndroidKeyOutcome.fromJson(ZhuoNativeBridge.nativeActivate(appId))
+            applyOutcome(out)
+        }
+    }
+
+    override fun onFinishInput() {
+        super.onFinishInput()
+        if (engineReady) {
+            ZhuoNativeBridge.nativeReset()
+        }
+        keyboardView?.clearCandidates()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (!engineReady || event == null) return super.onKeyDown(keyCode, event)
+        val mapped = when (keyCode) {
+            KeyEvent.KEYCODE_DEL -> ZhuoNativeBridge.KEY_BACKSPACE
+            KeyEvent.KEYCODE_FORWARD_DEL -> ZhuoNativeBridge.KEY_DELETE
+            KeyEvent.KEYCODE_ENTER -> ZhuoNativeBridge.KEY_ENTER
+            KeyEvent.KEYCODE_SPACE -> ZhuoNativeBridge.KEY_SPACE
+            KeyEvent.KEYCODE_ESCAPE -> ZhuoNativeBridge.KEY_ESCAPE
+            KeyEvent.KEYCODE_DPAD_LEFT -> ZhuoNativeBridge.KEY_LEFT
+            KeyEvent.KEYCODE_DPAD_RIGHT -> ZhuoNativeBridge.KEY_RIGHT
+            else -> 0
+        }
+        val unicode = event.unicodeChar
+        if (mapped == 0 && unicode == 0) {
+            return super.onKeyDown(keyCode, event)
+        }
+        val tzMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000
+        val out = AndroidKeyOutcome.fromJson(
+            ZhuoNativeBridge.nativeProcessKey(0, mapped, unicode, 0, System.currentTimeMillis(), tzMin)
+        )
+        if (out.consumed) {
+            applyOutcome(out)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private fun handleCharacter(ch: String) {
+        if (!engineReady) {
+            currentInputConnection?.commitText(ch, 1)
+            return
+        }
+        val codePoint = ch.codePointAt(0)
+        val tzMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000
+        val out = AndroidKeyOutcome.fromJson(
+            ZhuoNativeBridge.nativeProcessKey(0, 0, codePoint, 0, System.currentTimeMillis(), tzMin)
+        )
+        if (out.consumed) {
+            applyOutcome(out)
+        } else {
+            currentInputConnection?.commitText(ch, 1)
+        }
+    }
+
+    private fun handleMobileKey(code: Int) {
+        if (!engineReady) {
+            if (code == ZhuoNativeBridge.KEY_BACKSPACE) {
+                currentInputConnection?.deleteSurroundingText(1, 0)
+            } else if (code == ZhuoNativeBridge.KEY_SPACE) {
+                currentInputConnection?.commitText(" ", 1)
+            } else if (code == ZhuoNativeBridge.KEY_ENTER) {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+            }
+            return
+        }
+        val tzMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000
+        val out = AndroidKeyOutcome.fromJson(
+            ZhuoNativeBridge.nativeProcessKey(0, code, 0, 0, System.currentTimeMillis(), tzMin)
+        )
+        if (out.consumed) {
+            applyOutcome(out)
+        } else if (code == ZhuoNativeBridge.KEY_BACKSPACE) {
+            currentInputConnection?.deleteSurroundingText(1, 0)
+        } else if (code == ZhuoNativeBridge.KEY_SPACE) {
+            currentInputConnection?.commitText(" ", 1)
+        } else if (code == ZhuoNativeBridge.KEY_ENTER) {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+        }
+    }
+
+    private fun applyOutcome(outcome: AndroidKeyOutcome) {
+        val ic = currentInputConnection
+        if (ic != null) {
+            if (outcome.hasCommit && outcome.commitText.isNotEmpty()) {
+                ic.commitText(outcome.commitText, 1)
+            }
+            if (outcome.preeditText.isNotEmpty()) {
+                ic.setComposingText(outcome.preeditText, 1)
+            } else {
+                ic.finishComposingText()
+            }
+        }
+        val syls = if (isT9 && outcome.preeditText.isNotEmpty()) {
+            ZhuoNativeBridge.parseSyllablesJson(ZhuoNativeBridge.nativeGetT9Syllables())
+        } else {
+            activeFilterSyllable = null
+            emptyList()
+        }
+        keyboardView?.updateOutcome(outcome, syls, activeFilterSyllable)
+    }
+
+    private fun initEngineIfNeeded() {
+        if (engineReady) return
+        val dir = File(filesDir, "zhuo_ime")
+        if (!dir.exists()) dir.mkdirs()
+        val sysFile = File(dir, "system.zdict")
+        val seedFile = File(dir, "seed.zdict")
+        if (!seedFile.exists()) {
+            try {
+                assets.open("flutter_assets/assets/dict/seed.zdict").use { input ->
+                    FileOutputStream(seedFile).use { output -> input.copyTo(output) }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        val dictPath = when {
+            sysFile.exists() && sysFile.length() > 64 -> sysFile.absolutePath
+            seedFile.exists() -> seedFile.absolutePath
+            else -> return
+        }
+        engineReady = ZhuoNativeBridge.nativeInit(dictPath, dir.absolutePath)
+        if (engineReady) {
+            syncConfigAndPhrases()
+        }
+    }
+
+    private fun syncConfigAndPhrases() {
+        if (!engineReady) return
+        val dir = File(filesDir, "zhuo_ime")
+        val cfgFile = File(dir, "config.json")
+        if (cfgFile.exists()) {
+            try {
+                val raw = cfgFile.readText()
+                ZhuoNativeBridge.nativeSetConfigJson(raw)
+                val obj = JSONObject(raw)
+                isT9 = obj.optString("default_layout", "qwerty") == "t9"
+                ZhuoNativeBridge.nativeSetT9(isT9)
+                keyboardView?.setLayoutT9(isT9)
+                keyboardView?.applyThemePreset(obj.optString("candidate_theme", "system_vibrancy"))
+            } catch (_: Exception) {
+            }
+        }
+        val cpFile = File(dir, "custom_phrases.tsv")
+        if (cpFile.exists()) {
+            try {
+                ZhuoNativeBridge.nativeReloadCustomPhrases(cpFile.readText())
+            } catch (_: Exception) {
+            }
+        }
+    }
+}

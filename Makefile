@@ -1,4 +1,4 @@
-.PHONY: dict test lint eval macos macos-test install-macos clean
+.PHONY: dict test lint eval macos macos-test install-macos flutter-ffi flutter-test flutter clean
 
 dict:
 	./scripts/fetch_and_build_dict.sh
@@ -20,6 +20,15 @@ macos-test:
 
 install-macos:
 	./scripts/install_macos.sh
+
+flutter-ffi:
+	./scripts/build_flutter_ffi.sh
+
+flutter-test:
+	./scripts/build_flutter.sh --test --skip-ios --skip-android
+
+flutter:
+	./scripts/build_flutter.sh --test
 
 clean:
 	cargo clean

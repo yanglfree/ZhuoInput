@@ -7,8 +7,8 @@
 | **macOS** | `InputMethodKit` + AppKit `NSPanel` + SwiftUI | 单进程 `ZhuoInput.app` (`~/Library/Input Methods`) | `aarch64-apple-darwin` / `x86_64-apple-darwin` | **Phase 1 生产落地** |
 | **Windows** | `TSF` (`ITfTextInputProcessorEx`) + Direct2D | 双进程 `zhuo_tip*.dll` + `ZhuoBroker.exe` | `x86_64-pc-windows-msvc` / `aarch64` (+ `x86` WoW64 TIP) | **Phase 2 完整实现（已交叉编译 `x64`/`x86`/`ARM64` + 宿主 E2E 通过，待真机回归）** |
 | **HarmonyOS NEXT** | `@kit.IMEKit` (`InputMethodExtensionAbility`) + ArkUI | Stage Extension + `libzhuo_napi.so` | `aarch64-unknown-linux-ohos` | **Phase 2 架构与脚手架就绪** |
-| **iOS / iPadOS** | `UIInputViewController` (App Extension) | App Group 共享只读 `system.zdict` `mmap` | `aarch64-apple-ios` | **Phase 3 规划** |
-| **Android** | `InputMethodService` + Jetpack Compose / Canvas | `libzhuo_jni.so` JNI 桥接 `zhuo-ffi` | `aarch64-linux-android` | **Phase 3 规划** |
+| **iOS / iPadOS** | Flutter Host (`dart:ffi`) + `UIInputViewController` (`ZhuoKeyboardExtension`) | App Group 共享只读 `system.zdict` `mmap` | `aarch64-apple-ios` / `iphonesimulator` | **Phase 3 已落地（见 [flutter-mobile.md](flutter-mobile.md)）** |
+| **Android** | Flutter Host (`dart:ffi`) + `InputMethodService` + `libzhuo_jni.so` + Canvas View | `libzhuo_jni.so` JNI 桥接 `libzhuo_ffi.so`（16KB 页对齐） | `aarch64-linux-android` / `x86_64-linux-android` | **Phase 3 已落地（见 [flutter-mobile.md](flutter-mobile.md)）** |
 | **Linux** | Fcitx5 Addon / IBus Engine | C++ Fcitx5 插件直连 `libzhuo_ffi.so` | `x86_64-unknown-linux-gnu` / `aarch64` | **Phase 3 规划** |
 
 ## 2. 移动端（iOS / Android / HarmonyOS 触屏）关键共性设计

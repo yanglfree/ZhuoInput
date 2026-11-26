@@ -14,12 +14,13 @@ ZhuoInput is a fast, local-first, cross-platform Chinese Pinyin Input Method Eng
 ## 2. Repository Map
 - `crates/zhuo-pinyin`: Canonical Mandarin syllable table, normalization, Double Pinyin tables, Fuzzy Pinyin rules, character-offset DAG builder, and T9 9-key helper.
 - `crates/zhuo-dict`: `.zdict` v1 binary format & mmap loader, Rime/TSV/Sogou `.scel` importers, OpenCC `s2t` converter, and crash-safe WAL `UserLexicon`.
-- `crates/zhuo-core`: Beam Viterbi `LatticeDecoder`, `InputSession` state machine, `v`-mode, macros, smart punctuation, per-app rules, and keycode translators (macOS/Windows/HarmonyOS).
+- `crates/zhuo-core`: Beam Viterbi `LatticeDecoder`, `InputSession` state machine, `v`-mode, macros, smart punctuation, per-app rules, and keycode translators (macOS/Windows/HarmonyOS/Mobile).
 - `crates/zhuo-ffi`: Panic-safe C-ABI (`include/zhuo_ffi.h`, `include/module.modulemap`) with per-session scratch arena for zero-alloc keystroke hot paths.
 - `crates/zhuo-cli`: Dictionary compiler (`build-dict`), `.scel` importer (`import-scel`), interactive query (`query`), and corpus + latency evaluator (`eval`).
 - `platforms/macos`: Native Swift 6 `InputMethodKit` client (`ZhuoInput.app`), vibrancy `NSPanel` candidate bar, status HUD, SwiftUI Preferences window, WeChat-style screenshot overlay (selection / annotation / clipboard / PNG export / Carbon global hotkey), and `ZhuoInputTests`.
 - `platforms/windows`: Windows 10/11 two-process TSF client (`zhuo_tip64.dll`/`zhuo_tip32.dll`/`zhuo_tip_arm64.dll` stateless COM TIP + `ZhuoBroker.exe` AppContainer-safe Named Pipe host, Direct2D/DirectWrite candidate/HUD UI, 7-tab Preferences, WeChat-style screenshot, `ZhuoWinTests.exe`, `zhuo_win_host_tests`, and NSIS installer `ZhuoInput.nsi`).
 - `platforms/harmonyos`: Synchronized HarmonyOS NEXT Stage-model `@kit.IMEKit` (`InputMethodExtensionAbility`) + N-API C++ bridge + ArkTS 2-in-1 / touch keyboard scaffold.
+- `platforms/flutter`: Cross-platform Flutter mobile host app (`dart:ffi` zero-copy bindings, 26-key Full/Shuangpin & 9-key T9 touch keyboard, 4-tab settings/sandbox UI) + native iOS `ZhuoKeyboardExtension` (`UIInputViewController`, `RequestsOpenAccess = false`) + native Android `ZhuoInputMethodService` (JNI C++ bridge + Canvas keyboard view).
 - `data/seed`: Tracked seed lexicon, bigrams, OpenCC phrase disambiguations, default custom phrases, and golden evaluation corpus.
 - `scripts`: Asset generation, upstream dictionary fetch/build, macOS build/test, and safe user-local installation.
 - `docs`: PRD, core architecture, and per-platform design specs.
@@ -40,5 +41,8 @@ ZhuoInput is a fast, local-first, cross-platform Chinese Pinyin Input Method Eng
 5. **HarmonyOS Build Rule**:
    - Always use `hvigorw assembleHap`. NEVER use `./hvigorw --mode module -p product=default assembleHap`.
    - HarmonyOS ArkTS code must conform strictly to `harmony-develop` and pass `harmony-review` with 0 P0 and 0 P1 issues.
-6. **Cyclar Tracking**:
+6. **Flutter Mobile Build & Verification**:
+   - `./scripts/build_flutter.sh --test` (builds/stages FFI binaries & `.zdict` assets, configures iOS extension via `configure_ios_extension.rb`, runs `flutter analyze`, `dart format` check, `flutter test`, `flutter build ios --simulator --no-codesign`, and `flutter build apk --debug --target-platform=android-arm64,android-x64`).
+   - Always use `Color.withOpacity(...)` instead of `Color.withValues(alpha: ...)`, and use `sim-use` CLI as the sole Simulator UI automation/screenshot tool.
+7. **Cyclar Tracking**:
    - All product/requirement changes are tracked in Cyclar project `ZIME` (`卓输入法 (ZhuoInput)`).

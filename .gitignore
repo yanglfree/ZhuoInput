@@ -33,6 +33,22 @@ platforms/harmonyos/entry/src/main/resources/base/media/icon.png
 platforms/windows/build/
 .xwin-cache/
 
+# Flutter Mobile (iOS / Android)
+platforms/flutter/.dart_tool/
+platforms/flutter/build/
+platforms/flutter/.flutter-plugins*
+platforms/flutter/ios/Pods/
+platforms/flutter/ios/.symlinks/
+platforms/flutter/ios/Flutter/ephemeral/
+platforms/flutter/ios/Frameworks/
+platforms/flutter/ios/ZhuoKeyboardExtension/seed.zdict
+platforms/flutter/android/.gradle/
+platforms/flutter/android/local.properties
+platforms/flutter/android/app/.cxx/
+platforms/flutter/android/app/src/main/jniLibs/
+platforms/flutter/android/app/src/main/cpp/zhuo_ffi.h
+platforms/flutter/assets/dict/*.zdict
+
 # OS / Editor
 .DS_Store
 *.swp

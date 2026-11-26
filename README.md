@@ -14,15 +14,15 @@
 ## 全平台架构与状态
 
 ```text
-+-------------------------------------------------------------------+
-| macOS (Swift 6 InputMethodKit) | Windows (TSF) | HarmonyOS IMEKit |
-+-------------------------------------------------------------------+
++------------------------------------------------------------------------------+
+| macOS (IMK) | Windows (TSF) | HarmonyOS IMEKit | Flutter Mobile (iOS/Android)|
++------------------------------------------------------------------------------+
                          |  Zero-Alloc C-ABI (zhuo_ffi.h)
-+-------------------------------------------------------------------+
-| crates/zhuo-ffi  ->  crates/zhuo-core (Decoder + InputSession)    |
-|                      ├── crates/zhuo-pinyin (DAG/Shuangpin/Fuzzy) |
-|                      └── crates/zhuo-dict (.zdict mmap + WAL + .scel/.bin) |
-+-------------------------------------------------------------------+
++------------------------------------------------------------------------------+
+| crates/zhuo-ffi  ->  crates/zhuo-core (Decoder + InputSession)               |
+|                      ├── crates/zhuo-pinyin (DAG/Shuangpin/Fuzzy/T9)         |
+|                      └── crates/zhuo-dict (.zdict mmap + WAL + .scel/.bin)   |
++------------------------------------------------------------------------------+
 ```
 
 | 平台 | 模块路径 | 当前状态 | 验证与说明 |
@@ -30,8 +30,9 @@
 | **macOS** | `platforms/macos/` | **可用（生产就绪）** | `IMKServer` + 毛玻璃候选条 + SwiftUI 偏好设置 + 仿微信截图；`build_macos.sh --test` **34/34 XCTests** 通过，`vmmap` 物理足迹 **39.7 MB**，可安装到 `~/Library/Input Methods/ZhuoInput.app` |
 | **HarmonyOS NEXT** | `platforms/harmonyos/` | **partial（可离线编译 HAP，待真机连接与签名）** | `./scripts/build_harmony_ffi.sh` + `hvigorw assembleHap --no-daemon` 离线编译通过（`45 MB` 未签名 HAP），6 维度 `harmony-review` **0 P0 / 0 P1**（见 [harmonyos-review.md](docs/platforms/harmonyos-review.md)）；`hdc list targets` 当前为空且无签名配置 |
 | **Windows** | `platforms/windows/` | **已实现（三架构交叉编译 + 宿主 E2E 通过，待 Windows 真机 UI 回归）** | 完整双进程 TSF 客户端：`zhuo_tip64.dll` / `zhuo_tip32.dll` / `zhuo_tip_arm64.dll`（无状态 COM TIP + 防 Shift 卡键）+ `ZhuoBroker.exe`（AppContainer/LPAC SDDL 命名管道、Direct2D/DirectWrite 4 主题候选窗、状态 HUD、托盘菜单、7 页偏好设置、仿微信本地截图）+ NSIS 安装包 `ZhuoInputSetup-x64.exe`；`./scripts/build_windows.sh --test` 通过全部宿主 E2E 与 PE 静态 CRT/COM 导出校验（Cyclar `ZIME-10`） |
+| **Flutter 移动端 (iOS / Android)** | `platforms/flutter/` | **已实现（Dart FFI + iOS Simulator E2E & Android APK 编译验证通过）** | 共享 `libzhuo_ffi` 零拷贝 `mmap` 词库 + 4 页响应式宿主 App（演练 / 拼音 / 智能与外观 / 词库，支持 26 键全拼/5 种双拼、9 键 T9 音节筛选栏、2D 展开候选面板、空格滑动光标与 4 套主题）+ 原生 iOS `ZhuoKeyboardExtension`（`UIInputViewController`，`RequestsOpenAccess = false`，App Group 共享）+ 原生 Android `ZhuoInputMethodService`（JNI C++ 16KB 页对齐桥接 + Canvas 键盘视图）；`./scripts/build_flutter.sh --test` **11/11 Flutter 单测/组件/响应式测试**、`Runner.app`（含 `.appex`）及 `sim-use` 模拟器实测与 `app-debug.apk` 双架构打包通过（Cyclar `ZIME-12`） |
 
-> 详情分别参见 [macos-imk.md](docs/platforms/macos-imk.md)、[harmonyos-imekit.md](docs/platforms/harmonyos-imekit.md)、[windows-tsf.md](docs/platforms/windows-tsf.md) 与 [eval.md](docs/eval.md)。
+> 详情分别参见 [macos-imk.md](docs/platforms/macos-imk.md)、[harmonyos-imekit.md](docs/platforms/harmonyos-imekit.md)、[windows-tsf.md](docs/platforms/windows-tsf.md)、[flutter-mobile.md](docs/platforms/flutter-mobile.md) 与 [eval.md](docs/eval.md)。
 
 ## 构建、测试与安装（macOS）
 
@@ -74,6 +75,15 @@ cargo run --release -p zhuo-cli -- eval --dict data/compiled/system.zdict
 .\scripts\build_windows.ps1 -RunTests -BuildInstaller
 .\scripts\install_windows.ps1
 ```
+
+## 构建、测试与运行（Flutter 移动端：iOS / Android）
+
+```bash
+# 编译全端 FFI 产物、校验 Dart 格式与静态分析、运行 Flutter 测试、打包 iOS 模拟器与 Android APK：
+./scripts/build_flutter.sh --test
+```
+
+> 详见 [flutter-mobile.md](docs/platforms/flutter-mobile.md)，包含真机签名说明（iOS App Group `group.com.youdroid.inputmethod.zhuo`）与系统键盘启用步骤。
 
 ## 截图（仿微信）
 
