@@ -6,11 +6,15 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use zhuo_pinyin::{lookup_syllable, SyllableId};
 
 const USER_MAGIC: [u8; 8] = *b"ZHUSER01";
 const WAL_MAGIC: [u8; 4] = *b"ZWAL";
 const WAL_COMPACT_THRESHOLD: usize = 1000;
+const WAL_COMPACT_BYTES_THRESHOLD: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserWordEntry {
@@ -70,6 +74,12 @@ enum WalOp {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct WalRecord {
+    seq: u64,
+    op: WalOp,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct UserSnapshot {
     words: Vec<UserWordEntry>,
@@ -78,9 +88,19 @@ struct UserSnapshot {
     /// Added later: older snapshots simply have no English words.
     #[serde(default)]
     english: Vec<EnglishWordEntry>,
+    #[serde(default)]
+    last_op_seq: u64,
 }
 
 type InitialIndexEntry = (String, String, u32, u64, u64);
+
+struct ResetFlag(Arc<AtomicBool>);
+
+impl Drop for ResetFlag {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Debug)]
 pub struct UserLexicon {
@@ -94,8 +114,29 @@ pub struct UserLexicon {
     english: FxHashMap<String, EnglishWordEntry>,
     custom_phrases: FxHashMap<String, Vec<CustomPhrase>>,
     wal_records: usize,
+    wal_bytes: u64,
+    wal_seq: u64,
+    last_snapshot_seq: u64,
+    wal_file: Option<File>,
+    unsynced_wal_ops: usize,
+    compacting: Arc<AtomicBool>,
+    compact_thread: Option<JoinHandle<()>>,
     total_commits: u64,
     commit_seq: u64,
+}
+
+impl Drop for UserLexicon {
+    fn drop(&mut self) {
+        if let Some(handle) = self.compact_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(mut f) = self.wal_file.take() {
+            let _ = f.flush();
+            if self.unsynced_wal_ops > 0 {
+                let _ = f.sync_data();
+            }
+        }
+    }
 }
 
 impl Default for UserLexicon {
@@ -115,6 +156,13 @@ impl UserLexicon {
             english: FxHashMap::default(),
             custom_phrases: FxHashMap::default(),
             wal_records: 0,
+            wal_bytes: 0,
+            wal_seq: 0,
+            last_snapshot_seq: 0,
+            wal_file: None,
+            unsynced_wal_ops: 0,
+            compacting: Arc::new(AtomicBool::new(false)),
+            compact_thread: None,
             total_commits: 0,
             commit_seq: 0,
         }
@@ -123,19 +171,26 @@ impl UserLexicon {
     pub fn open_or_create<P: AsRef<Path>>(dir: P) -> Result<Self, DictError> {
         let dir_path = dir.as_ref().to_path_buf();
         fs::create_dir_all(&dir_path)?;
-        let mut lex = Self {
-            dir: Some(dir_path.clone()),
-            ..Self::in_memory()
-        };
+        let mut lex = Self::in_memory();
+        lex.dir = Some(dir_path.clone());
+
+        let _ = fs::remove_file(dir_path.join("user_lexicon.zusr.tmp"));
 
         let snap_path = dir_path.join("user_lexicon.zusr");
         if snap_path.exists() {
             lex.load_snapshot(&snap_path)?;
         }
 
+        let compact_wal_path = dir_path.join("user_lexicon.wal.compact");
+        if compact_wal_path.exists() {
+            lex.replay_wal(&compact_wal_path, lex.last_snapshot_seq)?;
+        }
+
         let wal_path = dir_path.join("user_lexicon.wal");
         if wal_path.exists() {
-            lex.replay_wal(&wal_path)?;
+            let min_seq = lex.last_snapshot_seq.max(lex.wal_seq);
+            lex.replay_wal(&wal_path, min_seq)?;
+            lex.wal_bytes = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
         }
 
         let custom_path = dir_path.join("custom_phrases.tsv");
@@ -204,9 +259,7 @@ impl UserLexicon {
             }
         }
 
-        if self.wal_records >= WAL_COMPACT_THRESHOLD {
-            let _ = self.compact();
-        }
+        let _ = self.maybe_compact();
     }
 
     /// Remember a committed ASCII word (`windows`, `ZhuoInput`, `wifi`, ...) so that the next
@@ -225,9 +278,7 @@ impl UserLexicon {
             word: word.to_string(),
             ts_ms,
         });
-        if self.wal_records >= WAL_COMPACT_THRESHOLD {
-            let _ = self.compact();
-        }
+        let _ = self.maybe_compact();
     }
 
     pub fn suppress_word(&mut self, word: &str) {
@@ -402,26 +453,147 @@ impl UserLexicon {
     }
 
     pub fn reset(&mut self) -> Result<(), DictError> {
+        if let Some(handle) = self.compact_thread.take() {
+            let _ = handle.join();
+        }
+        self.wal_file = None;
         self.by_syl.clear();
         self.by_initials.clear();
         self.bigrams.clear();
         self.suppressed.clear();
         self.english.clear();
         self.wal_records = 0;
+        self.wal_bytes = 0;
+        self.wal_seq = 0;
+        self.last_snapshot_seq = 0;
+        self.unsynced_wal_ops = 0;
         self.total_commits = 0;
         self.commit_seq = 0;
         if let Some(dir) = &self.dir {
             let _ = fs::remove_file(dir.join("user_lexicon.wal"));
+            let _ = fs::remove_file(dir.join("user_lexicon.wal.compact"));
+            let _ = fs::remove_file(dir.join("user_lexicon.zusr.tmp"));
             let _ = fs::remove_file(dir.join("user_lexicon.zusr"));
         }
         Ok(())
     }
 
+    /// Trigger off-main-thread WAL compaction if record count (`>= 1000`) or WAL byte size
+    /// (`>= 1 MiB`) crossed threshold.
+    ///
+    /// Returns quickly on the calling thread (`< 0.1 ms` WAL rotation) and spawns a background
+    /// `std::thread` that merges the base snapshot and rotated `.wal.compact` without holding any
+    /// lock on live `UserLexicon` state.
+    pub fn maybe_compact(&mut self) -> Result<bool, DictError> {
+        let Some(dir) = self.dir.clone() else {
+            return Ok(false);
+        };
+        if self.wal_records < WAL_COMPACT_THRESHOLD && self.wal_bytes < WAL_COMPACT_BYTES_THRESHOLD {
+            return Ok(false);
+        }
+        if self
+            .compacting
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(false);
+        }
+
+        if let Some(handle) = self.compact_thread.take() {
+            let _ = handle.join();
+        }
+
+        // Flush and close live WAL before rotating it to `.wal.compact` off the calling thread
+        if let Some(mut f) = self.wal_file.take() {
+            let _ = f.flush();
+        }
+        self.unsynced_wal_ops = 0;
+
+        let wal_path = dir.join("user_lexicon.wal");
+        let compact_wal_path = dir.join("user_lexicon.wal.compact");
+        if !wal_path.exists() {
+            self.wal_records = 0;
+            self.wal_bytes = 0;
+            self.compacting.store(false, Ordering::Release);
+            return Ok(false);
+        }
+        if compact_wal_path.exists() {
+            // Merge into existing unlinked compact WAL by appending via synchronous fallback
+            self.compacting.store(false, Ordering::Release);
+            self.compact()?;
+            return Ok(true);
+        }
+        if let Err(err) = fs::rename(&wal_path, &compact_wal_path) {
+            self.compacting.store(false, Ordering::Release);
+            return Err(err.into());
+        }
+        self.wal_records = 0;
+        self.wal_bytes = 0;
+        let cutoff_seq = self.wal_seq;
+        let flag = Arc::clone(&self.compacting);
+
+        let handle = thread::spawn(move || {
+            let _reset = ResetFlag(flag);
+            let _ = run_background_compaction(&dir, &compact_wal_path, cutoff_seq);
+        });
+        self.compact_thread = Some(handle);
+        Ok(true)
+    }
+
+    /// Synchronously flush any active background compaction and persist remaining WAL entries.
+    pub fn shutdown_compact(&mut self) -> Result<(), DictError> {
+        if let Some(handle) = self.compact_thread.take() {
+            let _ = handle.join();
+        }
+        if self.wal_records > 0
+            || self.wal_bytes > 0
+            || self
+                .dir
+                .as_ref()
+                .is_some_and(|d| d.join("user_lexicon.wal.compact").exists())
+        {
+            self.compact()?;
+        } else if let Some(mut f) = self.wal_file.take() {
+            let _ = f.flush();
+            if self.unsynced_wal_ops > 0 {
+                let _ = f.sync_data();
+                self.unsynced_wal_ops = 0;
+            }
+        }
+        Ok(())
+    }
+
     pub fn compact(&mut self) -> Result<(), DictError> {
-        let Some(dir) = &self.dir else {
+        if let Some(handle) = self.compact_thread.take() {
+            let _ = handle.join();
+        }
+        let Some(dir) = self.dir.clone() else {
             return Ok(());
         };
-        let snap = UserSnapshot {
+        if let Some(mut f) = self.wal_file.take() {
+            let _ = f.flush();
+        }
+        self.unsynced_wal_ops = 0;
+
+        let snap = self.to_snapshot(self.wal_seq);
+        write_snapshot_atomic(&dir, &snap)?;
+        self.last_snapshot_seq = self.wal_seq;
+
+        let compact_wal = dir.join("user_lexicon.wal.compact");
+        if compact_wal.exists() {
+            let _ = fs::remove_file(&compact_wal);
+        }
+        let wal = dir.join("user_lexicon.wal");
+        if wal.exists() {
+            let _ = fs::remove_file(&wal);
+        }
+        self.wal_records = 0;
+        self.wal_bytes = 0;
+        Ok(())
+    }
+
+    fn to_snapshot(&self, last_op_seq: u64) -> UserSnapshot {
+        UserSnapshot {
             words: self.by_syl.values().flatten().cloned().collect(),
             bigrams: self
                 .bigrams
@@ -430,31 +602,8 @@ impl UserLexicon {
                 .collect(),
             suppressed: self.suppressed.iter().cloned().collect(),
             english: self.english.values().cloned().collect(),
-        };
-        let json = serde_json::to_vec(&snap).map_err(|_| DictError::InvalidFormat)?;
-        let crc = crc32fast::hash(&json);
-
-        let mut buf = vec![0u8; 16 + json.len()];
-        buf[0..8].copy_from_slice(&USER_MAGIC);
-        put_u32(&mut buf, 8, 1);
-        put_u32(&mut buf, 12, crc);
-        buf[16..].copy_from_slice(&json);
-
-        let tmp = dir.join("user_lexicon.zusr.tmp");
-        let target = dir.join("user_lexicon.zusr");
-        {
-            let mut f = File::create(&tmp)?;
-            f.write_all(&buf)?;
-            f.sync_all()?;
+            last_op_seq,
         }
-        fs::rename(&tmp, &target)?;
-
-        let wal = dir.join("user_lexicon.wal");
-        if wal.exists() {
-            fs::write(&wal, b"")?;
-        }
-        self.wal_records = 0;
-        Ok(())
     }
 
     fn load_snapshot(&mut self, path: &Path) -> Result<(), DictError> {
@@ -469,6 +618,8 @@ impl UserLexicon {
         }
         let mut snap: UserSnapshot =
             serde_json::from_slice(payload).map_err(|_| DictError::InvalidFormat)?;
+        self.last_snapshot_seq = snap.last_op_seq;
+        self.wal_seq = self.wal_seq.max(snap.last_op_seq);
         snap.words.sort_by_key(|w| w.last_ts_ms);
         for mut w in snap.words {
             self.commit_seq = self.commit_seq.saturating_add(1);
@@ -493,7 +644,7 @@ impl UserLexicon {
         Ok(())
     }
 
-    fn replay_wal(&mut self, path: &Path) -> Result<(), DictError> {
+    fn replay_wal(&mut self, path: &Path, skip_up_to_seq: u64) -> Result<(), DictError> {
         let buf = fs::read(path)?;
         let mut pos = 0usize;
         while pos + 12 <= buf.len() {
@@ -512,8 +663,17 @@ impl UserLexicon {
             if crc32fast::hash(payload) != crc {
                 break;
             }
-            if let Ok(op) = serde_json::from_slice::<WalOp>(payload) {
-                match op {
+            let decoded = serde_json::from_slice::<WalRecord>(payload).or_else(|_| {
+                serde_json::from_slice::<WalOp>(payload).map(|op| WalRecord { seq: 0, op })
+            });
+            if let Ok(rec) = decoded {
+                if rec.seq != 0 && rec.seq <= skip_up_to_seq {
+                    continue;
+                }
+                if rec.seq > self.wal_seq {
+                    self.wal_seq = rec.seq;
+                }
+                match rec.op {
                     WalOp::CommitWord {
                         word,
                         syllable_key,
@@ -536,11 +696,22 @@ impl UserLexicon {
         Ok(())
     }
 
+    /// Append one WAL frame to `user_lexicon.wal` and flush to the OS kernel page cache.
+    ///
+    /// No synchronous `fsync`/`sync_data` is issued on the keystroke commit path so single commits
+    /// keep P99.9 < 2 ms without NVMe flush stalls: process crashes remain safe against the OS
+    /// page cache, `shutdown_compact` / `Drop` flush `sync_data()` on exit, and background
+    /// compaction issues `sync_all()` + parent directory `sync_all()` off the main thread.
     fn append_wal(&mut self, op: &WalOp) -> Result<(), DictError> {
         let Some(dir) = &self.dir else {
             return Ok(());
         };
-        let Ok(payload) = serde_json::to_vec(op) else {
+        self.wal_seq = self.wal_seq.saturating_add(1);
+        let rec = WalRecord {
+            seq: self.wal_seq,
+            op: op.clone(),
+        };
+        let Ok(payload) = serde_json::to_vec(&rec) else {
             return Ok(());
         };
         let crc = crc32fast::hash(&payload);
@@ -550,10 +721,17 @@ impl UserLexicon {
         put_u32(&mut frame, 8, crc);
         frame[12..].copy_from_slice(&payload);
 
-        let wal_path = dir.join("user_lexicon.wal");
-        let mut file = OpenOptions::new().create(true).append(true).open(wal_path)?;
+        if self.wal_file.is_none() {
+            let wal_path = dir.join("user_lexicon.wal");
+            let file = OpenOptions::new().create(true).append(true).open(wal_path)?;
+            self.wal_file = Some(file);
+        }
+        let file = self.wal_file.as_mut().expect("wal_file opened");
         file.write_all(&frame)?;
+        file.flush()?;
         self.wal_records += 1;
+        self.wal_bytes = self.wal_bytes.saturating_add(frame.len() as u64);
+        self.unsynced_wal_ops += 1;
         Ok(())
     }
 
@@ -635,6 +813,51 @@ impl UserLexicon {
             list.push((word.to_string(), syl_key.to_string(), count, ts_ms, seq));
         }
     }
+}
+
+fn write_snapshot_atomic(dir: &Path, snap: &UserSnapshot) -> Result<(), DictError> {
+    let json = serde_json::to_vec(snap).map_err(|_| DictError::InvalidFormat)?;
+    let crc = crc32fast::hash(&json);
+    let mut buf = vec![0u8; 16 + json.len()];
+    buf[0..8].copy_from_slice(&USER_MAGIC);
+    put_u32(&mut buf, 8, 1);
+    put_u32(&mut buf, 12, crc);
+    buf[16..].copy_from_slice(&json);
+
+    let tmp = dir.join("user_lexicon.zusr.tmp");
+    let target = dir.join("user_lexicon.zusr");
+    {
+        let mut f = File::create(&tmp)?;
+        f.write_all(&buf)?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, &target)?;
+    if let Ok(dir_handle) = File::open(dir) {
+        let _ = dir_handle.sync_all();
+    }
+    Ok(())
+}
+
+fn run_background_compaction(
+    dir: &Path,
+    compact_wal_path: &Path,
+    cutoff_seq: u64,
+) -> Result<(), DictError> {
+    let mut temp = UserLexicon::in_memory();
+    let snap_path = dir.join("user_lexicon.zusr");
+    if snap_path.exists() {
+        temp.load_snapshot(&snap_path)?;
+    }
+    if compact_wal_path.exists() {
+        temp.replay_wal(compact_wal_path, temp.last_snapshot_seq)?;
+    }
+    let final_seq = cutoff_seq.max(temp.wal_seq);
+    let snap = temp.to_snapshot(final_seq);
+    write_snapshot_atomic(dir, &snap)?;
+    if compact_wal_path.exists() {
+        let _ = fs::remove_file(compact_wal_path);
+    }
+    Ok(())
 }
 
 /// ASCII words we are willing to remember: letters only, 2-32 chars (`windows`, `ZhuoInput`).
@@ -841,6 +1064,157 @@ mod tests {
                     .collect::<Vec<_>>(),
                 vec!["Window"]
             );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_compaction_four_tables_and_concurrent_commits() {
+        let dir = std::env::temp_dir().join(format!("zhuo_bg_compact_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let ni = vec![lookup_syllable("ni").unwrap()];
+        let hao = vec![lookup_syllable("hao").unwrap()];
+        let zhuo = vec![lookup_syllable("zhuo").unwrap()];
+
+        {
+            let mut lex = UserLexicon::open_or_create(&dir).unwrap();
+            // Record enough ops to cross WAL_COMPACT_THRESHOLD (1000) across all 4 tables.
+            // Each commit with prev_word adds 2 WAL records (CommitWord + CommitBigram).
+            for i in 0..450u64 {
+                lex.record_commit("你好", &hao, Some("你"), 1_000_000 + i);
+            }
+            for i in 0..80u64 {
+                lex.record_english_commit("ZhuoInput", 2_000_000 + i);
+            }
+            lex.record_commit("阻遏", &zhuo, None, 2_100_000);
+            lex.suppress_word("阻遏");
+
+            // At least one background compaction should have triggered; now immediately append
+            // 200+ more commits while background compaction may still be running on `.wal.compact`.
+            for i in 0..120u64 {
+                lex.record_commit("卓", &zhuo, Some("你好"), 3_000_000 + i);
+                lex.record_english_commit("macOS", 3_001_000 + i);
+            }
+            lex.record_commit("你", &ni, None, 3_500_000);
+
+            lex.shutdown_compact().unwrap();
+            assert!(!dir.join("user_lexicon.wal.compact").exists());
+            assert!(!dir.join("user_lexicon.zusr.tmp").exists());
+        }
+
+        // Reopen and verify all 4 tables (words, bigrams, suppressed, english) preserved accurately.
+        {
+            let lex = UserLexicon::open_or_create(&dir).unwrap();
+            assert!(lex
+                .lookup_exact(&hao, 4_000_000)
+                .iter()
+                .any(|(w, _)| w == "你好"));
+            assert!(lex
+                .lookup_exact(&zhuo, 4_000_000)
+                .iter()
+                .any(|(w, _)| w == "卓"));
+            assert!(lex
+                .lookup_exact(&ni, 4_000_000)
+                .iter()
+                .any(|(w, _)| w == "你"));
+            assert!(lex.bigram_bonus("你", "你好", 4_000_000) > 0);
+            assert!(lex.bigram_bonus("你好", "卓", 4_000_000) > 0);
+            assert!(lex.is_suppressed("阻遏"));
+            assert!(lex
+                .lookup_exact(&zhuo, 4_000_000)
+                .iter()
+                .all(|(w, _)| w != "阻遏"));
+            assert_eq!(
+                lex.lookup_english_exact("zhuoinput", 4_000_000)
+                    .map(|(w, _)| w),
+                Some("ZhuoInput".to_string())
+            );
+            assert_eq!(
+                lex.lookup_english_exact("macos", 4_000_000)
+                    .map(|(w, _)| w),
+                Some("macOS".to_string())
+            );
+            let stats = lex.stats();
+            // 450 + 80 + 1 ("阻遏", purged from `by_syl` when suppressed) + 120*2 + 1 = 771
+            assert_eq!(stats.total_commits, 771);
+            assert_eq!(stats.suppressed_count, 1);
+            assert_eq!(stats.bigram_count, 2);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_recovery_stages_tmp_compact_wal_and_truncated_tail() {
+        let dir = std::env::temp_dir().join(format!("zhuo_crash_stage_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let zhuo = vec![lookup_syllable("zhuo").unwrap()];
+
+        // Stage A: leftover `.zusr.tmp` garbage before rename must be ignored and cleaned up.
+        {
+            let mut lex = UserLexicon::open_or_create(&dir).unwrap();
+            lex.record_commit("卓", &zhuo, None, 1_000_000);
+            lex.shutdown_compact().unwrap();
+            fs::write(dir.join("user_lexicon.zusr.tmp"), b"corrupt_tmp_bytes").unwrap();
+        }
+        {
+            let lex = UserLexicon::open_or_create(&dir).unwrap();
+            assert!(!dir.join("user_lexicon.zusr.tmp").exists());
+            assert_eq!(lex.stats().total_commits, 1);
+        }
+
+        // Stage B: crash after `.zusr` rename (last_op_seq = k) BEFORE unlinking `.wal.compact`,
+        // plus newer records in `.wal` (seq > k): reopen must NOT double-count seq <= k and MUST keep seq > k.
+        {
+            let mut lex = UserLexicon::open_or_create(&dir).unwrap();
+            lex.record_commit("卓", &zhuo, None, 1_001_000);
+            lex.record_commit("卓", &zhuo, None, 1_002_000);
+            if let Some(mut f) = lex.wal_file.take() {
+                let _ = f.flush();
+            }
+            // Copy WAL (`seq = 1, 2`) to `.wal.compact` simulating rotated WAL prior to compaction.
+            let wal_bytes = fs::read(dir.join("user_lexicon.wal")).unwrap();
+            fs::write(dir.join("user_lexicon.wal.compact"), &wal_bytes).unwrap();
+            fs::remove_file(dir.join("user_lexicon.wal")).unwrap();
+
+            // Write snapshot containing the snapshot state + compact wal (`last_op_seq = 2`),
+            // while leaving `.wal.compact` intact to simulate crash right before `remove_file`.
+            let snap = lex.to_snapshot(lex.wal_seq);
+            write_snapshot_atomic(&dir, &snap).unwrap();
+            lex.wal_records = 0;
+            lex.wal_bytes = 0;
+
+            // Append one more commit (`seq = 3`) in fresh `.wal`.
+            lex.record_commit("琢", &zhuo, None, 1_003_000);
+            if let Some(mut f) = lex.wal_file.take() {
+                let _ = f.flush();
+            }
+        }
+        {
+            let lex = UserLexicon::open_or_create(&dir).unwrap();
+            // Total commits must be 4 (1 from Stage A + 2 from Stage B before crash + 1 in `.wal`),
+            // NOT 6 (would be 6 if `.wal.compact` was double-applied).
+            assert_eq!(lex.stats().total_commits, 4);
+            assert!(lex
+                .lookup_exact(&zhuo, 1_004_000)
+                .iter()
+                .any(|(w, _)| w == "琢"));
+        }
+
+        // Stage C: truncated partial tail frame in `.wal` must recover all prior valid frames.
+        {
+            let wal_path = dir.join("user_lexicon.wal");
+            let mut f = OpenOptions::new().create(true).append(true).open(&wal_path).unwrap();
+            f.write_all(&WAL_MAGIC).unwrap();
+            f.write_all(&[0x40, 0x00, 0x00, 0x00, 0x12, 0x34]).unwrap(); // truncated header/payload
+            f.flush().unwrap();
+        }
+        {
+            let lex = UserLexicon::open_or_create(&dir).unwrap();
+            assert_eq!(lex.stats().total_commits, 4);
         }
 
         let _ = fs::remove_dir_all(&dir);

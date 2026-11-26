@@ -3,7 +3,17 @@ use crate::decoder::{Candidate, CandidateSource, LatticeDecoder};
 use crate::keymap::{KeyCode, KeyEvent, KeyEventKind, Modifiers};
 use crate::punctuation::PunctuationState;
 use rustc_hash::FxHashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+#[inline]
+fn read_lock<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[inline]
+fn write_lock<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 use zhuo_dict::{
     import_auto_file, parse_custom_phrases, DictError, ImportedLexicon, SystemDict, UserLexicon,
     UserLexiconStats,
@@ -107,14 +117,14 @@ impl ZhuoEngineCore {
             .map(|e| (e.word.clone(), e.syllables.clone(), e.weight as u32))
             .collect();
         let count = {
-            let mut lex = self.user_lexicon.write().unwrap();
+            let mut lex = write_lock(&self.user_lexicon);
             lex.import_entries(&rows, now_ms)
         };
         Ok((imported, count))
     }
 
     pub fn stats(&self) -> (u32, u32, UserLexiconStats) {
-        let lex = self.user_lexicon.read().unwrap();
+        let lex = read_lock(&self.user_lexicon);
         (
             self.system_dict.entry_count(),
             self.system_dict.bigram_count(),
@@ -124,8 +134,13 @@ impl ZhuoEngineCore {
 
     pub fn reload_custom_phrases_tsv(&self, tsv: &str) {
         let phrases = parse_custom_phrases(tsv);
-        let mut lex = self.user_lexicon.write().unwrap();
+        let mut lex = write_lock(&self.user_lexicon);
         lex.set_custom_phrases(phrases);
+    }
+
+    pub fn shutdown(&self) -> Result<(), DictError> {
+        let mut lex = write_lock(&self.user_lexicon);
+        lex.shutdown_compact()
     }
 
     /// Remember that `text` was the head candidate for `code` when the user dismissed the
@@ -238,7 +253,7 @@ impl InputSession {
 
     pub fn on_activate(&mut self, app_id: &str) -> KeyOutcome {
         self.active_app_id = app_id.to_string();
-        let cfg = self.engine.config.read().unwrap().clone();
+        let cfg = read_lock(&self.engine.config).clone();
         if cfg.ascii_default_apps.iter().any(|id| id == app_id) {
             self.input_mode = InputMode::Ascii;
         } else {
@@ -261,9 +276,8 @@ impl InputSession {
             None
         };
         self.reset_composition();
-        if let Ok(mut lex) = self.engine.user_lexicon.write() {
-            let _ = lex.compact();
-        }
+        let mut lex = write_lock(&self.engine.user_lexicon);
+        let _ = lex.maybe_compact();
         flushed
     }
 
@@ -293,7 +307,7 @@ impl InputSession {
     pub fn toggle_input_mode(&mut self) -> KeyOutcome {
         let mut commit_text = None;
         if self.input_mode == InputMode::Chinese && !self.is_empty() {
-            let action = self.engine.config.read().unwrap().shift_toggle_action;
+            let action = read_lock(&self.engine.config).shift_toggle_action;
             match action {
                 ShiftToggleAction::CommitRawAscii => {
                     let mut out: String = self
@@ -335,7 +349,7 @@ impl InputSession {
 
     pub fn toggle_charset(&mut self) -> KeyOutcome {
         let new_charset = {
-            let mut cfg = self.engine.config.write().unwrap();
+            let mut cfg = write_lock(&self.engine.config);
             cfg.charset = match cfg.charset {
                 CharsetMode::Simplified => CharsetMode::Traditional,
                 CharsetMode::Traditional => CharsetMode::Simplified,
@@ -354,7 +368,7 @@ impl InputSession {
 
     pub fn toggle_punctuation_mode(&mut self) -> KeyOutcome {
         let new_pm = {
-            let mut cfg = self.engine.config.write().unwrap();
+            let mut cfg = write_lock(&self.engine.config);
             cfg.punctuation_mode = match cfg.punctuation_mode {
                 PunctuationMode::Chinese => PunctuationMode::English,
                 PunctuationMode::English => PunctuationMode::Chinese,
@@ -369,7 +383,7 @@ impl InputSession {
     }
 
     pub fn select_candidate_in_page(&mut self, index_in_page: usize) -> KeyOutcome {
-        let page_size = self.engine.config.read().unwrap().page_size.clamp(5, 9);
+        let page_size = read_lock(&self.engine.config).page_size.clamp(5, 9);
         let page = self.highlighted / page_size;
         let abs_idx = page * page_size + index_in_page;
         self.commit_candidate_at(abs_idx)
@@ -379,7 +393,7 @@ impl InputSession {
         if self.candidates.is_empty() {
             return self.build_outcome(false, None, None);
         }
-        let page_size = self.engine.config.read().unwrap().page_size.clamp(5, 9);
+        let page_size = read_lock(&self.engine.config).page_size.clamp(5, 9);
         let cur_page = self.highlighted / page_size;
         let total_pages = self.candidates.len().div_ceil(page_size);
         let new_page = if forward {
@@ -572,7 +586,7 @@ impl InputSession {
 
         // 4. Chinese mode handling
         let is_composing = !self.is_empty();
-        let cfg = self.engine.config.read().unwrap().clone();
+        let cfg = read_lock(&self.engine.config).clone();
 
         if !is_composing {
             if let KeyCode::Char(ch) = event.key {
@@ -727,7 +741,7 @@ impl InputSession {
     }
 
     fn is_v_mode_active(&self) -> bool {
-        let cfg = self.engine.config.read().unwrap();
+        let cfg = read_lock(&self.engine.config);
         cfg.enable_v_mode
             && !cfg.pinyin_schema.is_shuangpin()
             && self.locked_segments.is_empty()
@@ -741,7 +755,7 @@ impl InputSession {
             self.highlighted = 0;
             return;
         }
-        let cfg = self.engine.config.read().unwrap().clone();
+        let cfg = read_lock(&self.engine.config).clone();
         let prev = self
             .locked_segments
             .last()
@@ -749,7 +763,7 @@ impl InputSession {
             .or(self.last_committed_word.as_deref());
 
         let decoded = {
-            let lex = self.engine.user_lexicon.read().unwrap();
+            let lex = read_lock(&self.engine.user_lexicon);
             LatticeDecoder::decode(
                 &self.raw_input,
                 prev,
@@ -912,7 +926,7 @@ impl InputSession {
         commit_text: Option<String>,
         hud_badge: Option<String>,
     ) -> KeyOutcome {
-        let cfg = self.engine.config.read().unwrap();
+        let cfg = read_lock(&self.engine.config);
         let page_size = cfg.page_size.clamp(5, 9);
         let total_pages = if self.candidates.is_empty() {
             0
@@ -1646,5 +1660,89 @@ mod tests {
             tz_offset_minutes: 480,
         });
         assert_eq!(commit_hello.commit_text.as_deref(), Some("Hello"));
+    }
+
+    #[test]
+    fn deactivate_and_single_commit_latency_with_large_lexicon() {
+        use std::time::Instant;
+        use zhuo_dict::{parse_tsv_entries, DictBuilder};
+        use zhuo_pinyin::lookup_syllable;
+
+        let dir = std::env::temp_dir().join(format!("zhuo_large_lex_bench_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let dict_path = dir.join("sys.zdict");
+        let mut b = DictBuilder::new();
+        b.add_entries(parse_tsv_entries(include_str!(
+            "../../../data/seed/seed_chars_words.tsv"
+        )));
+        b.write_to_file(&dict_path).unwrap();
+
+        let eng = Arc::new(ZhuoEngineCore::open_from_paths(&dict_path, &dir).unwrap());
+        let syl_pool: Vec<_> = ["ni", "hao", "zhuo", "shu", "ru", "fa", "zhong", "wen"]
+            .into_iter()
+            .filter_map(lookup_syllable)
+            .collect();
+
+        // Populate 10,000 English words first (fast before bulk Chinese import) + 200,000 Chinese entries
+        // and compact once to establish a realistic large `.zusr` baseline.
+        let mut bulk = Vec::with_capacity(200_000);
+        for i in 0..200_000usize {
+            let s1 = syl_pool[i % syl_pool.len()];
+            let s2 = syl_pool[(i / syl_pool.len()) % syl_pool.len()];
+            bulk.push((format!("词{i}"), vec![s1, s2], 1));
+        }
+        {
+            let mut lex = eng.user_lexicon.write().unwrap_or_else(|p| p.into_inner());
+            for i in 0..10_000usize {
+                let mut w = String::from("eng");
+                let mut n = i;
+                for _ in 0..5 {
+                    w.push((b'a' + (n % 26) as u8) as char);
+                    n /= 26;
+                }
+                lex.record_english_commit(&w, 1_100_000 + i as u64);
+            }
+            let inserted = lex.import_entries(&bulk, 1_000_000);
+            assert_eq!(inserted, 200_000);
+        }
+
+        // Measure 1,000 consecutive `record_commit` calls + `on_deactivate()` WAL rotation over 210k entries.
+        let mut commit_latencies_ns = Vec::with_capacity(1_000);
+        {
+            let mut lex = eng.user_lexicon.write().unwrap_or_else(|p| p.into_inner());
+            let pair = [syl_pool[0], syl_pool[1]];
+            for i in 0..1_000u64 {
+                let t0 = Instant::now();
+                lex.record_commit(&format!("热词{i}"), &pair, None, 2_000_000 + i);
+                commit_latencies_ns.push(t0.elapsed().as_nanos());
+            }
+        }
+        commit_latencies_ns.sort_unstable();
+        let p999_ms = (commit_latencies_ns[999] as f64) / 1_000_000.0;
+
+        let mut sess = InputSession::new(Arc::clone(&eng));
+        let t_deact = Instant::now();
+        let _ = sess.on_deactivate();
+        let deact_ms = (t_deact.elapsed().as_nanos() as f64) / 1_000_000.0;
+
+        eng.shutdown().unwrap();
+
+        if cfg!(not(debug_assertions)) {
+            assert!(
+                deact_ms < 2.0,
+                "on_deactivate took {deact_ms:.3} ms (>= 2.0 ms target) on 210k lexicon"
+            );
+            assert!(
+                p999_ms < 2.0,
+                "record_commit P99.9 took {p999_ms:.3} ms (>= 2.0 ms target)"
+            );
+        } else {
+            assert!(deact_ms < 200.0, "debug on_deactivate unexpectedly slow: {deact_ms:.3} ms");
+            assert!(p999_ms < 200.0, "debug record_commit P99.9 unexpectedly slow: {p999_ms:.3} ms");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

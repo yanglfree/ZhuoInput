@@ -5,12 +5,22 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::catch_unwind;
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use zhuo_core::{
     from_harmony_keycode, from_macos_keycode, from_windows_vk, CharsetMode, EngineConfig,
     InputMode, InputSession, KeyEvent, KeyEventKind, KeyOutcome, Modifiers, PunctuationMode,
     ZhuoEngineCore,
 };
+
+#[inline]
+fn read_lock<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[inline]
+fn write_lock<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 pub struct ZhuoEngine {
     core: Arc<ZhuoEngineCore>,
@@ -194,7 +204,9 @@ pub unsafe extern "C" fn zhuo_engine_new(
 pub unsafe extern "C" fn zhuo_engine_free(engine: *mut ZhuoEngine) {
     let _ = catch_unwind(|| {
         if !engine.is_null() {
-            drop(Box::from_raw(engine));
+            let boxed = Box::from_raw(engine);
+            let _ = boxed.core.shutdown();
+            drop(boxed);
         }
     });
 }
@@ -206,7 +218,7 @@ pub unsafe extern "C" fn zhuo_engine_get_config_json(engine: *const ZhuoEngine) 
             return ptr::null_mut();
         }
         let eng = &*engine;
-        let cfg = eng.core.config.read().unwrap().clone();
+        let cfg = read_lock(&eng.core.config).clone();
         serde_json::to_string(&cfg)
             .map(into_c_string)
             .unwrap_or(ptr::null_mut())
@@ -230,7 +242,7 @@ pub unsafe extern "C" fn zhuo_engine_set_config_json(
             return false;
         };
         let eng = &*engine;
-        *eng.core.config.write().unwrap() = parsed;
+        *write_lock(&eng.core.config) = parsed;
         true
     })
     .unwrap_or(false)
@@ -320,7 +332,7 @@ pub unsafe extern "C" fn zhuo_engine_export_user_tsv(engine: *const ZhuoEngine) 
             return ptr::null_mut();
         }
         let eng = &*engine;
-        let tsv = eng.core.user_lexicon.read().unwrap().export_tsv();
+        let tsv = read_lock(&eng.core.user_lexicon).export_tsv();
         into_c_string(tsv)
     })
     .unwrap_or(ptr::null_mut())
@@ -333,7 +345,7 @@ pub unsafe extern "C" fn zhuo_engine_reset_user_dict(engine: *mut ZhuoEngine) ->
             return false;
         }
         let eng = &*engine;
-        eng.core.user_lexicon.write().unwrap().reset().is_ok()
+        write_lock(&eng.core.user_lexicon).reset().is_ok()
     })
     .unwrap_or(false)
 }
@@ -345,7 +357,7 @@ pub unsafe extern "C" fn zhuo_engine_flush_user_dict(engine: *mut ZhuoEngine) ->
             return false;
         }
         let eng = &*engine;
-        eng.core.user_lexicon.write().unwrap().compact().is_ok()
+        write_lock(&eng.core.user_lexicon).compact().is_ok()
     })
     .unwrap_or(false)
 }
@@ -623,6 +635,65 @@ mod tests {
             let stats_str = CStr::from_ptr(stats_ptr).to_str().unwrap().to_string();
             assert!(stats_str.contains("systemEntries"));
             zhuo_string_free(stats_ptr);
+
+            zhuo_session_free(sess);
+            zhuo_engine_free(eng);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn poisoned_rwlock_recovers_across_ffi() {
+        let tmp_dir = std::env::temp_dir().join(format!("zhuo_ffi_poison_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let dict_path = tmp_dir.join("test.zdict");
+        let mut b = DictBuilder::new();
+        b.add_entries(parse_tsv_entries(include_str!(
+            "../../../data/seed/seed_chars_words.tsv"
+        )));
+        b.write_to_file(&dict_path).unwrap();
+
+        let c_dict = CString::new(dict_path.to_str().unwrap()).unwrap();
+        let c_dir = CString::new(tmp_dir.to_str().unwrap()).unwrap();
+
+        unsafe {
+            let eng = zhuo_engine_new(c_dict.as_ptr(), c_dir.as_ptr());
+            assert!(!eng.is_null());
+
+            // Poison the `user_lexicon` RwLock intentionally inside a caught panic.
+            let core_arc = Arc::clone(&(*eng).core);
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = core_arc.user_lexicon.write().unwrap();
+                panic!("simulated panic while holding user_lexicon write lock");
+            }));
+            assert!(panicked.is_err());
+            assert!(core_arc.user_lexicon.is_poisoned());
+
+            // Subsequent FFI stats, flush, session key processing, and shutdown must recover cleanly.
+            let stats_ptr = zhuo_engine_get_stats_json(eng);
+            assert!(!stats_ptr.is_null());
+            let stats_str = CStr::from_ptr(stats_ptr).to_str().unwrap().to_string();
+            assert!(stats_str.contains("systemEntries"));
+            zhuo_string_free(stats_ptr);
+
+            assert!(zhuo_engine_flush_user_dict(eng));
+
+            let sess = zhuo_session_new(eng);
+            assert!(!sess.is_null());
+            let mut res = ZhuoKeyResult::default();
+            let ev = ZhuoKeyEvent {
+                platform: 0,
+                kind: 0,
+                raw_keycode: 0,
+                unicode: b'n' as u32,
+                modifiers: 0,
+                timestamp_ms: 1_764_050_000_000,
+                tz_offset_minutes: 480,
+            };
+            assert!(zhuo_session_process_key(sess, &ev, &mut res));
 
             zhuo_session_free(sess);
             zhuo_engine_free(eng);
