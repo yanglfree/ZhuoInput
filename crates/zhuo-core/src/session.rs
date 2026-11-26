@@ -126,6 +126,7 @@ pub struct InputSession {
     highlighted: usize,
     shift_down_alone: bool,
     shift_down_ts_ms: u64,
+    caps_lock_active: bool,
     punct_state: PunctuationState,
     last_committed_word: Option<String>,
     active_app_id: String,
@@ -146,6 +147,7 @@ impl InputSession {
             highlighted: 0,
             shift_down_alone: false,
             shift_down_ts_ms: 0,
+            caps_lock_active: false,
             punct_state: PunctuationState::default(),
             last_committed_word: None,
             active_app_id: String::new(),
@@ -201,6 +203,21 @@ impl InputSession {
         self.candidates.clear();
         self.best_boundaries.clear();
         self.highlighted = 0;
+    }
+
+    fn flush_composition_raw(&mut self) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut out: String = self
+            .locked_segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        out.push_str(&self.raw_input);
+        self.punct_state.observe_committed(&out);
+        self.reset_composition();
+        Some(out)
     }
 
     pub fn toggle_input_mode(&mut self) -> KeyOutcome {
@@ -309,8 +326,69 @@ impl InputSession {
         self.last_ts_ms = event.timestamp_ms;
         self.last_tz_offset = event.tz_offset_minutes;
 
-        // 1. Handle FlagsChanged for bare Shift press/release toggle
+        // 1. Handle Caps Lock toggles and bare Shift press/release transitions
+        if event.key == KeyCode::CapsLock {
+            if event.kind == KeyEventKind::KeyUp {
+                return self.build_outcome(false, None, None);
+            }
+            let new_caps = if event.kind == KeyEventKind::FlagsChanged
+                || event.modifiers.contains(Modifiers::CAPS_LOCK)
+            {
+                event.modifiers.contains(Modifiers::CAPS_LOCK)
+            } else {
+                !self.caps_lock_active
+            };
+            self.shift_down_alone = false;
+            self.shift_down_ts_ms = 0;
+            self.caps_lock_active = new_caps;
+            if new_caps {
+                let committed = self.flush_composition_raw();
+                return self.build_outcome(committed.is_some(), committed, Some("大写".to_string()));
+            } else {
+                let badge = match self.input_mode {
+                    InputMode::Chinese => "中",
+                    InputMode::Ascii => "英",
+                };
+                return self.build_outcome(false, None, Some(badge.to_string()));
+            }
+        }
+
         if event.kind == KeyEventKind::FlagsChanged {
+            let caps_now = event.modifiers.contains(Modifiers::CAPS_LOCK);
+            if caps_now != self.caps_lock_active {
+                let turned_on = caps_now && !self.caps_lock_active;
+                self.caps_lock_active = caps_now;
+                if !matches!(
+                    event.key,
+                    KeyCode::ShiftLeft
+                        | KeyCode::ShiftRight
+                        | KeyCode::Control
+                        | KeyCode::Alt
+                        | KeyCode::Meta
+                ) {
+                    self.shift_down_alone = false;
+                    self.shift_down_ts_ms = 0;
+                    if caps_now {
+                        let committed = self.flush_composition_raw();
+                        return self.build_outcome(
+                            committed.is_some(),
+                            committed,
+                            Some("大写".to_string()),
+                        );
+                    } else {
+                        let badge = match self.input_mode {
+                            InputMode::Chinese => "中",
+                            InputMode::Ascii => "英",
+                        };
+                        return self.build_outcome(false, None, Some(badge.to_string()));
+                    }
+                } else if turned_on && !self.is_empty() {
+                    self.shift_down_alone = false;
+                    self.shift_down_ts_ms = 0;
+                    let committed = self.flush_composition_raw();
+                    return self.build_outcome(true, committed, Some("大写".to_string()));
+                }
+            }
             if matches!(event.key, KeyCode::ShiftLeft | KeyCode::ShiftRight) {
                 let shift_now = event.modifiers.contains(Modifiers::SHIFT);
                 let other_mod = event.modifiers.intersects(
@@ -385,6 +463,37 @@ impl InputSession {
 
         // 3. ASCII mode: pass everything straight through
         if self.input_mode == InputMode::Ascii {
+            return self.build_outcome(false, None, None);
+        }
+
+        // 3b. Caps Lock active in Chinese mode: pass through uppercase ASCII directly
+        // (and flush any leftover composition if FlagsChanged was bypassed).
+        let caps_mod = event.modifiers.contains(Modifiers::CAPS_LOCK);
+        if !caps_mod && self.caps_lock_active {
+            self.caps_lock_active = false;
+        }
+        if caps_mod {
+            self.caps_lock_active = true;
+            if let Some(mut flushed) = self.flush_composition_raw() {
+                if let KeyCode::Char(ch) = event.key {
+                    if !ch.is_control() {
+                        let out_ch = if event.modifiers.contains(Modifiers::SHIFT) {
+                            ch
+                        } else {
+                            ch.to_ascii_uppercase()
+                        };
+                        flushed.push(out_ch);
+                        self.punct_state.observe_committed(&flushed);
+                        return self.build_outcome(true, Some(flushed), None);
+                    }
+                }
+                return self.build_outcome(true, Some(flushed), None);
+            }
+            if let KeyCode::Char(ch) = event.key {
+                self.punct_state.last_char_was_ascii_digit = ch.is_ascii_digit();
+            } else {
+                self.punct_state.last_char_was_ascii_digit = false;
+            }
             return self.build_outcome(false, None, None);
         }
 
@@ -954,5 +1063,163 @@ mod tests {
         });
         assert_eq!(enter_res.commit_text.as_deref(), Some("l"));
         assert_eq!(enter_res.input_mode, InputMode::Chinese);
+    }
+
+    #[test]
+    fn caps_lock_idle_and_composing_and_shift_uppercase() {
+        let eng = test_engine();
+        let mut s = eng.create_session();
+        assert_eq!(s.input_mode(), InputMode::Chinese);
+
+        // 1) Idle in Chinese mode: press Caps Lock -> HUD "大写", stays in Chinese mode
+        let caps_on = s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::CapsLock,
+            unicode: None,
+            modifiers: Modifiers::CAPS_LOCK,
+            timestamp_ms: 1000,
+            tz_offset_minutes: 480,
+        });
+        assert!(!caps_on.consumed);
+        assert_eq!(caps_on.hud_badge.as_deref(), Some("大写"));
+        assert_eq!(caps_on.input_mode, InputMode::Chinese);
+
+        // Typing uppercase letter while Caps Lock is active passes straight through
+        let upper_a = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Char('A'),
+            unicode: Some('A'),
+            modifiers: Modifiers::CAPS_LOCK,
+            timestamp_ms: 1020,
+            tz_offset_minutes: 480,
+        });
+        assert!(!upper_a.consumed);
+        assert!(upper_a.preedit_text.is_empty());
+
+        // Turn Caps Lock off -> HUD "中", Chinese pinyin works immediately
+        let caps_off = s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::CapsLock,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 1040,
+            tz_offset_minutes: 480,
+        });
+        assert!(!caps_off.consumed);
+        assert_eq!(caps_off.hud_badge.as_deref(), Some("中"));
+
+        let _ = type_chars(&mut s, "nihao");
+        let space1 = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Space,
+            unicode: Some(' '),
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 1100,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(space1.commit_text.as_deref(), Some("你好"));
+
+        // 2) While actively composing "mac", pressing Caps Lock flushes preedit raw and clears panel
+        let mac_res = type_chars(&mut s, "mac");
+        assert_eq!(mac_res.preedit_text, "ma'c");
+        let caps_during = s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::CapsLock,
+            unicode: None,
+            modifiers: Modifiers::CAPS_LOCK,
+            timestamp_ms: 1200,
+            tz_offset_minutes: 480,
+        });
+        assert!(caps_during.consumed);
+        assert_eq!(caps_during.commit_text.as_deref(), Some("mac"));
+        assert!(caps_during.preedit_text.is_empty());
+        assert_eq!(caps_during.hud_badge.as_deref(), Some("大写"));
+
+        let upper_o = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Char('O'),
+            unicode: Some('O'),
+            modifiers: Modifiers::CAPS_LOCK,
+            timestamp_ms: 1220,
+            tz_offset_minutes: 480,
+        });
+        assert!(!upper_o.consumed);
+
+        // Reset Caps Lock off
+        s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::CapsLock,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 1240,
+            tz_offset_minutes: 480,
+        });
+
+        // 3) Fallback when FlagsChanged is missed while composing "mac" and KeyDown 'O' arrives with CAPS_LOCK
+        let _ = type_chars(&mut s, "mac");
+        let fallback_res = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Char('o'),
+            unicode: Some('o'),
+            modifiers: Modifiers::CAPS_LOCK,
+            timestamp_ms: 1300,
+            tz_offset_minutes: 480,
+        });
+        assert!(fallback_res.consumed);
+        assert_eq!(fallback_res.commit_text.as_deref(), Some("macO"));
+        assert!(fallback_res.preedit_text.is_empty());
+
+        // Turn Caps Lock off
+        s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::CapsLock,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 1320,
+            tz_offset_minutes: 480,
+        });
+
+        // 4) Shift + Uppercase without Caps Lock promotes exact-case English to Candidate #1
+        let shift_a = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Char('A'),
+            unicode: Some('A'),
+            modifiers: Modifiers::SHIFT,
+            timestamp_ms: 1400,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(shift_a.candidates.first().map(|c| c.text.as_str()), Some("A"));
+        let commit_a = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Space,
+            unicode: Some(' '),
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 1410,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(commit_a.commit_text.as_deref(), Some("A"));
+
+        s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Char('H'),
+            unicode: Some('H'),
+            modifiers: Modifiers::SHIFT,
+            timestamp_ms: 1420,
+            tz_offset_minutes: 480,
+        });
+        let hello_res = type_chars(&mut s, "ello");
+        assert_eq!(
+            hello_res.candidates.first().map(|c| c.text.as_str()),
+            Some("Hello")
+        );
+        let commit_hello = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Space,
+            unicode: Some(' '),
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 1430,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(commit_hello.commit_text.as_deref(), Some("Hello"));
     }
 }

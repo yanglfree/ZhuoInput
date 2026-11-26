@@ -290,4 +290,38 @@ final class ZhuoInputTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(sendKey(char: " ", keyCode: 49))
         XCTAssertEqual(client.insertedStrings.last, "你")
     }
+
+    @MainActor
+    func testCapsLockIdleAndWhileComposingAndShiftUppercase() {
+        // 1) Idle in Chinese mode: toggle Caps Lock ON -> uppercase key passes through unconsumed
+        sendFlags(keyCode: 57, modifiers: [.capsLock])
+        XCTAssertFalse(sendKey(char: "A", modifiers: [.capsLock]))
+        XCTAssertFalse(ZhuoCandidatePanel.shared.isVisible)
+
+        // Toggle Caps Lock OFF -> resumes Chinese input cleanly
+        sendFlags(keyCode: 57, modifiers: [])
+        typeAscii("ni")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "你")
+
+        // 2) While composing: pressing Caps Lock commits preedit raw ASCII and clears panel
+        typeAscii("mac")
+        XCTAssertTrue(ZhuoCandidatePanel.shared.isVisible)
+        sendFlags(keyCode: 57, modifiers: [.capsLock])
+        XCTAssertEqual(client.insertedStrings.last, "mac")
+        XCTAssertTrue(client.markedText.isEmpty)
+        XCTAssertFalse(ZhuoCandidatePanel.shared.isVisible)
+        XCTAssertFalse(sendKey(char: "O", modifiers: [.capsLock]))
+
+        sendFlags(keyCode: 57, modifiers: [])
+        typeAscii("hao")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "好")
+
+        // 3) Shift + Uppercase without Caps Lock promotes exact-case English to Candidate #1
+        XCTAssertTrue(sendKey(char: "H", modifiers: [.shift]))
+        typeAscii("ello")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "Hello")
+    }
 }

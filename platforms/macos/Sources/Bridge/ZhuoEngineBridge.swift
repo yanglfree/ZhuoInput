@@ -405,9 +405,9 @@ public final class ZhuoEngineBridge {
         if event.type == .keyDown || event.type == .keyUp,
            let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first
         {
-            // When Shift is held (without Control/Cmd), prefer translated character from `characters`
-            // so Shift+A gives 'A' and Shift+; gives ':' etc.
-            if event.modifierFlags.contains(.shift),
+            // When Shift or Caps Lock is active (without Control/Cmd), prefer translated character
+            // from `characters` so Shift+A / CapsLock+A gives 'A' and Shift+; gives ':' etc.
+            if (event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.capsLock)),
                !event.modifierFlags.contains(.control),
                !event.modifierFlags.contains(.command),
                let shiftedScalar = event.characters?.unicodeScalars.first

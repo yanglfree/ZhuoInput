@@ -311,23 +311,21 @@ impl LatticeDecoder {
             }
         }
 
-        // 8. If nothing matched (or mixed camelCase English), add raw ASCII fallback
-        if (deduped.is_empty()
-            || (config.auto_english_camelcase
-                && raw_tail.chars().any(|c| c.is_ascii_uppercase())
-                && raw_tail.len() >= 2))
+        // 8. If nothing matched, or input contains uppercase ASCII letters (Shift+A, Hello, iPhone),
+        // promote exact-case RawAscii to Candidate #1.
+        let has_uppercase = raw_tail.bytes().any(|b| b.is_ascii_uppercase());
+        if (deduped.is_empty() || (config.auto_english_camelcase && has_uppercase))
             && !seen.contains(raw_tail)
         {
-            let pos = if deduped.is_empty() { 0 } else { deduped.len().min(2) };
             deduped.insert(
-                pos,
+                0,
                 Candidate {
                     text: raw_tail.to_string(),
                     comment: "英文".to_string(),
                     consumed_bytes: raw_tail.len(),
                     syllables: Vec::new(),
                     boundaries: Vec::new(),
-                    score: -10_000,
+                    score: FULL_SPAN_BONUS_Q8 + 6000,
                     source: CandidateSource::RawAscii,
                 },
             );

@@ -22,9 +22,9 @@ ZhuoKeyEvent TranslateWin32KeyEvent(
     if (caps_lock) mods |= ZHUO_MOD_CAPS_LOCK;
 
     // Map bare Shift press/release (VK_SHIFT=0x10, VK_LSHIFT=0xA0, VK_RSHIFT=0xA1)
-    // into ZHUO_FLAGS_CHANGED so Rust InputSession's bare-Shift toggle triggers cleanly.
+    // and Caps Lock (VK_CAPITAL=0x14) into ZHUO_FLAGS_CHANGED.
     uint8_t normalized_kind = kind;
-    if (vk_code == 0x10 || vk_code == 0xA0 || vk_code == 0xA1) {
+    if (vk_code == 0x10 || vk_code == 0xA0 || vk_code == 0xA1 || vk_code == 0x14) {
         normalized_kind = ZHUO_FLAGS_CHANGED;
     }
 
