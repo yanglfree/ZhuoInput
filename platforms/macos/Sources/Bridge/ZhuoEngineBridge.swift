@@ -73,7 +73,7 @@ public enum CandidateThemeOption: String, CaseIterable, Codable, Identifiable, S
     }
 }
 
-public struct ZhuoAppConfig: Codable, Sendable {
+public struct ZhuoAppConfig: Codable, Equatable, Sendable {
     public var pinyin_schema: PinyinSchemaOption = .fullPinyin
     public var fuzzy_flags: UInt32 = 0
     public var charset: String = "simplified"
@@ -102,6 +102,15 @@ public struct ZhuoAppConfig: Codable, Sendable {
     public var candidate_font_size: Double = 15.0
     public var show_hud_badge: Bool = true
 
+    // WeChat-style screenshot
+    public var screenshot_enabled: Bool = true
+    public var screenshot_shortcut: ScreenshotShortcut = .default
+    public var screenshot_action: ScreenshotAction = .copyToClipboard
+    public var screenshot_highlight_windows: Bool = true
+    public var screenshot_play_sound: Bool = true
+    public var screenshot_ink_color: String = "FF3B30"
+    public var screenshot_ink_width: Double = 4
+
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
@@ -110,6 +119,9 @@ public struct ZhuoAppConfig: Codable, Sendable {
         case enable_v_mode, enable_macros, enable_abbrev_pinyin, enable_typo_correction
         case ascii_default_apps
         case candidate_orientation, candidate_theme, candidate_font_size, show_hud_badge
+        case screenshot_enabled, screenshot_shortcut, screenshot_action
+        case screenshot_highlight_windows, screenshot_play_sound
+        case screenshot_ink_color, screenshot_ink_width
     }
 
     public init(from decoder: Decoder) throws {
@@ -132,6 +144,13 @@ public struct ZhuoAppConfig: Codable, Sendable {
         candidate_theme = try c.decodeIfPresent(CandidateThemeOption.self, forKey: .candidate_theme) ?? d.candidate_theme
         candidate_font_size = try c.decodeIfPresent(Double.self, forKey: .candidate_font_size) ?? d.candidate_font_size
         show_hud_badge = try c.decodeIfPresent(Bool.self, forKey: .show_hud_badge) ?? d.show_hud_badge
+        screenshot_enabled = try c.decodeIfPresent(Bool.self, forKey: .screenshot_enabled) ?? d.screenshot_enabled
+        screenshot_shortcut = try c.decodeIfPresent(ScreenshotShortcut.self, forKey: .screenshot_shortcut) ?? d.screenshot_shortcut
+        screenshot_action = try c.decodeIfPresent(ScreenshotAction.self, forKey: .screenshot_action) ?? d.screenshot_action
+        screenshot_highlight_windows = try c.decodeIfPresent(Bool.self, forKey: .screenshot_highlight_windows) ?? d.screenshot_highlight_windows
+        screenshot_play_sound = try c.decodeIfPresent(Bool.self, forKey: .screenshot_play_sound) ?? d.screenshot_play_sound
+        screenshot_ink_color = try c.decodeIfPresent(String.self, forKey: .screenshot_ink_color) ?? d.screenshot_ink_color
+        screenshot_ink_width = try c.decodeIfPresent(Double.self, forKey: .screenshot_ink_width) ?? d.screenshot_ink_width
     }
 }
 
@@ -231,6 +250,7 @@ public final class PreferencesStore {
                 bridge?.applyConfigJSON(json)
             }
         }
+        NotificationCenter.default.post(name: .zhuoScreenshotConfigDidChange, object: nil)
     }
 
     public func saveCustomPhrases() {

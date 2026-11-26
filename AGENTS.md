@@ -9,7 +9,7 @@ ZhuoInput is a fast, local-first, cross-platform Chinese Pinyin Input Method Eng
 - Large mmap binary dictionary (`.zdict` v1, built from `rime-ice` + curated bigrams + OpenCC `STCharacters`/`STPhrases`).
 - Beam-search Viterbi sentence decoder + progressive segment locking + WAL-journaled local user learning + Sogou `.scel` importer.
 - `v`-mode (calculator, RMB uppercase, date formatting, ASCII passthrough), custom phrases, dynamic macros (`rq`/`sj`/`xq`), smart numeric punctuation (`3.14`, `14:30`).
-- **Zero bloat**: no ads, no popups, no cloud telemetry, no login, no background daemon, no Accessibility/Screen-Recording permission.
+- **Zero bloat**: no ads, no popups, no cloud telemetry, no login, no background daemon, no Accessibility permission. The opt-in WeChat-style screenshot (global `⌃⌥A`, configurable) asks for macOS Screen Recording only when the user first presses the hotkey; captures are processed locally and never uploaded.
 
 ## 2. Repository Map
 - `crates/zhuo-pinyin`: Canonical Mandarin syllable table, normalization, Double Pinyin tables, Fuzzy Pinyin rules, character-offset DAG builder, and T9 9-key helper.
@@ -17,7 +17,7 @@ ZhuoInput is a fast, local-first, cross-platform Chinese Pinyin Input Method Eng
 - `crates/zhuo-core`: Beam Viterbi `LatticeDecoder`, `InputSession` state machine, `v`-mode, macros, smart punctuation, per-app rules, and keycode translators (macOS/Windows/HarmonyOS).
 - `crates/zhuo-ffi`: Panic-safe C-ABI (`include/zhuo_ffi.h`, `include/module.modulemap`) with per-session scratch arena for zero-alloc keystroke hot paths.
 - `crates/zhuo-cli`: Dictionary compiler (`build-dict`), `.scel` importer (`import-scel`), interactive query (`query`), and corpus + latency evaluator (`eval`).
-- `platforms/macos`: Native Swift 6 `InputMethodKit` client (`ZhuoInput.app`), vibrancy `NSPanel` candidate bar, status HUD, SwiftUI Preferences window, and `ZhuoInputTests`.
+- `platforms/macos`: Native Swift 6 `InputMethodKit` client (`ZhuoInput.app`), vibrancy `NSPanel` candidate bar, status HUD, SwiftUI Preferences window, WeChat-style screenshot overlay (selection / annotation / clipboard / PNG export / Carbon global hotkey), and `ZhuoInputTests`.
 - `platforms/windows`: Synchronized Windows TSF (Text Services Framework) out-of-process broker + COM TIP C++20 scaffold & CMake build.
 - `platforms/harmonyos`: Synchronized HarmonyOS NEXT Stage-model `@kit.IMEKit` (`InputMethodExtensionAbility`) + N-API C++ bridge + ArkTS 2-in-1 / touch keyboard scaffold.
 - `data/seed`: Tracked seed lexicon, bigrams, OpenCC phrase disambiguations, default custom phrases, and golden evaluation corpus.

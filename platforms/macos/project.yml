@@ -43,6 +43,7 @@ targets:
       - sdk: Carbon.framework
       - sdk: Cocoa.framework
       - sdk: SwiftUI.framework
+      - sdk: ScreenCaptureKit.framework
   ZhuoInputTests:
     type: bundle.unit-test
     platform: macOS

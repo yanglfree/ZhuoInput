@@ -23,7 +23,7 @@ public final class StatusHUDPanel {
         self.panel = p
     }
 
-    public func show(badge: String, near caretRect: NSRect) {
+    public func show(badge: String, near caretRect: NSRect, duration: TimeInterval = 1.1) {
         dismissWorkItem?.cancel()
 
         let hv = NSHostingView(rootView: StatusHUDView(badge: badge))
@@ -40,6 +40,9 @@ public final class StatusHUDPanel {
         if x + size.width > screenFrame.maxX {
             x = screenFrame.maxX - size.width - 8
         }
+        if x < screenFrame.minX + 8 {
+            x = screenFrame.minX + 8
+        }
         panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
         panel.orderFrontRegardless()
 
@@ -47,7 +50,27 @@ public final class StatusHUDPanel {
             self?.panel.orderOut(nil)
         }
         dismissWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    /// Centered toast used by the screenshot feature (near the bottom of the active screen).
+    public func showToast(_ message: String, duration: TimeInterval = 1.6) {
+        guard !message.isEmpty else { return }
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        guard let screen else { return }
+        let anchor = NSRect(
+            x: screen.frame.midX - 60,
+            y: screen.frame.minY + 110,
+            width: 120,
+            height: 1
+        )
+        show(badge: message, near: anchor, duration: duration)
+    }
+
+    public func hide() {
+        dismissWorkItem?.cancel()
+        dismissWorkItem = nil
+        panel.orderOut(nil)
     }
 }
 

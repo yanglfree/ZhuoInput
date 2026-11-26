@@ -9,6 +9,7 @@ public enum PreferencesTab: String, CaseIterable, Identifiable, Sendable {
     case lexicon = "词库与迁移"
     case phrases = "自定义短语"
     case appearance = "外观与快捷键"
+    case screenshot = "截图"
 
     public var id: String { rawValue }
 
@@ -20,6 +21,7 @@ public enum PreferencesTab: String, CaseIterable, Identifiable, Sendable {
         case .lexicon: return "tray.and.arrow.down"
         case .phrases: return "text.badge.plus"
         case .appearance: return "paintbrush"
+        case .screenshot: return "camera.viewfinder"
         }
     }
 }
@@ -77,40 +79,34 @@ struct PreferencesRootView: View {
             .navigationSplitViewColumnWidth(min: 170, ideal: 190)
         } detail: {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    switch activeTab {
-                    case .general:
-                        GeneralSettingsView(store: store)
-                    case .pinyin:
-                        PinyinSettingsView(store: store)
-                    case .smart:
-                        SmartInputSettingsView(store: store)
-                    case .lexicon:
-                        LexiconSettingsView(store: store)
-                    case .phrases:
-                        CustomPhrasesSettingsView(store: store)
-                    case .appearance:
-                        AppearanceSettingsView(store: store)
-                    }
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                detailContent
+                    .padding(24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .onChange(of: store.config.pinyin_schema) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.fuzzy_flags) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.page_size) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.shift_toggle_action) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.smart_numeric_punct) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.auto_english_camelcase) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.enable_v_mode) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.enable_macros) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.enable_abbrev_pinyin) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.enable_typo_correction) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.candidate_orientation) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.candidate_theme) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.candidate_font_size) { _, _ in store.saveAndSyncConfig() }
-        .onChange(of: store.config.show_hud_badge) { _, _ in store.saveAndSyncConfig() }
+        .onChange(of: store.config) { _, _ in store.saveAndSyncConfig() }
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            switch activeTab {
+            case .general:
+                GeneralSettingsView(store: store)
+            case .pinyin:
+                PinyinSettingsView(store: store)
+            case .smart:
+                SmartInputSettingsView(store: store)
+            case .lexicon:
+                LexiconSettingsView(store: store)
+            case .phrases:
+                CustomPhrasesSettingsView(store: store)
+            case .appearance:
+                AppearanceSettingsView(store: store)
+            case .screenshot:
+                ScreenshotSettingsView(store: store)
+            }
+        }
     }
 }
 
@@ -345,6 +341,108 @@ private struct CustomPhrasesSettingsView: View {
                     }
                 }
             }
+            .padding(8)
+        }
+    }
+}
+
+private struct ScreenshotSettingsView: View {
+    @Bindable var store: PreferencesStore
+    private let coordinator = ScreenshotCoordinator.shared
+
+    var body: some View {
+        Text("截图").font(.title2).bold()
+
+        GroupBox("快捷键") {
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("启用截图功能（全局快捷键，在任意应用中可用）", isOn: $store.config.screenshot_enabled)
+
+                HStack(spacing: 10) {
+                    Text("截图快捷键")
+                    ShortcutRecorderView(shortcut: $store.config.screenshot_shortcut)
+                        .frame(width: 150, height: 26)
+                    Button("恢复默认") {
+                        store.config.screenshot_shortcut = .default
+                    }
+                    Text("需同时包含两个修饰键（如 ⌃⌥、⌘⇧）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let warning = coordinator.registrationWarning {
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+
+                if let effective = coordinator.effectiveShortcut,
+                   effective != store.config.screenshot_shortcut
+                {
+                    Text("当前生效：\(effective.displayString)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 12) {
+                    Button("立即截图") {
+                        coordinator.beginCapture()
+                    }
+                    .disabled(!store.config.screenshot_enabled)
+                    Text(coordinator.effectiveShortcut.map { "在任意应用中按 \($0.displayString) 即可截图" }
+                        ?? "快捷键未生效，请检查是否被其他应用占用")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(8)
+        }
+
+        GroupBox("截图行为") {
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("按 Enter / 点击完成时", selection: $store.config.screenshot_action) {
+                    ForEach(ScreenshotAction.allCases) { action in
+                        Text(action.displayName).tag(action)
+                    }
+                }
+                Toggle("鼠标悬停时高亮窗口（单击直接选中整个窗口）", isOn: $store.config.screenshot_highlight_windows)
+                Toggle("复制到剪贴板时播放提示音", isOn: $store.config.screenshot_play_sound)
+            }
+            .padding(8)
+        }
+
+        GroupBox("屏幕录制权限") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: coordinator.permissionGranted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .foregroundStyle(coordinator.permissionGranted ? .green : .orange)
+                    Text(coordinator.permissionGranted
+                        ? "已授权；截图仅在本地处理，不会上传"
+                        : "未授权；首次截图时系统会请求权限")
+                }
+                HStack(spacing: 10) {
+                    Button("打开系统设置") {
+                        ScreenshotPermission.openSystemSettings()
+                    }
+                    Button("重新检查权限") {
+                        coordinator.refreshPermission()
+                    }
+                }
+                Text("提示：在“系统设置 → 隐私与安全性 → 屏幕录制”中勾选“卓输入法”。授权后如果仍无法截图，请退出并重新打开输入法。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(8)
+        }
+
+        GroupBox("操作说明") {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("• 拖拽选择区域，或单击高亮的窗口直接选中整个窗口")
+                Text("• 拖拽选区内部移动，拖拽边缘 / 角点缩放")
+                Text("• 工具栏：矩形 / 椭圆 / 箭头 / 画笔 / 马赛克 / 文字，⌘Z 撤销")
+                Text("• Enter 或双击选区完成；⌘C 复制；⌘S 保存为 PNG；Esc 取消")
+                Text("• 快捷键：V 选择/移动，R 矩形，O 椭圆，A 箭头，P 画笔，M 马赛克，T 文字")
+            }
+            .font(.callout)
             .padding(8)
         }
     }

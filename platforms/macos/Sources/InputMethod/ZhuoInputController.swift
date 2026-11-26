@@ -205,6 +205,19 @@ public final class ZhuoInputController: IMKInputController {
 
             menu.addItem(NSMenuItem.separator())
 
+            if ZhuoEngineBridge.shared.preferences?.config.screenshot_enabled ?? true {
+                let shortcutHint = ScreenshotCoordinator.shared.effectiveShortcut.map { " (\($0.displayString))" } ?? ""
+                let shotItem = NSMenuItem(
+                    title: "截图\(shortcutHint)",
+                    action: #selector(menuScreenshot),
+                    keyEquivalent: ""
+                )
+                shotItem.target = self
+                menu.addItem(shotItem)
+            }
+
+            menu.addItem(NSMenuItem.separator())
+
             let importItem = NSMenuItem(
                 title: "导入搜狗细胞词库 (.scel) / Rime 词库…",
                 action: #selector(menuImportLexicon),
@@ -256,6 +269,12 @@ public final class ZhuoInputController: IMKInputController {
                 ? .vertical
                 : .horizontal
             prefs.saveAndSyncConfig()
+        }
+    }
+
+    @objc private func menuScreenshot() {
+        MainActor.assumeIsolated {
+            ScreenshotCoordinator.shared.beginCapture()
         }
     }
 

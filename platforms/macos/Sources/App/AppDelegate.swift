@@ -25,9 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let bundleId = Bundle.main.bundleIdentifier ?? "com.youdroid.inputmethod.zhuo"
         server = IMKServer(name: connectionName, bundleIdentifier: bundleId)
         _ = ZhuoEngineBridge.shared
+        ScreenshotCoordinator.shared.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        ScreenshotCoordinator.shared.stop()
         ZhuoEngineBridge.shared.flushUserDict()
     }
 }
