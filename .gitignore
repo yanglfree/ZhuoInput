@@ -29,8 +29,9 @@ platforms/harmonyos/entry/src/main/resources/rawfile/system.zdict
 platforms/harmonyos/AppScope/resources/base/media/app_icon.png
 platforms/harmonyos/entry/src/main/resources/base/media/icon.png
 
-# Windows CMake build
+# Windows CMake build & xwin cache
 platforms/windows/build/
+.xwin-cache/
 
 # OS / Editor
 .DS_Store
