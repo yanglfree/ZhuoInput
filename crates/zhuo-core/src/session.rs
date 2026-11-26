@@ -2078,4 +2078,174 @@ mod tests {
             zhuo_pinyin::format_preedit_with_apostrophes("xi'an", &[(0, 2), (3, 5)])
         );
     }
+
+    #[test]
+    fn shift_toggle_commit_candidate_and_discard_preedit_actions() {
+        let eng = test_engine();
+        let mut s = InputSession::new(Arc::clone(&eng));
+
+        // CommitCandidate action: bare Shift commits top candidate & toggles to Ascii
+        {
+            let mut cfg = write_lock(&eng.config);
+            cfg.shift_toggle_action = ShiftToggleAction::CommitCandidate;
+        }
+        let _ = type_chars(&mut s, "ni");
+        s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::ShiftLeft,
+            unicode: None,
+            modifiers: Modifiers::SHIFT,
+            timestamp_ms: 1000,
+            tz_offset_minutes: 480,
+        });
+        let r_cand = s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::ShiftLeft,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 1080,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(r_cand.commit_text.as_deref(), Some("你"));
+        assert_eq!(r_cand.input_mode, InputMode::Ascii);
+
+        // Toggle back to Chinese, then test DiscardPreedit action
+        {
+            let mut cfg = write_lock(&eng.config);
+            cfg.shift_toggle_action = ShiftToggleAction::DiscardPreedit;
+        }
+        s.toggle_input_mode();
+        let _ = type_chars(&mut s, "hao");
+        s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::ShiftLeft,
+            unicode: None,
+            modifiers: Modifiers::SHIFT,
+            timestamp_ms: 2000,
+            tz_offset_minutes: 480,
+        });
+        let r_disc = s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::ShiftLeft,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 2060,
+            tz_offset_minutes: 480,
+        });
+        assert!(r_disc.commit_text.is_none());
+        assert!(r_disc.preedit_text.is_empty());
+        assert_eq!(r_disc.input_mode, InputMode::Ascii);
+    }
+
+    #[test]
+    fn rejection_demotion_window_boundary_9900ms_vs_10100ms() {
+        let eng = test_engine();
+        let mut s = InputSession::new(Arc::clone(&eng));
+
+        // Note a rejection for `"nihao"` -> `"你好"` at t=10_000ms
+        eng.note_rejected_candidate("nihao", "你好", 10_000);
+
+        // Inside 10s window (9.9s later -> t=19_900ms): `你好` must still be demoted
+        let mut inside_out = None;
+        for ch in "nihao".chars() {
+            inside_out = Some(s.process_key(KeyEvent {
+                kind: KeyEventKind::KeyDown,
+                key: KeyCode::Char(ch),
+                unicode: Some(ch),
+                modifiers: Modifiers::empty(),
+                timestamp_ms: 19_900,
+                tz_offset_minutes: 480,
+            }));
+        }
+        assert_ne!(
+            inside_out.unwrap().candidates.first().map(|c| c.text.as_str()),
+            Some("你好")
+        );
+        s.reset_composition();
+
+        // Past 10s window (10.1s later -> t=20_100ms): expiry clears rejection so `你好` returns #1
+        let mut expired_out = None;
+        for ch in "nihao".chars() {
+            expired_out = Some(s.process_key(KeyEvent {
+                kind: KeyEventKind::KeyDown,
+                key: KeyCode::Char(ch),
+                unicode: Some(ch),
+                modifiers: Modifiers::empty(),
+                timestamp_ms: 20_100,
+                tz_offset_minutes: 480,
+            }));
+        }
+        assert_eq!(
+            expired_out.unwrap().candidates.first().map(|c| c.text.as_str()),
+            Some("你好")
+        );
+    }
+
+    #[test]
+    fn per_app_ascii_restores_chinese_mode_on_chat_app_switch() {
+        let eng = test_engine();
+        let mut s = InputSession::new(Arc::clone(&eng));
+
+        let term = s.on_activate("com.apple.Terminal");
+        assert_eq!(term.input_mode, InputMode::Ascii);
+
+        let chat = s.on_activate("com.apple.TextEdit");
+        assert_eq!(chat.input_mode, InputMode::Chinese);
+    }
+
+    #[test]
+    fn ctrl_shift_f_and_ctrl_dot_shortcuts_work_in_both_modes() {
+        let eng = test_engine();
+        let mut s = InputSession::new(Arc::clone(&eng));
+
+        let r1 = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Char('f'),
+            unicode: Some('f'),
+            modifiers: Modifiers::CONTROL | Modifiers::SHIFT,
+            timestamp_ms: 1000,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(r1.charset, CharsetMode::Traditional);
+
+        let r2 = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Char('.'),
+            unicode: Some('.'),
+            modifiers: Modifiers::CONTROL,
+            timestamp_ms: 1050,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(r2.punctuation_mode, PunctuationMode::English);
+    }
+
+    #[test]
+    fn ctrl_backspace_suppresses_candidate_on_the_fly() {
+        let eng = test_engine();
+        let mut s = InputSession::new(Arc::clone(&eng));
+        let before = type_chars(&mut s, "ni");
+        let head = before.candidates[0].text.clone();
+
+        let after = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Backspace,
+            unicode: None,
+            modifiers: Modifiers::CONTROL,
+            timestamp_ms: 1500,
+            tz_offset_minutes: 480,
+        });
+        assert!(after.consumed);
+        assert!(after.hud_badge.as_deref().unwrap_or("").contains(&head));
+        assert!(after.candidates.iter().all(|c| c.text != head));
+    }
+
+    #[test]
+    fn v_mode_digits_append_instead_of_selecting_candidates() {
+        let eng = test_engine();
+        let mut s = InputSession::new(Arc::clone(&eng));
+        let res = type_chars(&mut s, "v2+3*4");
+        assert_eq!(res.preedit_text, "v2+3*4");
+        assert!(res.commit_text.is_none());
+        assert_eq!(res.candidates[0].text, "14");
+    }
 }

@@ -649,4 +649,51 @@ mod tests {
         );
         assert_eq!(zhuo[0].word, "卓输入法");
     }
+
+    #[test]
+    fn rejects_invalid_magic_bytes() {
+        let mut bytes = DictBuilder::new().build_bytes().unwrap();
+        bytes[0..8].copy_from_slice(b"BADMAGIC");
+        assert!(matches!(
+            SystemDict::from_bytes(bytes),
+            Err(DictError::InvalidFormat)
+        ));
+    }
+
+    #[test]
+    fn rejects_unsupported_version() {
+        let mut bytes = DictBuilder::new().build_bytes().unwrap();
+        bytes[8..12].copy_from_slice(&99u32.to_le_bytes());
+        assert!(matches!(
+            SystemDict::from_bytes(bytes),
+            Err(DictError::InvalidFormat)
+        ));
+    }
+
+    #[test]
+    fn rejects_payload_checksum_mismatch() {
+        let mut b = DictBuilder::new();
+        b.add_entries([RawWordEntry {
+            word: "测试".into(),
+            syllables: vec![lookup_syllable("ce").unwrap(), lookup_syllable("shi").unwrap()],
+            weight: 100.0,
+        }]);
+        let mut bytes = b.build_bytes().unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xFF;
+        assert!(matches!(
+            SystemDict::from_bytes(bytes),
+            Err(DictError::ChecksumMismatch)
+        ));
+    }
+
+    #[test]
+    fn rejects_truncated_buffer() {
+        let bytes = DictBuilder::new().build_bytes().unwrap();
+        let truncated = bytes[..bytes.len() - 10].to_vec();
+        assert!(matches!(
+            SystemDict::from_bytes(truncated),
+            Err(DictError::Truncated)
+        ));
+    }
 }

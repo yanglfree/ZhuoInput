@@ -723,4 +723,92 @@ mod tests {
             .unwrap();
         assert_eq!(an_split.penalty_q8, 0);
     }
+
+    #[test]
+    fn property_random_canonical_syllable_concatenations_retain_covering_path() {
+        use crate::syllable::{all_syllables, Final};
+
+        let table: Vec<_> = all_syllables()
+            .iter()
+            .filter(|s| s.final_part != Final::Special)
+            .collect();
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next_u64 = || -> u64 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        for _case in 0..5_000 {
+            let count = ((next_u64() % 8) + 1) as usize;
+            let mut raw = String::new();
+            for _ in 0..count {
+                let syl = &table[(next_u64() as usize) % table.len()];
+                raw.push_str(syl.text);
+            }
+            let lat = build_syllable_dag(&raw, PinyinSchema::FullPinyin, FuzzyFlags::empty());
+            let target = lat.clean_chars.len();
+            let mut reachable = vec![false; target + 1];
+            reachable[0] = true;
+            for pos in 0..target {
+                if !reachable[pos] {
+                    continue;
+                }
+                for edge in lat.edges_from(pos) {
+                    let end = edge.end as usize;
+                    if end <= target {
+                        reachable[end] = true;
+                    }
+                }
+            }
+            assert!(
+                reachable[target],
+                "concatenated canonical syllables {:?} lost full covering path in DAG",
+                raw
+            );
+        }
+    }
+
+    #[test]
+    fn apostrophe_forces_boundary_across_ambiguous_vowels() {
+        for raw in ["ping'an", "xi'an", "tian'e", "hai'ou"] {
+            let lat = build_syllable_dag(raw, PinyinSchema::FullPinyin, FuzzyFlags::empty());
+            assert!(!lat.edges.is_empty(), "expected edges for {raw}");
+            assert!(
+                !lat.edges.iter().any(|e| raw[e.start as usize..e.end as usize].contains('\'')),
+                "edge unexpectedly crossed explicit apostrophe in {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn shuangpin_dag_builds_pairs_and_formats_apostrophe_cleanly() {
+        let lat = build_syllable_dag("vsgo", PinyinSchema::Xiaohe, FuzzyFlags::empty());
+        assert!(lat
+            .edges
+            .iter()
+            .any(|e| e.start == 0 && e.end == 2 && e.syllable.text() == "zhong"));
+        assert!(lat
+            .edges
+            .iter()
+            .any(|e| e.start == 2 && e.end == 4 && e.syllable.text() == "guo"));
+    }
+
+    #[test]
+    fn t9_digits_decode_multi_syllable_and_ignore_zero_one() {
+        assert!(t9_digit_letters(b'0').is_empty());
+        assert!(t9_digit_letters(b'1').is_empty());
+        assert_eq!(t9_digit_letters(b'9'), b"wxyz");
+
+        let lat = t9_digits_to_dag("0164", FuzzyFlags::empty());
+        assert!(!lat.edges_from(2).collect::<Vec<_>>().is_empty());
+    }
+
+    #[test]
+    fn leading_and_consecutive_apostrophes_are_safe() {
+        let lat = build_syllable_dag("''ni''hao''", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(lat.edges.iter().any(|e| e.syllable.text() == "ni"));
+        assert!(lat.edges.iter().any(|e| e.syllable.text() == "hao"));
+    }
 }

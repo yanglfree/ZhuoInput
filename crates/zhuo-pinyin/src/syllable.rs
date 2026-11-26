@@ -154,7 +154,7 @@ pub fn initial_letter_to_bit(letter: u8) -> u8 {
 
 pub fn normalize_pinyin_token(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
-    let lower = raw.trim().to_ascii_lowercase();
+    let lower = raw.trim().to_lowercase();
     let bytes = lower.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -749,5 +749,60 @@ mod tests {
         assert_eq!(lookup_syllable("jv").unwrap().text(), "ju");
         assert_eq!(lookup_syllable("xiong").unwrap().text(), "xiong");
         assert_eq!(lookup_syllable("er").unwrap().text(), "er");
+    }
+
+    #[test]
+    fn normalization_handles_uppercase_umlaut_and_whitespace() {
+        assert_eq!(normalize_pinyin_token("  ZHONG "), "zhong");
+        assert_eq!(normalize_pinyin_token("LüE"), "lve");
+        assert_eq!(normalize_pinyin_token("NÜ"), "nv");
+        assert_eq!(normalize_pinyin_token("Jv"), "ju");
+        assert_eq!(normalize_pinyin_token("QüAn"), "quan");
+    }
+
+    #[test]
+    fn zero_initial_syllables_lookup_cleanly() {
+        for s in ["a", "o", "e", "er", "ai", "ei", "ao", "ou", "an", "en", "ang", "eng"] {
+            let id = lookup_syllable(s).unwrap_or_else(|| panic!("missing zero-initial {s}"));
+            assert_eq!(id.text(), s);
+            assert_eq!(id.initial(), Initial::Zero);
+        }
+    }
+
+    #[test]
+    fn non_canonical_syllable_combinations_return_none() {
+        for bad in ["", "fi", "fong", "tiang", "vu", "zuang", "ki", "gi", "xua", "biang", "zv"] {
+            assert!(lookup_syllable(bad).is_none(), "{bad} unexpectedly matched");
+        }
+    }
+
+    #[test]
+    fn prefixes_of_filters_partial_syllables() {
+        let zh = prefixes_of("zh");
+        assert!(zh.iter().any(|s| s.text() == "zhong"));
+        assert!(zh.iter().any(|s| s.text() == "zhang"));
+        assert!(zh.iter().all(|s| s.text().starts_with("zh")));
+
+        assert!(prefixes_of("xyz").is_empty());
+    }
+
+    #[test]
+    fn lookup_initial_final_roundtrips_all_canonical_syllables() {
+        for info in all_syllables() {
+            if info.final_part == Final::Special {
+                continue;
+            }
+            let found = lookup_initial_final(info.initial, info.final_part);
+            assert_eq!(found, Some(info.id), "roundtrip failed for {}", info.text);
+        }
+    }
+
+    #[test]
+    fn is_nasal_syllable_identifies_front_and_back_nasals() {
+        for nasal in ["m", "n", "ng", "hm", "hng"] {
+            assert!(is_nasal_syllable(nasal), "{nasal} should be nasal interjection");
+        }
+        assert!(!is_nasal_syllable("ni"));
+        assert!(!is_nasal_syllable("zhuo"));
     }
 }

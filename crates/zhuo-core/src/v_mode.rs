@@ -456,4 +456,54 @@ mod tests {
         let passthrough = evaluate_v_mode("vGitHub");
         assert_eq!(passthrough[0].text, "GitHub");
     }
+
+    #[test]
+    fn v_mode_operator_precedence_and_nested_parens() {
+        let res = evaluate_v_mode("v2+3*(4+5)/3-1");
+        assert_eq!(res[0].text, "10");
+        assert_eq!(res[1].text, "2+3*(4+5)/3-1=10");
+    }
+
+    #[test]
+    fn v_mode_division_by_zero_and_empty_fall_back_gracefully() {
+        let div0 = evaluate_v_mode("v10/0");
+        assert_eq!(div0[0].text, "10/0");
+        assert!(evaluate_v_mode("v").is_empty());
+        assert!(evaluate_v_mode("nihao").is_empty());
+    }
+
+    #[test]
+    fn v_mode_numeric_overflow_is_safe() {
+        let huge = evaluate_v_mode("v99999999999999999999*99999999999999999999");
+        assert!(!huge.is_empty());
+    }
+
+    #[test]
+    fn v_mode_rmb_zero_cents_jiao_and_chinese_lower() {
+        let exact = evaluate_v_mode("v10000");
+        assert!(exact.iter().any(|c| c.text == "壹万元整"));
+        assert!(exact.iter().any(|c| c.text == "一万"));
+
+        let jiao = evaluate_v_mode("v10.5");
+        assert!(jiao.iter().any(|c| c.text == "壹拾元伍角"));
+    }
+
+    #[test]
+    fn v_mode_date_dot_and_dash_formats_and_invalid_dates() {
+        assert!(evaluate_v_mode("v2026.11.25")
+            .iter()
+            .any(|c| c.text == "2026年11月25日"));
+        assert!(evaluate_v_mode("v2026-02-28")
+            .iter()
+            .any(|c| c.text == "2026年2月28日"));
+        assert!(!evaluate_v_mode("v2026-13-40")
+            .iter()
+            .any(|c| c.comment == "日期"));
+    }
+
+    #[test]
+    fn v_mode_uppercase_prefix_triggers_evaluation() {
+        let res = evaluate_v_mode("V15*4");
+        assert_eq!(res[0].text, "60");
+    }
 }

@@ -79,4 +79,60 @@ mod tests {
         assert_eq!(st.map_chinese_punct('"', true), Some("“"));
         assert_eq!(st.map_chinese_punct('"', true), Some("”"));
     }
+
+    #[test]
+    fn punctuation_alternates_single_quotes_independently_of_double() {
+        let mut st = PunctuationState::default();
+        assert_eq!(st.map_chinese_punct('\'', true), Some("‘"));
+        assert_eq!(st.map_chinese_punct('"', true), Some("“"));
+        assert_eq!(st.map_chinese_punct('\'', true), Some("’"));
+        assert_eq!(st.map_chinese_punct('"', true), Some("”"));
+    }
+
+    #[test]
+    fn punctuation_smart_numeric_disabled_maps_dot_and_colon_to_fullwidth() {
+        let mut st = PunctuationState::default();
+        st.observe_committed("3");
+        assert_eq!(st.map_chinese_punct('.', false), Some("。"));
+        st.observe_committed("14");
+        assert_eq!(st.map_chinese_punct(':', false), Some("："));
+    }
+
+    #[test]
+    fn punctuation_maps_standard_chinese_symbols() {
+        let mut st = PunctuationState::default();
+        let pairs = [
+            (',', "，"),
+            ('.', "。"),
+            ('?', "？"),
+            ('!', "！"),
+            (':', "："),
+            (';', "；"),
+            ('(', "（"),
+            (')', "）"),
+            ('[', "【"),
+            (']', "】"),
+            ('<', "《"),
+            ('>', "》"),
+            ('\\', "、"),
+            ('^', "……"),
+            ('_', "——"),
+            ('~', "～"),
+            ('$', "￥"),
+        ];
+        for (ch, expected) in pairs {
+            assert_eq!(st.map_chinese_punct(ch, true), Some(expected));
+        }
+        assert_eq!(st.map_chinese_punct(' ', true), None);
+    }
+
+    #[test]
+    fn punctuation_reset_restores_opening_quotes_and_clears_digit_state() {
+        let mut st = PunctuationState::default();
+        assert_eq!(st.map_chinese_punct('"', true), Some("“"));
+        st.observe_committed("9");
+        st.reset();
+        assert_eq!(st.map_chinese_punct('"', true), Some("“"));
+        assert_eq!(st.map_chinese_punct('.', true), Some("。"));
+    }
 }

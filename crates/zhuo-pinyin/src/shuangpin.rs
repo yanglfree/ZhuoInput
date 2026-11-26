@@ -564,4 +564,87 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn all_five_shuangpin_schemas_cover_full_syllable_table() {
+        let schemas = [
+            PinyinSchema::Xiaohe,
+            PinyinSchema::Ziranma,
+            PinyinSchema::Sogou,
+            PinyinSchema::Microsoft,
+            PinyinSchema::ZhinengAbc,
+        ];
+        let keys: Vec<u8> = (b'a'..=b'z').chain(std::iter::once(b';')).collect();
+        for schema in schemas {
+            let mut decoded = std::collections::HashSet::new();
+            for &k1 in &keys {
+                if !schema.allows_key_char(k1) {
+                    continue;
+                }
+                for &k2 in &keys {
+                    if !schema.allows_key_char(k2) {
+                        continue;
+                    }
+                    for syl in decode_shuangpin_pair(schema, k1, k2) {
+                        decoded.insert(syl);
+                    }
+                }
+            }
+            for info in crate::syllable::all_syllables() {
+                if info.final_part == crate::syllable::Final::Special {
+                    continue;
+                }
+                assert!(
+                    decoded.contains(&info.id),
+                    "Schema {:?} cannot encode canonical syllable {}",
+                    schema,
+                    info.text
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shuangpin_allows_semicolon_only_on_sogou_and_microsoft() {
+        assert!(PinyinSchema::Sogou.allows_key_char(b';'));
+        assert!(PinyinSchema::Microsoft.allows_key_char(b';'));
+        assert!(!PinyinSchema::Xiaohe.allows_key_char(b';'));
+        assert!(!PinyinSchema::Ziranma.allows_key_char(b';'));
+        assert!(!PinyinSchema::ZhinengAbc.allows_key_char(b';'));
+        assert!(!PinyinSchema::FullPinyin.is_shuangpin());
+    }
+
+    #[test]
+    fn shuangpin_invalid_keys_produce_empty_decodes() {
+        assert!(decode_shuangpin_pair(PinyinSchema::Xiaohe, b'1', b'2').is_empty());
+        assert!(decode_shuangpin_pair(PinyinSchema::FullPinyin, b'n', b'i').is_empty());
+    }
+
+    #[test]
+    fn shuangpin_initial_letter_maps_special_initials() {
+        assert_eq!(shuangpin_initial_letter(PinyinSchema::Xiaohe, b'v'), Some(b'z'));
+        assert_eq!(shuangpin_initial_letter(PinyinSchema::Xiaohe, b'u'), Some(b's'));
+        assert_eq!(shuangpin_initial_letter(PinyinSchema::Xiaohe, b'i'), Some(b'c'));
+        assert_eq!(shuangpin_initial_letter(PinyinSchema::ZhinengAbc, b'e'), Some(b'c'));
+    }
+
+    #[test]
+    fn xiaohe_zero_initial_two_key_sequences_decode_cleanly() {
+        for (pair, expected) in [
+            ("aa", "a"),
+            ("ee", "e"),
+            ("oo", "o"),
+            ("ai", "ai"),
+            ("an", "an"),
+            ("ah", "ang"),
+            ("ou", "ou"),
+            ("er", "er"),
+        ] {
+            let b = pair.as_bytes();
+            assert!(
+                has_syl(PinyinSchema::Xiaohe, b[0], b[1], expected),
+                "zero-initial {pair} -> {expected} failed"
+            );
+        }
+    }
 }

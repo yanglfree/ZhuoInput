@@ -1237,4 +1237,88 @@ mod tests {
         let decoded: EngineConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded.tuning, DecoderTuning::default());
     }
+
+    #[test]
+    fn page1_single_character_fallback_holds_across_page_sizes_5_7_9() {
+        let mut b = DictBuilder::new();
+        let mut raw = vec![entry("世", &["shi"], 80_000.0), entry("好", &["hao"], 70_000.0)];
+        for (idx, w) in [
+            "十号", "实好", "时好", "事好", "世好", "石好", "市好", "视好", "试好", "室好",
+        ]
+        .iter()
+        .enumerate()
+        {
+            raw.push(entry(w, &["shi", "hao"], 60_000.0 - idx as f64 * 1000.0));
+        }
+        b.add_entries(raw);
+        let sys = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let user = UserLexicon::in_memory();
+
+        for page_size in [5, 7, 9] {
+            let cfg = EngineConfig {
+                page_size,
+                ..EngineConfig::default()
+            };
+            let out = LatticeDecoder::decode(
+                "shihao",
+                None,
+                &sys,
+                &user,
+                &cfg,
+                1_764_050_000_000,
+                480,
+                false,
+            );
+            assert!(
+                out.candidates
+                    .iter()
+                    .take(page_size)
+                    .any(|c| c.text == "世"),
+                "page_size={page_size} dropped single-char fallback `世` from Page 1"
+            );
+        }
+    }
+
+    #[test]
+    fn s2t_phrase_disambiguation_overrides_character_mapping() {
+        let mut b = DictBuilder::new();
+        b.add_entries([entry("头发", &["tou", "fa"], 50_000.0)]);
+        b.add_s2t_chars([('头', '頭'), ('发', '發')]);
+        b.add_s2t_phrases([("头发".into(), "頭髮".into())]);
+        let sys = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let user = UserLexicon::in_memory();
+        let cfg = EngineConfig {
+            charset: CharsetMode::Traditional,
+            ..EngineConfig::default()
+        };
+        let out = LatticeDecoder::decode("toufa", None, &sys, &user, &cfg, 1_764_050_000_000, 480, false);
+        assert_eq!(out.candidates[0].text, "頭髮");
+    }
+
+    #[test]
+    fn bigram_context_boosts_expected_continuation() {
+        let mut b = DictBuilder::new();
+        b.add_entries([
+            entry("打", &["da"], 50_000.0),
+            entry("大", &["da"], 50_000.0),
+            entry("球", &["qiu"], 50_000.0),
+            entry("求", &["qiu"], 50_000.0),
+        ]);
+        b.add_bigrams([("打".into(), "球".into(), 5_000.0)]);
+        let sys = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let user = UserLexicon::in_memory();
+        let cfg = EngineConfig::default();
+
+        let out = LatticeDecoder::decode(
+            "daqiu",
+            None,
+            &sys,
+            &user,
+            &cfg,
+            1_764_050_000_000,
+            480,
+            false,
+        );
+        assert_eq!(out.candidates[0].text, "打球");
+    }
 }

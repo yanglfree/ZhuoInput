@@ -270,4 +270,16 @@ mod tests {
         assert_eq!(imported.entries[0].word, "卓书");
         assert_eq!(imported.entries[0].weight, 500.0);
     }
+
+    #[test]
+    fn rejects_empty_and_too_short_scel_bytes() {
+        assert!(parse_scel_bytes(&[]).is_err());
+        assert!(parse_scel_bytes(&[0u8; 64]).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_magic_scel_bytes() {
+        let bad = vec![0u8; SCEL_PY_TABLE_OFFSET + 64];
+        assert!(matches!(parse_scel_bytes(&bad), Err(DictError::InvalidScel(_))));
+    }
 }

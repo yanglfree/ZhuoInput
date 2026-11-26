@@ -701,4 +701,233 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn null_pointer_inputs_are_safe_across_all_engine_and_session_apis() {
+        unsafe {
+            assert!(zhuo_engine_new(ptr::null(), ptr::null()).is_null());
+            zhuo_engine_free(ptr::null_mut());
+            assert!(zhuo_engine_get_config_json(ptr::null()).is_null());
+            assert!(!zhuo_engine_set_config_json(ptr::null_mut(), ptr::null()));
+            assert!(!zhuo_engine_reload_custom_phrases(ptr::null_mut(), ptr::null()));
+            assert!(zhuo_engine_import_file(ptr::null_mut(), ptr::null(), 0).is_null());
+            assert!(zhuo_engine_get_stats_json(ptr::null()).is_null());
+            assert!(zhuo_engine_export_user_tsv(ptr::null()).is_null());
+            assert!(!zhuo_engine_reset_user_dict(ptr::null_mut()));
+            assert!(!zhuo_engine_flush_user_dict(ptr::null_mut()));
+            zhuo_string_free(ptr::null_mut());
+
+            assert!(zhuo_session_new(ptr::null_mut()).is_null());
+            zhuo_session_free(ptr::null_mut());
+            let mut res = ZhuoKeyResult::default();
+            let ev = ZhuoKeyEvent {
+                platform: 0,
+                kind: 0,
+                raw_keycode: 0,
+                unicode: 0,
+                modifiers: 0,
+                timestamp_ms: 0,
+                tz_offset_minutes: 0,
+            };
+            assert!(!zhuo_session_process_key(ptr::null_mut(), &ev, &mut res));
+            assert!(!zhuo_session_activate(ptr::null_mut(), ptr::null(), &mut res));
+            assert!(zhuo_session_deactivate(ptr::null_mut()).is_null());
+            zhuo_session_reset(ptr::null_mut());
+            assert!(!zhuo_session_select_candidate(ptr::null_mut(), 0, &mut res));
+            assert!(!zhuo_session_step_page(ptr::null_mut(), true, &mut res));
+            assert!(!zhuo_session_toggle_input_mode(ptr::null_mut(), &mut res));
+            assert!(!zhuo_session_toggle_charset(ptr::null_mut(), &mut res));
+            assert!(!zhuo_session_toggle_punctuation(ptr::null_mut(), &mut res));
+            zhuo_session_set_t9(ptr::null_mut(), true);
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_cstrings_fail_gracefully_without_panicking() {
+        let tmp_dir = std::env::temp_dir().join(format!("zhuo_ffi_utf8_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let dict_path = tmp_dir.join("test.zdict");
+        let mut b = DictBuilder::new();
+        b.add_entries(parse_tsv_entries(include_str!(
+            "../../../data/seed/seed_chars_words.tsv"
+        )));
+        b.write_to_file(&dict_path).unwrap();
+
+        let bad_bytes: [u8; 3] = [0xFF, 0xFE, 0x00];
+        let bad_ptr = bad_bytes.as_ptr() as *const c_char;
+        let c_dict = CString::new(dict_path.to_str().unwrap()).unwrap();
+        let c_dir = CString::new(tmp_dir.to_str().unwrap()).unwrap();
+
+        unsafe {
+            assert!(zhuo_engine_new(bad_ptr, c_dir.as_ptr()).is_null());
+            let eng = zhuo_engine_new(c_dict.as_ptr(), c_dir.as_ptr());
+            assert!(!eng.is_null());
+            assert!(!zhuo_engine_set_config_json(eng, bad_ptr));
+            assert!(!zhuo_engine_reload_custom_phrases(eng, bad_ptr));
+            assert!(zhuo_engine_import_file(eng, bad_ptr, 0).is_null());
+
+            let sess = zhuo_session_new(eng);
+            let mut res = ZhuoKeyResult::default();
+            // Invalid UTF-8 app_id safely falls back to "" without panicking and resets to default Chinese mode.
+            assert!(zhuo_session_activate(sess, bad_ptr, &mut res));
+            assert_eq!(res.input_mode, 0);
+            zhuo_session_free(sess);
+            zhuo_engine_free(eng);
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn malformed_json_in_set_config_returns_false_and_preserves_config() {
+        let tmp_dir = std::env::temp_dir().join(format!("zhuo_ffi_badjson_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let dict_path = tmp_dir.join("test.zdict");
+        let mut b = DictBuilder::new();
+        b.add_entries(parse_tsv_entries(include_str!(
+            "../../../data/seed/seed_chars_words.tsv"
+        )));
+        b.write_to_file(&dict_path).unwrap();
+
+        let c_dict = CString::new(dict_path.to_str().unwrap()).unwrap();
+        let c_dir = CString::new(tmp_dir.to_str().unwrap()).unwrap();
+
+        unsafe {
+            let eng = zhuo_engine_new(c_dict.as_ptr(), c_dir.as_ptr());
+            let before_ptr = zhuo_engine_get_config_json(eng);
+            let before = CStr::from_ptr(before_ptr).to_str().unwrap().to_string();
+            zhuo_string_free(before_ptr);
+
+            let bad_json = CString::new("{not_valid_json").unwrap();
+            assert!(!zhuo_engine_set_config_json(eng, bad_json.as_ptr()));
+
+            let after_ptr = zhuo_engine_get_config_json(eng);
+            let after = CStr::from_ptr(after_ptr).to_str().unwrap().to_string();
+            zhuo_string_free(after_ptr);
+            assert_eq!(before, after);
+
+            zhuo_engine_free(eng);
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn import_file_custom_phrases_export_and_reset_roundtrip() {
+        let tmp_dir = std::env::temp_dir().join(format!("zhuo_ffi_import_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let dict_path = tmp_dir.join("test.zdict");
+        let mut b = DictBuilder::new();
+        b.add_entries(parse_tsv_entries(include_str!(
+            "../../../data/seed/seed_chars_words.tsv"
+        )));
+        b.write_to_file(&dict_path).unwrap();
+
+        let import_tsv = tmp_dir.join("extra.tsv");
+        std::fs::write(&import_tsv, "量子跃迁\tliang'zi'yue'qian\t900\n").unwrap();
+
+        let c_dict = CString::new(dict_path.to_str().unwrap()).unwrap();
+        let c_dir = CString::new(tmp_dir.to_str().unwrap()).unwrap();
+        let c_imp = CString::new(import_tsv.to_str().unwrap()).unwrap();
+        let c_cp = CString::new("yx\tme@youdroid.top\t1\n").unwrap();
+
+        unsafe {
+            let eng = zhuo_engine_new(c_dict.as_ptr(), c_dir.as_ptr());
+            assert!(zhuo_engine_reload_custom_phrases(eng, c_cp.as_ptr()));
+
+            let imp_ptr = zhuo_engine_import_file(eng, c_imp.as_ptr(), 1_764_050_000_000);
+            assert!(!imp_ptr.is_null());
+            let imp_json = CStr::from_ptr(imp_ptr).to_str().unwrap().to_string();
+            assert!(imp_json.contains("\"importedCount\":1"));
+            zhuo_string_free(imp_ptr);
+
+            let exp_ptr = zhuo_engine_export_user_tsv(eng);
+            assert!(!exp_ptr.is_null());
+            let exp_str = CStr::from_ptr(exp_ptr).to_str().unwrap().to_string();
+            assert!(exp_str.contains("量子跃迁"));
+            zhuo_string_free(exp_ptr);
+
+            assert!(zhuo_engine_reset_user_dict(eng));
+            let exp_ptr2 = zhuo_engine_export_user_tsv(eng);
+            let exp_str2 = CStr::from_ptr(exp_ptr2).to_str().unwrap().to_string();
+            assert!(!exp_str2.contains("量子跃迁"));
+            zhuo_string_free(exp_ptr2);
+
+            zhuo_engine_free(eng);
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn session_toggle_page_select_and_reset_ffi_apis() {
+        let tmp_dir = std::env::temp_dir().join(format!("zhuo_ffi_session_ops_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let dict_path = tmp_dir.join("test.zdict");
+        let mut b = DictBuilder::new();
+        b.add_entries(parse_tsv_entries(include_str!(
+            "../../../data/seed/seed_chars_words.tsv"
+        )));
+        b.write_to_file(&dict_path).unwrap();
+
+        let c_dict = CString::new(dict_path.to_str().unwrap()).unwrap();
+        let c_dir = CString::new(tmp_dir.to_str().unwrap()).unwrap();
+        let c_app = CString::new("com.apple.Terminal").unwrap();
+        let c_chat = CString::new("com.apple.TextEdit").unwrap();
+
+        unsafe {
+            let eng = zhuo_engine_new(c_dict.as_ptr(), c_dir.as_ptr());
+            let sess = zhuo_session_new(eng);
+            let mut res = ZhuoKeyResult::default();
+
+            assert!(zhuo_session_activate(sess, c_app.as_ptr(), &mut res));
+            assert_eq!(res.input_mode, 1); // Ascii
+            assert!(zhuo_session_activate(sess, c_chat.as_ptr(), &mut res));
+            assert_eq!(res.input_mode, 0); // Chinese
+
+            assert!(zhuo_session_toggle_input_mode(sess, &mut res));
+            assert_eq!(res.input_mode, 1);
+            assert!(zhuo_session_toggle_input_mode(sess, &mut res));
+            assert_eq!(res.input_mode, 0);
+
+            assert!(zhuo_session_toggle_charset(sess, &mut res));
+            assert_eq!(res.charset_mode, 1);
+            assert!(zhuo_session_toggle_punctuation(sess, &mut res));
+            assert_eq!(res.punctuation_mode, 1);
+
+            for ch in ['s', 'h', 'i'] {
+                let ev = ZhuoKeyEvent {
+                    platform: 0,
+                    kind: 0,
+                    raw_keycode: 0,
+                    unicode: ch as u32,
+                    modifiers: 0,
+                    timestamp_ms: 1_764_050_000_000,
+                    tz_offset_minutes: 480,
+                };
+                assert!(zhuo_session_process_key(sess, &ev, &mut res));
+            }
+            if res.has_next_page {
+                assert!(zhuo_session_step_page(sess, true, &mut res));
+                assert_eq!(res.page_index, 1);
+                assert!(zhuo_session_step_page(sess, false, &mut res));
+                assert_eq!(res.page_index, 0);
+            }
+            assert!(zhuo_session_select_candidate(sess, 0, &mut res));
+            assert!(res.has_commit);
+
+            zhuo_session_set_t9(sess, true);
+            zhuo_session_reset(sess);
+            assert!(zhuo_session_deactivate(sess).is_null());
+
+            zhuo_session_free(sess);
+            zhuo_engine_free(eng);
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

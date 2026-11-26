@@ -1219,4 +1219,51 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn tombstone_can_be_cleared_when_relearned() {
+        let mut lex = UserLexicon::in_memory();
+        let syls = vec![lookup_syllable("zhuo").unwrap()];
+        lex.record_commit("卓", &syls, None, 1_000_000);
+        lex.suppress_word("卓");
+        assert!(lex.is_suppressed("卓"));
+        assert!(lex.lookup_exact(&syls, 1_001_000).is_empty());
+
+        lex.record_commit("卓", &syls, None, 1_002_000);
+        assert!(!lex.is_suppressed("卓"));
+        assert_eq!(lex.lookup_exact(&syls, 1_002_000)[0].0, "卓");
+    }
+
+    #[test]
+    fn time_decay_prefers_fresh_word_over_stale_commits() {
+        let mut lex = UserLexicon::in_memory();
+        let syls = vec![lookup_syllable("ce").unwrap()];
+        for i in 0..20 {
+            lex.record_commit("侧", &syls, None, 1_000_000 + i);
+        }
+        // 30 days later, user commits "测" once: recency + MRU outranks stale 30-day commits
+        let now = 1_000_000 + 30 * 86_400_000;
+        lex.record_commit("测", &syls, None, now);
+        let res = lex.lookup_exact(&syls, now + 1_000);
+        assert_eq!(res[0].0, "测");
+    }
+
+    #[test]
+    fn english_suppress_clears_exact_and_prefix_and_persists() {
+        let dir = std::env::temp_dir().join(format!("zhuo_eng_suppress_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        {
+            let mut lex = UserLexicon::open_or_create(&dir).unwrap();
+            lex.record_english_commit("Claude", 1_000_000);
+            lex.suppress_word("Claude");
+            assert!(lex.lookup_english_exact("claude", 1_001_000).is_none());
+            assert!(lex.lookup_english_prefix("cla", 1_001_000, 5).is_empty());
+        }
+        {
+            let lex = UserLexicon::open_or_create(&dir).unwrap();
+            assert!(lex.is_suppressed("Claude"));
+            assert!(lex.lookup_english_exact("claude", 1_002_000).is_none());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
