@@ -130,6 +130,13 @@ fn build_full_pinyin_dag(
     abbrev_edges: &mut Vec<AbbrevEdge>,
 ) {
     let n = bytes.len();
+    // `gang` is a complete syllable; reading it as `gan` + a guessed `g` (`gang`/`guang`/...)
+    // produces confident two-character "words" (`干干`, `干光`) that outrank `刚` once the user has
+    // typed `干` a few times. Only completion-friendly input (`zhongg`, `gongne`) may guess a tail.
+    let whole_is_syllable = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(lookup_syllable)
+        .is_some();
     let mut i = 0;
     while i < n {
         if bytes[i] == b'\'' {
@@ -210,7 +217,7 @@ fn build_full_pinyin_dag(
         // 3) Trailing prefix edges: the token that ends the input may still be an unfinished
         // syllable while typing (`zhongg` -> `zhong` + `guo`, `gongne` -> `gong` + `neng`).
         let tail_len = n - i;
-        if (1..=5).contains(&tail_len) {
+        if !whole_is_syllable && (1..=5).contains(&tail_len) {
             let tail = &bytes[i..n];
             if !tail.contains(&b'\'') {
                 if let Ok(tail_str) = std::str::from_utf8(tail) {
@@ -531,6 +538,31 @@ mod tests {
             .edges
             .iter()
             .any(|e| e.start == 3 && e.end == 5 && e.syllable.text() == "an"));
+    }
+
+    /// `gang` is a complete syllable: reading it as `gan` + a guessed `g` produced confident
+    /// two-character "words" (`干干`, `干光`) that buried `刚` once `干` was typed often.
+    #[test]
+    fn whole_syllable_input_does_not_guess_a_tail_syllable() {
+        let lat = build_syllable_dag("gang", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(lat.edges.iter().any(|e| e.start == 0 && e.end == 4));
+        assert!(
+            lat.edges
+                .iter()
+                .all(|e| !(e.match_kind == MatchKind::Prefix && e.start > 0)),
+            "unexpected tail guesses: {:?}",
+            lat.edges
+                .iter()
+                .filter(|e| e.match_kind == MatchKind::Prefix)
+                .collect::<Vec<_>>()
+        );
+
+        // Input that cannot be a syllable still guesses its unfinished tail (`zhongg` -> `guo`).
+        let lat = build_syllable_dag("zhongg", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(lat
+            .edges
+            .iter()
+            .any(|e| e.match_kind == MatchKind::Prefix && e.start == 5 && e.end == 6));
     }
 
     #[test]
