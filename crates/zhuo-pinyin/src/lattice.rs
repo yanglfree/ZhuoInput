@@ -1,6 +1,7 @@
 use crate::fuzzy::{expand_syllable_with_fuzzy, FuzzyFlags};
 use crate::shuangpin::{decode_shuangpin_pair, shuangpin_initial_letter, PinyinSchema};
 use crate::syllable::{lookup_syllable, prefixes_of, SyllableId};
+use crate::typo::typo_candidates;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MatchKind {
@@ -8,6 +9,7 @@ pub enum MatchKind {
     Fuzzy,
     Abbrev,
     Prefix,
+    Typo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +57,15 @@ pub fn build_syllable_dag(
     schema: PinyinSchema,
     fuzzy: FuzzyFlags,
 ) -> SyllableLattice {
+    build_syllable_dag_with_options(raw, schema, fuzzy, true)
+}
+
+pub fn build_syllable_dag_with_options(
+    raw: &str,
+    schema: PinyinSchema,
+    fuzzy: FuzzyFlags,
+    enable_typo: bool,
+) -> SyllableLattice {
     let lower = raw.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let n = bytes.len();
@@ -72,7 +83,7 @@ pub fn build_syllable_dag(
     if schema.is_shuangpin() {
         build_shuangpin_dag(bytes, schema, fuzzy, &mut edges, &mut abbrev_edges);
     } else {
-        build_full_pinyin_dag(bytes, fuzzy, &mut edges, &mut abbrev_edges);
+        build_full_pinyin_dag(bytes, fuzzy, enable_typo, &mut edges, &mut abbrev_edges);
     }
 
     // Deduplicate identical (start, end, syllable) keeping lowest penalty,
@@ -109,6 +120,7 @@ pub fn build_syllable_dag(
 fn build_full_pinyin_dag(
     bytes: &[u8],
     fuzzy: FuzzyFlags,
+    enable_typo: bool,
     edges: &mut Vec<SyllableEdge>,
     abbrev_edges: &mut Vec<AbbrevEdge>,
 ) {
@@ -197,7 +209,7 @@ fn build_full_pinyin_dag(
             if !tail.contains(&b'\'') {
                 if let Ok(tail_str) = std::str::from_utf8(tail) {
                     if lookup_syllable(tail_str).is_none() {
-                        for syl in prefixes_of(tail_str).into_iter().take(12) {
+                        for syl in prefixes_of(tail_str) {
                             edges.push(SyllableEdge {
                                 start: i as u16,
                                 end: n as u16,
@@ -213,6 +225,57 @@ fn build_full_pinyin_dag(
 
         i += 1;
     }
+
+    if enable_typo && !can_reach_end_without_typo(bytes, edges) {
+        for start in 0..n {
+            if bytes[start] == b'\'' {
+                continue;
+            }
+            let max_len = (n - start).min(7);
+            for len in 2..=max_len {
+                let end = start + len;
+                let slice = &bytes[start..end];
+                if slice.contains(&b'\'') {
+                    break;
+                }
+                if let Ok(token) = std::str::from_utf8(slice) {
+                    for (syl, penalty_q8) in typo_candidates(token) {
+                        edges.push(SyllableEdge {
+                            start: start as u16,
+                            end: end as u16,
+                            syllable: syl,
+                            match_kind: MatchKind::Typo,
+                            penalty_q8,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn can_reach_end_without_typo(bytes: &[u8], edges: &[SyllableEdge]) -> bool {
+    let n = bytes.len();
+    if n == 0 {
+        return true;
+    }
+    let mut reachable = vec![false; n + 1];
+    reachable[0] = true;
+    for i in 0..n {
+        if !reachable[i] {
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            reachable[i + 1] = true;
+            continue;
+        }
+        for e in edges {
+            if e.start as usize == i && e.match_kind != MatchKind::Typo {
+                reachable[e.end as usize] = true;
+            }
+        }
+    }
+    reachable[n]
 }
 
 fn build_shuangpin_dag(
@@ -451,5 +514,47 @@ mod tests {
             .edges
             .iter()
             .any(|e| e.start == 2 && e.end == 5 && e.syllable.text() == "hao"));
+    }
+
+    #[test]
+    fn dag_typo_recovers_ygno_ygnode_and_nihso_but_skips_valid_inputs() {
+        let lat_ygno = build_syllable_dag("ygno", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(lat_ygno
+            .edges
+            .iter()
+            .any(|e| e.start == 0 && e.end == 4 && e.syllable.text() == "yong" && e.match_kind == MatchKind::Typo));
+
+        let lat_ygnode =
+            build_syllable_dag("ygnode", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(lat_ygnode
+            .edges
+            .iter()
+            .any(|e| e.start == 0 && e.end == 4 && e.syllable.text() == "yong" && e.match_kind == MatchKind::Typo));
+        assert!(lat_ygnode
+            .edges
+            .iter()
+            .any(|e| e.start == 4 && e.end == 6 && e.syllable.text() == "de" && e.match_kind == MatchKind::Exact));
+
+        let lat_nihso = build_syllable_dag("nihso", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(lat_nihso
+            .edges
+            .iter()
+            .any(|e| e.start == 0 && e.end == 2 && e.syllable.text() == "ni" && e.match_kind == MatchKind::Exact));
+        assert!(lat_nihso
+            .edges
+            .iter()
+            .any(|e| e.start == 2 && e.end == 5 && e.syllable.text() == "hao" && e.match_kind == MatchKind::Typo));
+
+        // Valid inputs and trailing-prefix inputs should NOT generate Typo edges.
+        let lat_meiy = build_syllable_dag("meiy", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(!lat_meiy.edges.iter().any(|e| e.match_kind == MatchKind::Typo));
+        assert!(lat_meiy
+            .edges
+            .iter()
+            .any(|e| e.start == 3 && e.end == 4 && e.syllable.text() == "you" && e.match_kind == MatchKind::Prefix));
+
+        let lat_valid =
+            build_syllable_dag("jintiantianqi", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(!lat_valid.edges.iter().any(|e| e.match_kind == MatchKind::Typo));
     }
 }

@@ -81,6 +81,7 @@ pub struct EngineConfig {
     pub enable_v_mode: bool,
     pub enable_macros: bool,
     pub enable_abbrev_pinyin: bool,
+    pub enable_typo_correction: bool,
     pub ascii_default_apps: Vec<String>,
 }
 
@@ -98,6 +99,7 @@ impl Default for EngineConfig {
             enable_v_mode: true,
             enable_macros: true,
             enable_abbrev_pinyin: true,
+            enable_typo_correction: true,
             ascii_default_apps: vec![
                 "com.apple.Terminal".to_string(),
                 "com.googlecode.iterm2".to_string(),

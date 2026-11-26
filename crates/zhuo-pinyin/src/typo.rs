@@ -1,0 +1,287 @@
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use crate::syllable::{all_syllables, lookup_syllable, SyllableId};
+
+struct TypoIndex {
+    /// Sorted ASCII bytes (padded with 0 for len < 6) mapped to syllables of that multiset.
+    by_sorted: HashMap<(u8, [u8; 6]), Vec<SyllableId>>,
+    /// 1-char omissions (`skip >= 1`) for syllables of len 4..=6 indexed by `(omitted_len, bytes)`.
+    by_omission: HashMap<(u8, [u8; 5]), Vec<SyllableId>>,
+}
+
+static TYPO_INDEX: OnceLock<TypoIndex> = OnceLock::new();
+
+fn typo_index() -> &'static TypoIndex {
+    TYPO_INDEX.get_or_init(|| {
+        let mut by_sorted: HashMap<(u8, [u8; 6]), Vec<SyllableId>> = HashMap::new();
+        let mut by_omission: HashMap<(u8, [u8; 5]), Vec<SyllableId>> = HashMap::new();
+        for info in all_syllables() {
+            let bytes = info.text.as_bytes();
+            let len = bytes.len();
+            if !(3..=6).contains(&len) || matches!(info.text, "hng") {
+                continue;
+            }
+            let mut key = [0u8; 6];
+            key[..len].copy_from_slice(bytes);
+            key[..len].sort_unstable();
+            by_sorted.entry((len as u8, key)).or_default().push(info.id);
+
+            if (4..=6).contains(&len) {
+                for skip in 1..len {
+                    let mut okey = [0u8; 5];
+                    let mut out = 0usize;
+                    for (idx, &b) in bytes.iter().enumerate() {
+                        if idx != skip {
+                            okey[out] = b;
+                            out += 1;
+                        }
+                    }
+                    by_omission
+                        .entry((out as u8, okey))
+                        .or_default()
+                        .push(info.id);
+                }
+            }
+        }
+        TypoIndex {
+            by_sorted,
+            by_omission,
+        }
+    })
+}
+
+#[inline]
+fn is_target_syllable_allowed(text: &str) -> bool {
+    text.len() >= 2 && !matches!(text, "ng" | "hm" | "hng")
+}
+
+fn push_candidate(best: &mut Vec<(SyllableId, i16)>, id: SyllableId, penalty: i16) {
+    let info = &all_syllables()[id.0 as usize];
+    if !is_target_syllable_allowed(info.text) {
+        return;
+    }
+    if let Some(existing) = best.iter_mut().find(|(eid, _)| *eid == id) {
+        if penalty < existing.1 {
+            existing.1 = penalty;
+        }
+    } else {
+        best.push((id, penalty));
+    }
+}
+
+#[inline]
+fn qwerty_neighbors(b: u8) -> &'static [u8] {
+    match b {
+        b'q' => b"was",
+        b'w' => b"qeasd",
+        b'e' => b"wrsdf",
+        b'r' => b"etdfg",
+        b't' => b"ryfgh",
+        b'y' => b"tughj",
+        b'u' => b"yihjk",
+        b'i' => b"uojkl",
+        b'o' => b"ipkl",
+        b'p' => b"ol",
+        b'a' => b"qwszx",
+        b's' => b"qweadzxc",
+        b'd' => b"wersfxcv",
+        b'f' => b"ertdgcvb",
+        b'g' => b"rtyfhvbn",
+        b'h' => b"tyugjbnm",
+        b'j' => b"yuihknm",
+        b'k' => b"uiojlm",
+        b'l' => b"iopk",
+        b'z' => b"asx",
+        b'x' => b"asdzc",
+        b'c' => b"sdfxv",
+        b'v' => b"dfgcb",
+        b'b' => b"fghvn",
+        b'n' => b"ghjbm",
+        b'm' => b"hjkn",
+        _ => b"",
+    }
+}
+
+#[inline]
+fn is_qwerty_neighbor(a: u8, b: u8) -> bool {
+    qwerty_neighbors(a).contains(&b)
+}
+
+/// Find plausible Mandarin syllable corrections for a mistyped lowercase ASCII token.
+/// Returns pairs of `(SyllableId, penalty_q8)` sorted by ascending penalty.
+pub fn typo_candidates(token: &str) -> Vec<(SyllableId, i16)> {
+    let bytes = token.as_bytes();
+    let len = bytes.len();
+    if !(2..=7).contains(&len) || !bytes.iter().all(|b| b.is_ascii_lowercase()) {
+        return Vec::new();
+    }
+    if lookup_syllable(token).is_some() {
+        return Vec::new();
+    }
+
+    let all = all_syllables();
+    let index = typo_index();
+    let mut best: Vec<(SyllableId, i16)> = Vec::new();
+    let mut buf = [0u8; 8];
+    let has_vowel = bytes
+        .iter()
+        .any(|b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'v'));
+
+    if has_vowel {
+        // 1. Adjacent transposition (e.g. `zhogn` -> `zhong`, `in` -> `ni`)
+        if len <= 6 {
+            for k in 0..(len - 1) {
+                if bytes[k] == bytes[k + 1] {
+                    continue;
+                }
+                buf[..len].copy_from_slice(bytes);
+                buf.swap(k, k + 1);
+                if let Ok(cand) = std::str::from_utf8(&buf[..len]) {
+                    if let Some(id) = lookup_syllable(cand) {
+                        let penalty = if len == 2 { 680 } else { 520 };
+                        push_candidate(&mut best, id, penalty);
+                    }
+                }
+            }
+        }
+
+        // 2. Extra / doubled letter deletion (e.g. `yoong` -> `yong`, `yopng` -> `yong`)
+        if (3..=7).contains(&len) {
+            for skip in 0..len {
+                let mut out = 0usize;
+                for (idx, &ch) in bytes.iter().enumerate() {
+                    if idx != skip {
+                        buf[out] = ch;
+                        out += 1;
+                    }
+                }
+                if let Ok(cand) = std::str::from_utf8(&buf[..out]) {
+                    if let Some(id) = lookup_syllable(cand) {
+                        let is_doubled = (skip > 0 && bytes[skip] == bytes[skip - 1])
+                            || (skip + 1 < len && bytes[skip] == bytes[skip + 1]);
+                        let is_adj_extra = (skip > 0
+                            && is_qwerty_neighbor(bytes[skip], bytes[skip - 1]))
+                            || (skip + 1 < len
+                                && is_qwerty_neighbor(bytes[skip], bytes[skip + 1]));
+                        let penalty = if is_doubled {
+                            480
+                        } else if is_adj_extra {
+                            620
+                        } else if len >= 4 && skip > 0 {
+                            820
+                        } else {
+                            continue;
+                        };
+                        push_candidate(&mut best, id, penalty);
+                    }
+                }
+            }
+        }
+
+        // 3. QWERTY adjacent-key 1-char substitution (e.g. `hso` -> `hao`)
+        if len <= 6 {
+            buf[..len].copy_from_slice(bytes);
+            for k in 0..len {
+                let orig = bytes[k];
+                for &nb in qwerty_neighbors(orig) {
+                    buf[k] = nb;
+                    if let Ok(cand) = std::str::from_utf8(&buf[..len]) {
+                        if let Some(id) = lookup_syllable(cand) {
+                            let penalty = if len == 2 {
+                                900
+                            } else if k > 0 {
+                                600
+                            } else {
+                                740
+                            };
+                            push_candidate(&mut best, id, penalty);
+                        }
+                    }
+                }
+                buf[k] = orig;
+            }
+        }
+
+        // 4. Non-adjacent permutation / multiset anagram (e.g. `ygno` -> `yong`)
+        if (3..=6).contains(&len) {
+            let mut sorted = [0u8; 6];
+            sorted[..len].copy_from_slice(bytes);
+            sorted[..len].sort_unstable();
+            if let Some(cands) = index.by_sorted.get(&(len as u8, sorted)) {
+                for &id in cands {
+                    let syl_bytes = all[id.0 as usize].text.as_bytes();
+                    if syl_bytes == bytes {
+                        continue;
+                    }
+                    let same_first = syl_bytes[0] == bytes[0];
+                    let penalty = if same_first {
+                        640
+                    } else if len >= 4 {
+                        760
+                    } else {
+                        840
+                    };
+                    push_candidate(&mut best, id, penalty);
+                }
+            }
+        }
+    }
+
+    // 5. Missing interior or final letter (O(1) preindexed lookup, e.g. `zhng` -> `zhong`/`zhang`)
+    if (3..=5).contains(&len) {
+        let mut okey = [0u8; 5];
+        okey[..len].copy_from_slice(bytes);
+        if let Some(cands) = index.by_omission.get(&(len as u8, okey)) {
+            for &id in cands {
+                push_candidate(&mut best, id, 720);
+            }
+        }
+    }
+
+    best.sort_by_key(|&(id, pen)| (pen, id.0));
+    best.truncate(8);
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_non_adjacent_anagram_ygno_to_yong() {
+        let cands = typo_candidates("ygno");
+        let yong = lookup_syllable("yong").unwrap();
+        assert!(
+            cands.iter().any(|&(id, _)| id == yong),
+            "expected yong in typo_candidates(ygno), got {:?}",
+            cands
+        );
+        assert_eq!(cands[0].0, yong);
+    }
+
+    #[test]
+    fn resolves_adjacent_swap_doubled_qwerty_and_omission() {
+        let zhong = lookup_syllable("zhong").unwrap();
+        assert_eq!(typo_candidates("zhogn")[0].0, zhong);
+
+        let yong = lookup_syllable("yong").unwrap();
+        assert_eq!(typo_candidates("yoong")[0].0, yong);
+
+        let hao = lookup_syllable("hao").unwrap();
+        assert_eq!(typo_candidates("hso")[0].0, hao);
+
+        let zhng_cands = typo_candidates("zhng");
+        let zhang = lookup_syllable("zhang").unwrap();
+        assert!(zhng_cands
+            .iter()
+            .any(|&(id, _)| id == zhong || id == zhang));
+    }
+
+    #[test]
+    fn exact_syllable_yields_no_typos() {
+        assert!(typo_candidates("yong").is_empty());
+        assert!(typo_candidates("mei").is_empty());
+        assert!(typo_candidates("l").is_empty());
+    }
+}

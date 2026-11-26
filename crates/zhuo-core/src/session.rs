@@ -125,6 +125,7 @@ pub struct InputSession {
     best_boundaries: Vec<(u16, u16)>,
     highlighted: usize,
     shift_down_alone: bool,
+    shift_down_ts_ms: u64,
     punct_state: PunctuationState,
     last_committed_word: Option<String>,
     active_app_id: String,
@@ -144,6 +145,7 @@ impl InputSession {
             best_boundaries: Vec::new(),
             highlighted: 0,
             shift_down_alone: false,
+            shift_down_ts_ms: 0,
             punct_state: PunctuationState::default(),
             last_committed_word: None,
             active_app_id: String::new(),
@@ -316,17 +318,22 @@ impl InputSession {
                 );
                 if shift_now && !other_mod {
                     self.shift_down_alone = true;
+                    self.shift_down_ts_ms = event.timestamp_ms;
                 } else if !shift_now {
                     let was_alone = self.shift_down_alone;
+                    let held_ms = event.timestamp_ms.saturating_sub(self.shift_down_ts_ms);
                     self.shift_down_alone = false;
-                    if was_alone && !other_mod {
+                    self.shift_down_ts_ms = 0;
+                    if was_alone && !other_mod && held_ms <= 300 {
                         return self.toggle_input_mode();
                     }
                 } else {
                     self.shift_down_alone = false;
+                    self.shift_down_ts_ms = 0;
                 }
             } else {
                 self.shift_down_alone = false;
+                self.shift_down_ts_ms = 0;
             }
             return self.build_outcome(false, None, None);
         }
@@ -850,5 +857,102 @@ mod tests {
         assert_eq!(act.input_mode, InputMode::Ascii);
         let act2 = s.on_activate("com.apple.Notes");
         assert_eq!(act2.input_mode, InputMode::Chinese);
+    }
+
+    #[test]
+    fn long_shift_hold_does_not_toggle_mode() {
+        let eng = test_engine();
+        let mut s = eng.create_session();
+        assert_eq!(s.input_mode(), InputMode::Chinese);
+
+        s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::ShiftLeft,
+            unicode: None,
+            modifiers: Modifiers::SHIFT,
+            timestamp_ms: 1000,
+            tz_offset_minutes: 480,
+        });
+        let rel = s.process_key(KeyEvent {
+            kind: KeyEventKind::FlagsChanged,
+            key: KeyCode::ShiftLeft,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 1450,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(rel.input_mode, InputMode::Chinese);
+    }
+
+    #[test]
+    fn typo_prefix_and_mru_session_workflows() {
+        let eng = test_engine();
+        let mut s = eng.create_session();
+
+        // 1) Typo recovery: `ygno` -> `用`
+        let res = type_chars(&mut s, "ygno");
+        assert!(
+            res.candidates.iter().any(|c| c.text == "用"),
+            "expected 用 for ygno, got {:?}",
+            res.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+        s.reset_composition();
+
+        // 2) Prefix & mixed phrase: `meiy` -> `没有`, `meiyoud` -> `没有的`
+        let res_meiy = type_chars(&mut s, "meiy");
+        assert!(
+            res_meiy.candidates.iter().any(|c| c.text == "没有"),
+            "expected 没有 for meiy"
+        );
+        s.reset_composition();
+
+        let res_meiyoud = type_chars(&mut s, "meiyoud");
+        assert!(
+            res_meiyoud.candidates.iter().any(|c| c.text == "没有的"),
+            "expected 没有的 for meiyoud"
+        );
+        s.reset_composition();
+
+        // 3) MRU promotion: commit `来` 3 times, then select `了` on `l`, then `l` ranks `了` #1
+        for _ in 0..3 {
+            let _ = type_chars(&mut s, "lai");
+            let space_res = s.process_key(KeyEvent {
+                kind: KeyEventKind::KeyDown,
+                key: KeyCode::Space,
+                unicode: Some(' '),
+                modifiers: Modifiers::empty(),
+                timestamp_ms: 1500,
+                tz_offset_minutes: 480,
+            });
+            assert_eq!(space_res.commit_text.as_deref(), Some("来"));
+        }
+        let l_before = type_chars(&mut s, "l");
+        let le_idx = l_before
+            .candidates
+            .iter()
+            .position(|c| c.text == "了")
+            .expect("expected 了 in candidates for l");
+        let sel_le = s.select_candidate_in_page(le_idx);
+        assert_eq!(sel_le.commit_text.as_deref(), Some("了"));
+
+        let l_after = type_chars(&mut s, "l");
+        assert_eq!(
+            l_after.candidates.first().map(|c| c.text.as_str()),
+            Some("了")
+        );
+        s.reset_composition();
+
+        // 4) Enter commits raw ASCII while staying in Chinese input mode
+        let _ = type_chars(&mut s, "l");
+        let enter_res = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Return,
+            unicode: Some('\r'),
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 2000,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(enter_res.commit_text.as_deref(), Some("l"));
+        assert_eq!(enter_res.input_mode, InputMode::Chinese);
     }
 }

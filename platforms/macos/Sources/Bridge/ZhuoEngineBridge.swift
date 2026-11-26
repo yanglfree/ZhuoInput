@@ -85,6 +85,7 @@ public struct ZhuoAppConfig: Codable, Sendable {
     public var enable_v_mode: Bool = true
     public var enable_macros: Bool = true
     public var enable_abbrev_pinyin: Bool = true
+    public var enable_typo_correction: Bool = true
     public var ascii_default_apps: [String] = [
         "com.apple.Terminal",
         "com.googlecode.iterm2",
@@ -102,6 +103,36 @@ public struct ZhuoAppConfig: Codable, Sendable {
     public var show_hud_badge: Bool = true
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case pinyin_schema, fuzzy_flags, charset, punctuation_mode, smart_numeric_punct
+        case page_size, shift_toggle_action, auto_english_camelcase
+        case enable_v_mode, enable_macros, enable_abbrev_pinyin, enable_typo_correction
+        case ascii_default_apps
+        case candidate_orientation, candidate_theme, candidate_font_size, show_hud_badge
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ZhuoAppConfig()
+        pinyin_schema = try c.decodeIfPresent(PinyinSchemaOption.self, forKey: .pinyin_schema) ?? d.pinyin_schema
+        fuzzy_flags = try c.decodeIfPresent(UInt32.self, forKey: .fuzzy_flags) ?? d.fuzzy_flags
+        charset = try c.decodeIfPresent(String.self, forKey: .charset) ?? d.charset
+        punctuation_mode = try c.decodeIfPresent(String.self, forKey: .punctuation_mode) ?? d.punctuation_mode
+        smart_numeric_punct = try c.decodeIfPresent(Bool.self, forKey: .smart_numeric_punct) ?? d.smart_numeric_punct
+        page_size = try c.decodeIfPresent(Int.self, forKey: .page_size) ?? d.page_size
+        shift_toggle_action = try c.decodeIfPresent(ShiftToggleOption.self, forKey: .shift_toggle_action) ?? d.shift_toggle_action
+        auto_english_camelcase = try c.decodeIfPresent(Bool.self, forKey: .auto_english_camelcase) ?? d.auto_english_camelcase
+        enable_v_mode = try c.decodeIfPresent(Bool.self, forKey: .enable_v_mode) ?? d.enable_v_mode
+        enable_macros = try c.decodeIfPresent(Bool.self, forKey: .enable_macros) ?? d.enable_macros
+        enable_abbrev_pinyin = try c.decodeIfPresent(Bool.self, forKey: .enable_abbrev_pinyin) ?? d.enable_abbrev_pinyin
+        enable_typo_correction = try c.decodeIfPresent(Bool.self, forKey: .enable_typo_correction) ?? d.enable_typo_correction
+        ascii_default_apps = try c.decodeIfPresent([String].self, forKey: .ascii_default_apps) ?? d.ascii_default_apps
+        candidate_orientation = try c.decodeIfPresent(CandidateOrientationOption.self, forKey: .candidate_orientation) ?? d.candidate_orientation
+        candidate_theme = try c.decodeIfPresent(CandidateThemeOption.self, forKey: .candidate_theme) ?? d.candidate_theme
+        candidate_font_size = try c.decodeIfPresent(Double.self, forKey: .candidate_font_size) ?? d.candidate_font_size
+        show_hud_badge = try c.decodeIfPresent(Bool.self, forKey: .show_hud_badge) ?? d.show_hud_badge
+    }
 }
 
 public struct CandidateItem: Identifiable, Sendable {

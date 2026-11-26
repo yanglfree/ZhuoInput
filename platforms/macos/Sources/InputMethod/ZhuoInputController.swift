@@ -50,6 +50,8 @@ public final class ZhuoInputController: IMKInputController {
     private var sessionPtr: OpaquePointer?
     private weak var currentClientObj: AnyObject?
     private var lastResponse: IMEngineResponse?
+    private var hasMarkedText: Bool = false
+    private var lastKnownCaretRect: NSRect?
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         super.init(server: server, delegate: delegate, client: inputClient)
@@ -67,7 +69,11 @@ public final class ZhuoInputController: IMKInputController {
     }
 
     public override func recognizedEvents(_ sender: Any!) -> Int {
-        Int(NSEvent.EventTypeMask.keyDown.rawValue | NSEvent.EventTypeMask.flagsChanged.rawValue)
+        Int(
+            NSEvent.EventTypeMask.keyDown.rawValue
+                | NSEvent.EventTypeMask.flagsChanged.rawValue
+                | NSEvent.EventTypeMask.leftMouseDown.rawValue
+        )
     }
 
     public override func activateServer(_ sender: Any!) {
@@ -76,6 +82,7 @@ public final class ZhuoInputController: IMKInputController {
         }
         let boxedSender = UncheckedSendable(value: sender)
         MainActor.assumeIsolated {
+            self.hasMarkedText = false
             self.currentClientObj = boxedSender.value as AnyObject?
             let adapter = self.resolveClient(boxedSender.value)
             let bundleId = adapter?.zhuoBundleIdentifier() ?? ""
@@ -89,11 +96,15 @@ public final class ZhuoInputController: IMKInputController {
         let isTestMock = sender is ZhuoTextClient
         let boxedSender = UncheckedSendable(value: sender)
         MainActor.assumeIsolated {
+            let client = self.resolveClient(boxedSender.value) ?? self.resolveClient(self.currentClientObj)
             if let flushed = ZhuoEngineBridge.shared.deactivateSession(self.sessionPtr),
-               !flushed.isEmpty,
-               let client = self.resolveClient(boxedSender.value) ?? self.resolveClient(self.currentClientObj)
+               !flushed.isEmpty
             {
-                client.zhuoInsertText(flushed)
+                client?.zhuoInsertText(flushed)
+                self.hasMarkedText = false
+            } else if self.hasMarkedText {
+                client?.zhuoSetMarkedText("", caretUTF16: 0)
+                self.hasMarkedText = false
             }
             ZhuoCandidatePanel.shared.hide()
         }
@@ -105,11 +116,15 @@ public final class ZhuoInputController: IMKInputController {
     public override func commitComposition(_ sender: Any!) {
         let boxedSender = UncheckedSendable(value: sender)
         MainActor.assumeIsolated {
+            let client = self.resolveClient(boxedSender.value) ?? self.resolveClient(self.currentClientObj)
             if let flushed = ZhuoEngineBridge.shared.deactivateSession(self.sessionPtr),
-               !flushed.isEmpty,
-               let client = self.resolveClient(boxedSender.value) ?? self.resolveClient(self.currentClientObj)
+               !flushed.isEmpty
             {
-                client.zhuoInsertText(flushed)
+                client?.zhuoInsertText(flushed)
+                self.hasMarkedText = false
+            } else if self.hasMarkedText {
+                client?.zhuoSetMarkedText("", caretUTF16: 0)
+                self.hasMarkedText = false
             }
             ZhuoCandidatePanel.shared.hide()
         }
@@ -122,6 +137,21 @@ public final class ZhuoInputController: IMKInputController {
             let ev = boxed.value.0
             let clientObj = boxed.value.1
             self.currentClientObj = clientObj as AnyObject?
+            if ev.type == .leftMouseDown {
+                if self.hasMarkedText {
+                    let client = self.resolveClient(clientObj)
+                    if let flushed = ZhuoEngineBridge.shared.deactivateSession(self.sessionPtr),
+                       !flushed.isEmpty
+                    {
+                        client?.zhuoInsertText(flushed)
+                    } else {
+                        client?.zhuoSetMarkedText("", caretUTF16: 0)
+                    }
+                    self.hasMarkedText = false
+                }
+                ZhuoCandidatePanel.shared.hide()
+                return false
+            }
             guard let resp = ZhuoEngineBridge.shared.processNSEvent(ev, session: self.sessionPtr) else {
                 return false
             }
@@ -255,15 +285,22 @@ public final class ZhuoInputController: IMKInputController {
     private func applyResponse(_ resp: IMEngineResponse, client: ZhuoTextClient?) {
         self.lastResponse = resp
 
+        var didInsert = false
         if let commit = resp.commitText, !commit.isEmpty {
             client?.zhuoInsertText(commit)
+            didInsert = true
+            self.hasMarkedText = false
         }
 
         if resp.preeditText.isEmpty {
-            client?.zhuoSetMarkedText("", caretUTF16: 0)
+            if self.hasMarkedText && !didInsert {
+                client?.zhuoSetMarkedText("", caretUTF16: 0)
+            }
+            self.hasMarkedText = false
             ZhuoCandidatePanel.shared.hide()
         } else {
             client?.zhuoSetMarkedText(resp.preeditText, caretUTF16: resp.preeditCaretUTF16)
+            self.hasMarkedText = true
             let caretRect = queryCaretRect(client: client)
             ZhuoCandidatePanel.shared.update(
                 response: resp,
@@ -293,7 +330,11 @@ public final class ZhuoInputController: IMKInputController {
 
     private func queryCaretRect(client: ZhuoTextClient?) -> NSRect {
         if let rect = client?.zhuoCaretRect(), !rect.isEmpty {
+            self.lastKnownCaretRect = rect
             return rect
+        }
+        if let cached = self.lastKnownCaretRect, !cached.isEmpty {
+            return cached
         }
         let loc = NSEvent.mouseLocation
         return NSRect(x: loc.x, y: loc.y, width: 2, height: 18)

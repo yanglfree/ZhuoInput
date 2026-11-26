@@ -47,7 +47,7 @@ public final class StatusHUDPanel {
             self?.panel.orderOut(nil)
         }
         dismissWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
     }
 }
 

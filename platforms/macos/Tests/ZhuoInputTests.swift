@@ -5,6 +5,7 @@ import XCTest
 
 final class MockIMKClient: ZhuoTextClient, @unchecked Sendable {
     var insertedStrings: [String] = []
+    var setMarkedTextCalls: [String] = []
     var markedText: String = ""
     var markedSelectionRange: NSRange = NSRange(location: 0, length: 0)
     var mockBundleId: String = "com.apple.TextEdit"
@@ -12,9 +13,12 @@ final class MockIMKClient: ZhuoTextClient, @unchecked Sendable {
 
     func zhuoInsertText(_ string: String) {
         insertedStrings.append(string)
+        markedText = ""
+        markedSelectionRange = NSRange(location: 0, length: 0)
     }
 
     func zhuoSetMarkedText(_ string: String, caretUTF16: Int) {
+        setMarkedTextCalls.append(string)
         markedText = string
         markedSelectionRange = NSRange(location: caretUTF16, length: 0)
     }
@@ -231,5 +235,59 @@ final class ZhuoInputTests: XCTestCase, @unchecked Sendable {
         )
         XCTAssertLessThanOrEqual(frame.maxX, screen.maxX)
         XCTAssertGreaterThanOrEqual(frame.minY, nearBottomRight.maxY)
+    }
+
+    @MainActor
+    func testTypoPrefixMruAndImkStability() {
+        // 1) Typo recovery: `ygno` -> `用`
+        typeAscii("ygno")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "用")
+
+        // 2) Prefix & mixed phrase: `meiy` includes `没有`, `meiyoud` includes `没有的`
+        typeAscii("meiy")
+        XCTAssertTrue(ZhuoCandidatePanel.shared.isVisible)
+        let meiyIdx = ZhuoCandidatePanel.shared.lastResponse?.candidates.firstIndex(where: { $0.text == "没有" })
+        XCTAssertNotNil(meiyIdx)
+        XCTAssertLessThan(meiyIdx ?? 99, 3)
+        XCTAssertTrue(sendKey(char: String((meiyIdx ?? 0) + 1)))
+        XCTAssertEqual(client.insertedStrings.last, "没有")
+
+        typeAscii("meiyoud")
+        let meiyoudIdx = ZhuoCandidatePanel.shared.lastResponse?.candidates.firstIndex(where: { $0.text == "没有的" })
+        XCTAssertNotNil(meiyoudIdx)
+        XCTAssertLessThan(meiyoudIdx ?? 99, 3)
+        XCTAssertTrue(sendKey(char: String((meiyoudIdx ?? 0) + 1)))
+        XCTAssertEqual(client.insertedStrings.last, "没有的")
+
+        // 3) MRU promotion: commit `来` 3 times, then select `了` on `l`, then `l` + Space commits `了`
+        for _ in 0..<3 {
+            typeAscii("lai")
+            XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+            XCTAssertEqual(client.insertedStrings.last, "来")
+        }
+        typeAscii("l")
+        let leIndex = ZhuoCandidatePanel.shared.lastResponse?.candidates.firstIndex(where: { $0.text == "了" })
+        XCTAssertNotNil(leIndex)
+        XCTAssertLessThan(leIndex ?? 99, 7)
+        XCTAssertTrue(sendKey(char: String((leIndex ?? 0) + 1)))
+        XCTAssertEqual(client.insertedStrings.last, "了")
+
+        typeAscii("l")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "了")
+
+        // 4) Enter commits raw `l` while keeping Chinese mode; unconsumed keys don't spam setMarkedText("")
+        typeAscii("l")
+        XCTAssertTrue(sendKey(char: "\r", keyCode: 36))
+        XCTAssertEqual(client.insertedStrings.last, "l")
+
+        client.setMarkedTextCalls.removeAll()
+        XCTAssertFalse(sendKey(char: "3"))
+        XCTAssertTrue(client.setMarkedTextCalls.isEmpty)
+
+        typeAscii("ni")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "你")
     }
 }

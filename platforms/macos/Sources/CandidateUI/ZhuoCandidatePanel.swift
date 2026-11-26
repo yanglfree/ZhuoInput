@@ -7,6 +7,7 @@ public final class ZhuoCandidatePanel {
 
     private let panel: NSPanel
     private var hostingView: NSHostingView<CandidateBarView>?
+    public private(set) var lastResponse: IMEngineResponse?
 
     private init() {
         let p = NSPanel(
@@ -34,6 +35,7 @@ public final class ZhuoCandidatePanel {
     }
 
     public func hide() {
+        self.lastResponse = nil
         panel.orderOut(nil)
     }
 
@@ -43,6 +45,7 @@ public final class ZhuoCandidatePanel {
         onSelectCandidate: @escaping (Int) -> Void,
         onStepPage: @escaping (Bool) -> Void
     ) {
+        self.lastResponse = response
         let config = ZhuoEngineBridge.shared.preferences.config
         let view = CandidateBarView(
             response: response,
@@ -121,6 +124,14 @@ struct CandidateBarView: View {
                         .font(.system(size: max(11, fontSize - 2), weight: .medium, design: .monospaced))
                         .foregroundStyle(palette.secondaryText)
                     Spacer(minLength: 8)
+                    if response.preeditText.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "'") }) {
+                        Text("Enter 英文")
+                            .font(.system(size: 10, weight: .medium))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(palette.badgeBackground, in: .rect(cornerRadius: 4))
+                            .foregroundStyle(palette.secondaryText)
+                    }
                     Text(response.isTraditional ? "繁" : "简")
                         .font(.system(size: 10, weight: .semibold))
                         .padding(.horizontal, 4)

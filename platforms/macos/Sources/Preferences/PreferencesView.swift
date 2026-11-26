@@ -106,6 +106,7 @@ struct PreferencesRootView: View {
         .onChange(of: store.config.enable_v_mode) { _, _ in store.saveAndSyncConfig() }
         .onChange(of: store.config.enable_macros) { _, _ in store.saveAndSyncConfig() }
         .onChange(of: store.config.enable_abbrev_pinyin) { _, _ in store.saveAndSyncConfig() }
+        .onChange(of: store.config.enable_typo_correction) { _, _ in store.saveAndSyncConfig() }
         .onChange(of: store.config.candidate_orientation) { _, _ in store.saveAndSyncConfig() }
         .onChange(of: store.config.candidate_theme) { _, _ in store.saveAndSyncConfig() }
         .onChange(of: store.config.candidate_font_size) { _, _ in store.saveAndSyncConfig() }
@@ -223,6 +224,7 @@ private struct SmartInputSettingsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Toggle("智能数字标点（数字后紧跟 . 或 : 保持半角，如 3.14、14:30）", isOn: $store.config.smart_numeric_punct)
                 Toggle("启用简拼 / 超级简拼（如 sgsrf -> 搜狗输入法）", isOn: $store.config.enable_abbrev_pinyin)
+                Toggle("智能拼写纠错（自动容错按键换位、误触与漏按，如 ygno -> 用）", isOn: $store.config.enable_typo_correction)
                 Toggle("启用 v 模式（v12*34 计算、v123.4 大写金额、vGitHub 英文直通）", isOn: $store.config.enable_v_mode)
                 Toggle("启用动态日期时间宏（rq 日期、sj 时间、xq 星期）", isOn: $store.config.enable_macros)
                 Toggle("驼峰英文自动保留原词候选", isOn: $store.config.auto_english_camelcase)

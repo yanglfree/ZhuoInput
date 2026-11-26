@@ -2,14 +2,16 @@ pub mod fuzzy;
 pub mod lattice;
 pub mod shuangpin;
 pub mod syllable;
+pub mod typo;
 
 pub use fuzzy::FuzzyFlags;
 pub use lattice::{
-    build_syllable_dag, format_preedit_with_apostrophes, t9_digits_to_dag, AbbrevEdge, MatchKind,
-    SyllableEdge, SyllableLattice,
+    build_syllable_dag, build_syllable_dag_with_options, format_preedit_with_apostrophes,
+    t9_digits_to_dag, AbbrevEdge, MatchKind, SyllableEdge, SyllableLattice,
 };
 pub use shuangpin::PinyinSchema;
 pub use syllable::{
-    all_syllables, initial_letter_to_bit, lookup_syllable, normalize_pinyin_token, Final, Initial,
-    SyllableId, SyllableInfo,
+    all_syllables, initial_letter_to_bit, lookup_syllable, normalize_pinyin_token, prefixes_of,
+    Final, Initial, SyllableId, SyllableInfo,
 };
+pub use typo::typo_candidates;

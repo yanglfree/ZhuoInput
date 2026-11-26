@@ -18,6 +18,8 @@ pub struct UserWordEntry {
     pub syllable_key: String,
     pub count: u32,
     pub last_ts_ms: u64,
+    #[serde(skip)]
+    pub last_seq: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -57,16 +59,20 @@ struct UserSnapshot {
     suppressed: Vec<String>,
 }
 
+type InitialIndexEntry = (String, String, u32, u64, u64);
+
 #[derive(Debug)]
 pub struct UserLexicon {
     dir: Option<PathBuf>,
     by_syl: FxHashMap<String, Vec<UserWordEntry>>,
-    by_initials: FxHashMap<String, Vec<(String, String, u32, u64)>>,
+    /// Maps initial string (len >= 1) -> `(word, syl_key, count, last_ts_ms, last_seq)`.
+    by_initials: FxHashMap<String, Vec<InitialIndexEntry>>,
     bigrams: FxHashMap<(String, String), (u32, u64)>,
     suppressed: FxHashSet<String>,
     custom_phrases: FxHashMap<String, Vec<CustomPhrase>>,
     wal_records: usize,
     total_commits: u64,
+    commit_seq: u64,
 }
 
 impl Default for UserLexicon {
@@ -86,6 +92,7 @@ impl UserLexicon {
             custom_phrases: FxHashMap::default(),
             wal_records: 0,
             total_commits: 0,
+            commit_seq: 0,
         }
     }
 
@@ -197,19 +204,23 @@ impl UserLexicon {
             let key = syllables_to_key(syls);
             let boost = (*freq).clamp(1, 100);
             self.suppressed.remove(word);
+            self.commit_seq = self.commit_seq.saturating_add(1);
+            let seq = self.commit_seq;
             let list = self.by_syl.entry(key.clone()).or_default();
             if let Some(existing) = list.iter_mut().find(|e| e.word == *word) {
                 existing.count = existing.count.saturating_add(boost);
                 existing.last_ts_ms = existing.last_ts_ms.max(ts_ms);
+                existing.last_seq = seq;
             } else {
                 list.push(UserWordEntry {
                     word: word.clone(),
                     syllable_key: key.clone(),
                     count: boost,
                     last_ts_ms: ts_ms,
+                    last_seq: seq,
                 });
-                self.index_initials(word, &key, boost, ts_ms);
             }
+            self.index_initials(word, &key, boost, ts_ms, seq);
             count += 1;
         }
         let _ = self.compact();
@@ -227,7 +238,12 @@ impl UserLexicon {
         let mut out: Vec<(String, i16)> = entries
             .iter()
             .filter(|e| !self.suppressed.contains(&e.word))
-            .map(|e| (e.word.clone(), compute_user_boost(e.count, e.last_ts_ms, now_ms)))
+            .map(|e| {
+                (
+                    e.word.clone(),
+                    compute_user_boost(e.count, e.last_ts_ms, e.last_seq, self.commit_seq, now_ms),
+                )
+            })
             .collect();
         out.sort_by(|a, b| b.1.cmp(&a.1));
         out
@@ -242,8 +258,13 @@ impl UserLexicon {
         };
         let mut out: Vec<(String, i16)> = entries
             .iter()
-            .filter(|(w, _, _, _)| !self.suppressed.contains(w))
-            .map(|(w, _, cnt, ts)| (w.clone(), compute_user_boost(*cnt, *ts, now_ms)))
+            .filter(|(w, _, _, _, _)| !self.suppressed.contains(w))
+            .map(|(w, _, cnt, ts, seq)| {
+                (
+                    w.clone(),
+                    compute_user_boost(*cnt, *ts, *seq, self.commit_seq, now_ms),
+                )
+            })
             .collect();
         out.sort_by(|a, b| b.1.cmp(&a.1));
         out.truncate(limit);
@@ -252,7 +273,7 @@ impl UserLexicon {
 
     pub fn bigram_bonus(&self, prev: &str, curr: &str, now_ms: u64) -> i16 {
         if let Some(&(cnt, ts)) = self.bigrams.get(&(prev.to_string(), curr.to_string())) {
-            return compute_user_boost(cnt, ts, now_ms).min(1800);
+            return compute_user_boost(cnt, ts, 0, 10, now_ms).min(1800);
         }
         0
     }
@@ -289,6 +310,7 @@ impl UserLexicon {
         self.suppressed.clear();
         self.wal_records = 0;
         self.total_commits = 0;
+        self.commit_seq = 0;
         if let Some(dir) = &self.dir {
             let _ = fs::remove_file(dir.join("user_lexicon.wal"));
             let _ = fs::remove_file(dir.join("user_lexicon.zusr"));
@@ -345,11 +367,14 @@ impl UserLexicon {
         if crc32fast::hash(payload) != crc {
             return Err(DictError::ChecksumMismatch);
         }
-        let snap: UserSnapshot =
+        let mut snap: UserSnapshot =
             serde_json::from_slice(payload).map_err(|_| DictError::InvalidFormat)?;
-        for w in snap.words {
+        snap.words.sort_by_key(|w| w.last_ts_ms);
+        for mut w in snap.words {
+            self.commit_seq = self.commit_seq.saturating_add(1);
+            w.last_seq = self.commit_seq;
             self.total_commits += w.count as u64;
-            self.index_initials(&w.word, &w.syllable_key, w.count, w.last_ts_ms);
+            self.index_initials(&w.word, &w.syllable_key, w.count, w.last_ts_ms, w.last_seq);
             self.by_syl.entry(w.syllable_key.clone()).or_default().push(w);
         }
         for (p, c, cnt, ts) in snap.bigrams {
@@ -425,19 +450,23 @@ impl UserLexicon {
     fn apply_commit_word(&mut self, word: String, syl_key: String, ts_ms: u64) {
         self.suppressed.remove(&word);
         self.total_commits += 1;
+        self.commit_seq = self.commit_seq.saturating_add(1);
+        let seq = self.commit_seq;
         let list = self.by_syl.entry(syl_key.clone()).or_default();
         if let Some(existing) = list.iter_mut().find(|e| e.word == word) {
             existing.count = existing.count.saturating_add(1);
             existing.last_ts_ms = ts_ms;
+            existing.last_seq = seq;
         } else {
             list.push(UserWordEntry {
                 word: word.clone(),
                 syllable_key: syl_key.clone(),
                 count: 1,
                 last_ts_ms: ts_ms,
+                last_seq: seq,
             });
         }
-        self.index_initials(&word, &syl_key, 1, ts_ms);
+        self.index_initials(&word, &syl_key, 1, ts_ms, seq);
     }
 
     fn apply_commit_bigram(&mut self, prev: String, curr: String, ts_ms: u64) {
@@ -456,21 +485,25 @@ impl UserLexicon {
             list.retain(|e| e.word != word);
         }
         for list in self.by_initials.values_mut() {
-            list.retain(|(w, _, _, _)| w != word);
+            list.retain(|(w, _, _, _, _)| w != word);
         }
     }
 
-    fn index_initials(&mut self, word: &str, syl_key: &str, count: u32, ts_ms: u64) {
+    fn index_initials(&mut self, word: &str, syl_key: &str, count: u32, ts_ms: u64, seq: u64) {
         let ikey = syllable_key_to_initials(syl_key);
-        if ikey.len() < 2 {
+        if ikey.is_empty() {
             return;
         }
         let list = self.by_initials.entry(ikey).or_default();
-        if let Some(item) = list.iter_mut().find(|(w, sk, _, _)| w == word && sk == syl_key) {
+        if let Some(item) = list
+            .iter_mut()
+            .find(|(w, sk, _, _, _)| w == word && sk == syl_key)
+        {
             item.2 = item.2.saturating_add(count);
             item.3 = item.3.max(ts_ms);
+            item.4 = item.4.max(seq);
         } else {
-            list.push((word.to_string(), syl_key.to_string(), count, ts_ms));
+            list.push((word.to_string(), syl_key.to_string(), count, ts_ms, seq));
         }
     }
 }
@@ -500,11 +533,30 @@ fn syllable_key_to_initials(syl_key: &str) -> String {
     out
 }
 
-fn compute_user_boost(count: u32, last_ts_ms: u64, now_ms: u64) -> i16 {
-    let freq_part = ((count as f64) + 1.0).ln() * 480.0;
-    let age_hours = now_ms.saturating_sub(last_ts_ms) as f64 / 3_600_000.0;
-    let recency_part = 520.0 * (-age_hours / 72.0).exp();
-    (freq_part + recency_part + 220.0).round().clamp(100.0, 2600.0) as i16
+fn compute_user_boost(
+    count: u32,
+    last_ts_ms: u64,
+    last_seq: u64,
+    current_seq: u64,
+    now_ms: u64,
+) -> i16 {
+    let freq_part = ((count as f64) + 1.0).ln() * 180.0;
+    let age_ms = now_ms.saturating_sub(last_ts_ms) as f64;
+    let age_minutes = age_ms / 60_000.0;
+    let age_hours = age_ms / 3_600_000.0;
+    let seq_gap = current_seq.saturating_sub(last_seq);
+    let mru_base = match seq_gap {
+        0 => 1800.0,
+        1 => 950.0,
+        2 => 550.0,
+        3..=5 => 250.0,
+        _ => 0.0,
+    };
+    let seq_part = mru_base * (-age_minutes / 45.0).exp();
+    let recency_part = 720.0 * (-age_hours / 48.0).exp() + 450.0 * (-age_minutes / 30.0).exp();
+    (freq_part + seq_part + recency_part + 220.0)
+        .round()
+        .clamp(100.0, 3200.0) as i16
 }
 
 // Unused import suppression check for get_u64/put_u64
@@ -564,5 +616,29 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mru_promotes_recently_selected_word_over_higher_count() {
+        let mut lex = UserLexicon::in_memory();
+        let le_syl = vec![lookup_syllable("le").unwrap()];
+        let lai_syl = vec![lookup_syllable("lai").unwrap()];
+
+        for i in 0..5 {
+            lex.record_commit("来", &lai_syl, None, 1_000_000 + i * 1000);
+        }
+        lex.record_commit("了", &le_syl, None, 1_010_000);
+
+        let now = 1_011_000;
+        let l_init = lex.lookup_initials(b"l", now, 10);
+        assert!(l_init.len() >= 2);
+        assert_eq!(l_init[0].0, "了");
+        assert_eq!(l_init[1].0, "来");
+
+        // Selecting 来 next promotes 来 back to #1 immediately.
+        lex.record_commit("来", &lai_syl, None, 1_012_000);
+        let l_init2 = lex.lookup_initials(b"l", 1_013_000, 10);
+        assert_eq!(l_init2[0].0, "来");
+        assert_eq!(l_init2[1].0, "了");
     }
 }

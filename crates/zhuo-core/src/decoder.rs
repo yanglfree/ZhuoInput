@@ -4,7 +4,8 @@ use crate::v_mode::evaluate_v_mode;
 use rustc_hash::{FxHashMap, FxHashSet};
 use zhuo_dict::{SystemDict, UserLexicon};
 use zhuo_pinyin::{
-    build_syllable_dag, t9_digits_to_dag, MatchKind, SyllableEdge, SyllableId, SyllableLattice,
+    build_syllable_dag_with_options, t9_digits_to_dag, MatchKind, SyllableEdge, SyllableId,
+    SyllableLattice,
 };
 
 const BEAM_WIDTH: usize = 6;
@@ -52,6 +53,8 @@ struct WordEdge {
     boundaries: Vec<(u16, u16)>,
     base_score: i32,
     is_user: bool,
+    has_typo: bool,
+    has_prefix: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -101,7 +104,12 @@ impl LatticeDecoder {
         let lattice = if is_t9 {
             t9_digits_to_dag(&lower, config.fuzzy_flags)
         } else {
-            build_syllable_dag(&lower, config.pinyin_schema, config.fuzzy_flags)
+            build_syllable_dag_with_options(
+                &lower,
+                config.pinyin_schema,
+                config.fuzzy_flags,
+                config.enable_typo_correction,
+            )
         };
 
         let mut candidates: Vec<Candidate> = Vec::new();
@@ -136,25 +144,41 @@ impl LatticeDecoder {
                 .iter()
                 .flat_map(|seg| seg.boundaries.iter().copied())
                 .collect();
-
-            if best.segments.len() >= 2 {
+        }
+        for (idx, path) in full_paths.iter().take(3).enumerate() {
+            let used_typo = path.segments.iter().any(|s| s.has_typo);
+            if path.segments.len() >= 2 && (idx == 0 || used_typo) {
                 let sentence_text: String =
-                    best.segments.iter().map(|s| s.word.as_str()).collect();
-                let syls: Vec<SyllableId> = best
+                    path.segments.iter().map(|s| s.word.as_str()).collect();
+                let syls: Vec<SyllableId> = path
                     .segments
                     .iter()
                     .flat_map(|s| s.syllables.iter().copied())
                     .collect();
+                let bnds: Vec<(u16, u16)> = path
+                    .segments
+                    .iter()
+                    .flat_map(|s| s.boundaries.iter().copied())
+                    .collect();
+                let rank_adj = match idx {
+                    0 => 300,
+                    1 => -150,
+                    _ => -300,
+                };
                 candidates.push(Candidate {
                     text: sentence_text,
-                    comment: String::new(),
+                    comment: if used_typo {
+                        "纠错".to_string()
+                    } else {
+                        String::new()
+                    },
                     consumed_bytes: raw_tail.len(),
                     syllables: syls,
-                    boundaries: best_boundaries.clone(),
-                    score: best.score
+                    boundaries: bnds,
+                    score: path.score
                         + FULL_SPAN_BONUS_Q8
                         + (raw_tail.len() as i32 * COVERAGE_WEIGHT_PER_BYTE)
-                        + 300,
+                        + rank_adj,
                     source: CandidateSource::Sentence,
                 });
             }
@@ -174,7 +198,7 @@ impl LatticeDecoder {
                 .then_with(|| b.base_score.cmp(&a.base_score))
         });
 
-        for we in prefix_words.into_iter().take(60) {
+        for we in prefix_words.into_iter().take(120) {
             let source = if we.is_user {
                 CandidateSource::UserPhrase
             } else if we.syllables.len() > 1 {
@@ -183,7 +207,11 @@ impl LatticeDecoder {
                 CandidateSource::SingleChar
             };
             let full_bonus = if we.end == raw_tail.len() {
-                FULL_SPAN_BONUS_Q8 + 500
+                if we.has_prefix && we.syllables.len() >= 3 {
+                    FULL_SPAN_BONUS_Q8 - 250
+                } else {
+                    FULL_SPAN_BONUS_Q8 + 500
+                }
             } else {
                 0
             };
@@ -191,7 +219,11 @@ impl LatticeDecoder {
             let len_bonus = (we.syllables.len() as i32) * 180;
             candidates.push(Candidate {
                 text: we.word.clone(),
-                comment: String::new(),
+                comment: if we.has_typo {
+                    "纠错".to_string()
+                } else {
+                    String::new()
+                },
                 consumed_bytes: we.end,
                 syllables: we.syllables.clone(),
                 boundaries: we.boundaries.clone(),
@@ -200,24 +232,50 @@ impl LatticeDecoder {
             });
         }
 
-        // 6. Abbreviated Pinyin (`sgsrf`, `zhsrmghg`, `nh`)
-        if config.enable_abbrev_pinyin && lattice.raw_len >= 2 && lattice.raw_len <= 10 {
-            let abbrev_seqs = collect_abbrev_sequences(&lattice);
-            for (initials, consumed) in abbrev_seqs {
-                let cov = (consumed as i32) * (COVERAGE_WEIGHT_PER_BYTE / 2);
-                for (uword, uboost) in user.lookup_initials(&initials, now_ms, 5) {
+        // 6. Single-letter MRU boost + Abbreviated/Mixed Pinyin (`sgsrf`, `meiyde`, `nh`)
+        if config.enable_abbrev_pinyin && lattice.raw_len == 1 {
+            let b = lower.as_bytes()[0];
+            if b.is_ascii_lowercase() {
+                for (uword, uboost) in user.lookup_initials(&[b], now_ms, 8) {
                     candidates.push(Candidate {
                         text: uword,
                         comment: String::new(),
-                        consumed_bytes: consumed,
+                        consumed_bytes: 1,
                         syllables: Vec::new(),
-                        boundaries: Vec::new(),
-                        score: uboost as i32 + cov + 1500,
-                        source: CandidateSource::Abbrev,
+                        boundaries: vec![(0, 1)],
+                        score: FULL_SPAN_BONUS_Q8 + uboost as i32 + 2400,
+                        source: CandidateSource::UserPhrase,
                     });
                 }
-                for entry in system.lookup_initials(&initials, 8) {
+            }
+        }
+        if config.enable_abbrev_pinyin && lattice.raw_len >= 2 && lattice.raw_len <= 10 {
+            let abbrev_seqs = collect_abbrev_sequences(&lattice);
+            for (initials, exact_constraints, consumed) in abbrev_seqs {
+                let cov = (consumed as i32) * (COVERAGE_WEIGHT_PER_BYTE / 2);
+                let mix_bonus = (exact_constraints.len() as i32) * 350;
+                if exact_constraints.is_empty() {
+                    for (uword, uboost) in user.lookup_initials(&initials, now_ms, 5) {
+                        candidates.push(Candidate {
+                            text: uword,
+                            comment: String::new(),
+                            consumed_bytes: consumed,
+                            syllables: Vec::new(),
+                            boundaries: Vec::new(),
+                            score: uboost as i32 + cov + 1500,
+                            source: CandidateSource::Abbrev,
+                        });
+                    }
+                }
+                for entry in system.lookup_initials(&initials, 10) {
                     if user.is_suppressed(entry.word) {
+                        continue;
+                    }
+                    let entry_syls = entry.syllables();
+                    if !exact_constraints
+                        .iter()
+                        .all(|&(idx, req)| entry_syls.get(idx) == Some(&req))
+                    {
                         continue;
                     }
                     let bonus = if consumed == raw_tail.len() { 2600 } else { -400 };
@@ -225,9 +283,9 @@ impl LatticeDecoder {
                         text: entry.word.to_string(),
                         comment: String::new(),
                         consumed_bytes: consumed,
-                        syllables: entry.syllables(),
+                        syllables: entry_syls,
                         boundaries: Vec::new(),
-                        score: entry.unigram_q8 as i32 + bonus + cov,
+                        score: entry.unigram_q8 as i32 + bonus + cov + mix_bonus,
                         source: CandidateSource::Abbrev,
                     });
                 }
@@ -300,39 +358,62 @@ fn collect_word_edges(
         if by_start[start].is_empty() {
             continue;
         }
-        // Enumerate syllable paths of length 1..=6 starting at `start`
+        // Enumerate syllable paths of length 1..=5 starting at `start`
         let mut path_syls: Vec<SyllableId> = Vec::with_capacity(6);
         let mut path_bnds: Vec<(u16, u16)> = Vec::with_capacity(6);
         let mut path_count = 0usize;
+        let edge_base = out.len();
         enum_paths(
             start,
+            start,
             0,
+            false,
+            false,
+            lattice.raw_len,
             &by_start,
             &lattice.apostrophes,
             &mut path_syls,
             &mut path_bnds,
             &mut path_count,
-            &mut |end, syls, bnds, edge_penalty| {
+            &mut |end, syls, bnds, edge_penalty, has_typo, has_prefix| {
+                let limit = if syls.len() == 1 {
+                    if start == 0 {
+                        if lattice.raw_len == 1 { 10 } else { 24 }
+                    } else if has_prefix {
+                        1
+                    } else {
+                        5
+                    }
+                } else if has_prefix {
+                    4
+                } else {
+                    8
+                };
+                let sys_entries = system.lookup_exact(syls, limit);
+
                 // Lookup user lexicon first
                 for (uword, uboost) in user.lookup_exact(syls, now_ms) {
+                    let sys_q8 = sys_entries
+                        .iter()
+                        .find(|e| e.word == uword)
+                        .map(|e| (e.unigram_q8 as i32) / 4)
+                        .unwrap_or(0);
                     out.push(WordEdge {
                         start,
                         end,
                         word: uword,
                         syllables: syls.to_vec(),
                         boundaries: bnds.to_vec(),
-                        base_score: uboost as i32 - edge_penalty + (syls.len() as i32 * MULTI_CHAR_LEN_BONUS_Q8),
+                        base_score: uboost as i32 + sys_q8 - edge_penalty
+                            + (syls.len() as i32 * MULTI_CHAR_LEN_BONUS_Q8),
                         is_user: true,
+                        has_typo,
+                        has_prefix,
                     });
                 }
 
                 // Lookup system dict
-                let limit = if syls.len() == 1 {
-                    if start == 0 { 16 } else { 5 }
-                } else {
-                    6
-                };
-                for entry in system.lookup_exact(syls, limit) {
+                for entry in sys_entries {
                     if user.is_suppressed(entry.word) {
                         continue;
                     }
@@ -349,18 +430,41 @@ fn collect_word_edges(
                         boundaries: bnds.to_vec(),
                         base_score: entry.unigram_q8 as i32 - edge_penalty + len_bonus,
                         is_user: false,
+                        has_typo,
+                        has_prefix,
                     });
                 }
             },
         );
+        if start > 0 && out.len().saturating_sub(edge_base) > 12 {
+            let mut one_syl_prefixes = Vec::new();
+            let mut kept = Vec::with_capacity(out.len() - edge_base);
+            for we in out.drain(edge_base..) {
+                if we.has_prefix && we.syllables.len() == 1 && we.end == lattice.raw_len {
+                    one_syl_prefixes.push(we);
+                } else {
+                    kept.push(we);
+                }
+            }
+            if one_syl_prefixes.len() > 12 {
+                one_syl_prefixes.sort_by(|a, b| b.base_score.cmp(&a.base_score));
+                one_syl_prefixes.truncate(12);
+            }
+            out.extend(kept);
+            out.extend(one_syl_prefixes);
+        }
     }
     out
 }
 
 #[allow(clippy::too_many_arguments)]
 fn enum_paths<F>(
+    root_start: usize,
     pos: usize,
     acc_penalty: i32,
+    acc_typo: bool,
+    acc_prefix: bool,
+    raw_len: usize,
     by_start: &[Vec<&SyllableEdge>],
     apostrophes: &[usize],
     syls: &mut Vec<SyllableId>,
@@ -368,9 +472,9 @@ fn enum_paths<F>(
     path_count: &mut usize,
     emit: &mut F,
 ) where
-    F: FnMut(usize, &[SyllableId], &[(u16, u16)], i32),
+    F: FnMut(usize, &[SyllableId], &[(u16, u16)], i32, bool, bool),
 {
-    if *path_count >= 48 || syls.len() >= 5 {
+    if *path_count >= 64 || syls.len() >= 5 {
         return;
     }
     // Skip apostrophe boundary when continuing multi-syllable words
@@ -379,23 +483,40 @@ fn enum_paths<F>(
         return;
     }
 
-    // Iterate top edges at this node (longest-first ordering already guaranteed by SyllableLattice)
-    for &edge in by_start[next_pos].iter().take(6) {
-        // Skip interior prefix edges unless it starts a 1-syllable word
-        if edge.match_kind == MatchKind::Prefix && !syls.is_empty() {
-            continue;
+    // Iterate top 6 non-prefix edges plus gated trailing Prefix edges reaching end of input.
+    let mut non_prefix_seen = 0usize;
+    for &edge in &by_start[next_pos] {
+        let is_prefix = edge.match_kind == MatchKind::Prefix;
+        if is_prefix {
+            if edge.end as usize != raw_len {
+                continue;
+            }
+            if !(syls.is_empty() || syls.len() == 1 || (syls.len() == 2 && root_start == 0)) {
+                continue;
+            }
+        } else {
+            if non_prefix_seen >= 6 {
+                continue;
+            }
+            non_prefix_seen += 1;
+            *path_count += 1;
         }
         syls.push(edge.syllable);
         bnds.push((edge.start, edge.end));
         let new_pen = acc_penalty + edge.penalty_q8 as i32;
-        *path_count += 1;
+        let new_typo = acc_typo || edge.match_kind == MatchKind::Typo;
+        let new_prefix = acc_prefix || is_prefix;
 
-        emit(edge.end as usize, syls, bnds, new_pen);
+        emit(edge.end as usize, syls, bnds, new_pen, new_typo, new_prefix);
 
-        if edge.match_kind != MatchKind::Prefix && *path_count < 48 {
+        if !is_prefix && *path_count < 64 {
             enum_paths(
+                root_start,
                 edge.end as usize,
                 new_pen,
+                new_typo,
+                new_prefix,
+                raw_len,
                 by_start,
                 apostrophes,
                 syls,
@@ -497,16 +618,51 @@ fn run_beam_viterbi(
     top
 }
 
-fn collect_abbrev_sequences(lattice: &SyllableLattice) -> Vec<(Vec<u8>, usize)> {
-    let mut by_start: Vec<Vec<(usize, u8)>> = vec![Vec::new(); lattice.raw_len + 1];
+type AbbrevSeq = (Vec<u8>, Vec<(usize, SyllableId)>, usize);
+
+#[derive(Clone, Copy)]
+enum AbbrevStep {
+    Initial(usize, u8),
+    Exact(usize, u8, SyllableId),
+}
+
+fn collect_abbrev_sequences(lattice: &SyllableLattice) -> Vec<AbbrevSeq> {
+    let mut by_start: Vec<Vec<AbbrevStep>> = vec![Vec::new(); lattice.raw_len + 1];
+    // Include Exact full syllables first (when len >= 2 and short query) so mixed inputs like `meiyde` match.
+    if lattice.raw_len <= 8 {
+        for e in &lattice.edges {
+            if e.match_kind == MatchKind::Exact && e.end > e.start + 1 {
+                if let Some(&init) = e.syllable.text().as_bytes().first() {
+                    by_start[e.start as usize].push(AbbrevStep::Exact(
+                        e.end as usize,
+                        init,
+                        e.syllable,
+                    ));
+                }
+            }
+        }
+    }
     for ae in &lattice.abbrev_edges {
-        by_start[ae.start as usize].push((ae.end as usize, ae.initial_letter));
+        by_start[ae.start as usize].push(AbbrevStep::Initial(ae.end as usize, ae.initial_letter));
     }
 
-    let mut results: Vec<(Vec<u8>, usize)> = Vec::new();
+    let mut results: Vec<AbbrevSeq> = Vec::new();
     let mut seq = Vec::new();
-    abbrev_dfs(0, lattice.raw_len, &by_start, &mut seq, &mut results);
-    results.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.len().cmp(&a.0.len())));
+    let mut constraints = Vec::new();
+    abbrev_dfs(
+        0,
+        lattice.raw_len,
+        &by_start,
+        &lattice.apostrophes,
+        &mut seq,
+        &mut constraints,
+        &mut results,
+    );
+    results.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| b.1.len().cmp(&a.1.len()))
+            .then_with(|| b.0.len().cmp(&a.0.len()))
+    });
     results.dedup();
     results.truncate(6);
     results
@@ -515,22 +671,40 @@ fn collect_abbrev_sequences(lattice: &SyllableLattice) -> Vec<(Vec<u8>, usize)> 
 fn abbrev_dfs(
     pos: usize,
     target_end: usize,
-    by_start: &[Vec<(usize, u8)>],
+    by_start: &[Vec<AbbrevStep>],
+    apostrophes: &[usize],
     seq: &mut Vec<u8>,
-    results: &mut Vec<(Vec<u8>, usize)>,
+    constraints: &mut Vec<(usize, SyllableId)>,
+    results: &mut Vec<AbbrevSeq>,
 ) {
     if pos == target_end {
         if seq.len() >= 2 {
-            results.push((seq.clone(), pos));
+            results.push((seq.clone(), constraints.clone(), pos));
         }
         return;
     }
-    if seq.len() >= 8 || results.len() >= 24 {
+    if seq.len() >= 8 || results.len() >= 16 {
         return;
     }
-    for &(end, letter) in &by_start[pos] {
-        seq.push(letter);
-        abbrev_dfs(end, target_end, by_start, seq, results);
-        seq.pop();
+    let next_pos = if apostrophes.contains(&pos) { pos + 1 } else { pos };
+    if next_pos >= by_start.len() {
+        return;
+    }
+    for &step in &by_start[next_pos] {
+        match step {
+            AbbrevStep::Initial(end, letter) => {
+                seq.push(letter);
+                abbrev_dfs(end, target_end, by_start, apostrophes, seq, constraints, results);
+                seq.pop();
+            }
+            AbbrevStep::Exact(end, letter, syl) => {
+                let idx = seq.len();
+                seq.push(letter);
+                constraints.push((idx, syl));
+                abbrev_dfs(end, target_end, by_start, apostrophes, seq, constraints, results);
+                constraints.pop();
+                seq.pop();
+            }
+        }
     }
 }
