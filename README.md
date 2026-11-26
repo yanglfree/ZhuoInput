@@ -29,7 +29,7 @@
 | :--- | :--- | :--- | :--- |
 | **macOS** | `platforms/macos/` | **可用（生产就绪）** | `IMKServer` + 毛玻璃候选条 + SwiftUI 偏好设置 + 仿微信截图；`build_macos.sh --test` **34/34 XCTests** 通过，`vmmap` 物理足迹 **39.7 MB**，可安装到 `~/Library/Input Methods/ZhuoInput.app` |
 | **HarmonyOS NEXT** | `platforms/harmonyos/` | **partial（可离线编译 HAP，待真机连接与签名）** | `./scripts/build_harmony_ffi.sh` + `hvigorw assembleHap --no-daemon` 离线编译通过（`45 MB` 未签名 HAP），6 维度 `harmony-review` **0 P0 / 0 P1**（见 [harmonyos-review.md](docs/platforms/harmonyos-review.md)）；`hdc list targets` 当前为空且无签名配置 |
-| **Windows** | `platforms/windows/` | **blocked（待 Windows 环境构建验证）** | TSF 双进程脚手架与 FFI 已代码对齐；当前宿主机为 macOS ARM64，无 MSVC / Windows SDK，无法本地编译与 E2E 测试（Cyclar `ZIME-10`） |
+| **Windows** | `platforms/windows/` | **已实现（三架构交叉编译 + 宿主 E2E 通过，待 Windows 真机 UI 回归）** | 完整双进程 TSF 客户端：`zhuo_tip64.dll` / `zhuo_tip32.dll` / `zhuo_tip_arm64.dll`（无状态 COM TIP + 防 Shift 卡键）+ `ZhuoBroker.exe`（AppContainer/LPAC SDDL 命名管道、Direct2D/DirectWrite 4 主题候选窗、状态 HUD、托盘菜单、7 页偏好设置、仿微信本地截图）+ NSIS 安装包 `ZhuoInputSetup-x64.exe`；`./scripts/build_windows.sh --test` 通过全部宿主 E2E 与 PE 静态 CRT/COM 导出校验（Cyclar `ZIME-10`） |
 
 > 详情分别参见 [macos-imk.md](docs/platforms/macos-imk.md)、[harmonyos-imekit.md](docs/platforms/harmonyos-imekit.md)、[windows-tsf.md](docs/platforms/windows-tsf.md) 与 [eval.md](docs/eval.md)。
 
@@ -59,6 +59,21 @@ cargo run --release -p zhuo-cli -- eval --dict data/compiled/system.zdict
 ```
 
 安装完成后，在 **系统设置 -> 键盘 -> 输入法 -> 编辑 -> 添加** 中选择 **卓输入法** 即可启用。
+
+## 构建、测试与安装（Windows 10/11）
+
+```bash
+# macOS 交叉编译（需 clang-cl / lld-link / llvm-rc / xwin / makensis）并运行宿主端到端测试：
+./scripts/build_windows.sh --test
+# 产物位于 build/windows/dist/（含 ZhuoInputSetup-x64.exe、zhuo_tip64.dll、zhuo_tip32.dll、zhuo_tip_arm64.dll、ZhuoBroker.exe）
+```
+
+在原生 Windows PowerShell 上可直接运行：
+
+```powershell
+.\scripts\build_windows.ps1 -RunTests -BuildInstaller
+.\scripts\install_windows.ps1
+```
 
 ## 截图（仿微信）
 

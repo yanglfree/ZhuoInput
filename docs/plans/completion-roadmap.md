@@ -329,7 +329,7 @@ Rust 单测从 45（18:00 复测；初版 30）提升到 ≥ 120，覆盖核心�
 
 ---
 
-## WP7 — Windows TSF MVP (`blocked`: 宿主机无 MSVC/WinSDK, Cyclar `ZIME-10`)
+## WP7 — Windows TSF MVP (`partial`: 代码实现与三架构交叉编译 + 宿主 E2E 已完成, Cyclar `ZIME-10`)
 
 **Cyclar：需要**（Issue 标题建议：「Windows TSF 输入法最小可用版本」）
 
@@ -337,7 +337,7 @@ Rust 单测从 45（18:00 复测；初版 30）提升到 ≥ 120，覆盖核心�
 按 `docs/platforms/windows-tsf.md` 的双进程设计，实现可注册、可在记事本中输入中文的最小版本。
 
 ### 前置条件
-需要 Windows 10/11 主机或 GitHub Actions `windows-latest` runner（MSVC + CMake + Rust `x86_64-pc-windows-msvc`）。macOS 上无法完成；**无 Windows 环境时以 `blocked` 回报**，或先只交付「CI 可编译」子目标。
+需要 Windows 10/11 主机或 GitHub Actions `windows-latest` runner 完成最终真机/Win32 运行态回归；在 macOS 上可通过 `clang-cl` + `lld-link` + `xwin` + `makensis` 完成全架构交叉编译、PE/静态 CRT/COM 导出检查与 `zhuo_win_host_tests` E2E 测试。
 
 ### 分阶段
 1. **M1 可编译**：补齐 `ZhuoTextService.cpp`（`ITfTextInputProcessorEx`、`ITfKeyEventSink`、`ITfCompositionSink`）、`DllMain`/`DllRegisterServer`、类工厂；`ZhuoBroker.exe` 命名管道服务端链接 `zhuo_ffi`；新增 `.github/workflows/windows.yml` 编译通过。

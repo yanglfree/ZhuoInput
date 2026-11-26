@@ -1,0 +1,91 @@
+name: Windows TSF Build & Test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "platforms/windows/**"
+      - "scripts/build_windows.ps1"
+      - "scripts/generate_windows_assets.py"
+      - ".github/workflows/windows.yml"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "platforms/windows/**"
+      - "scripts/build_windows.ps1"
+      - "scripts/generate_windows_assets.py"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+jobs:
+  windows-x64-x86-arm64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (1.94.0 + MSVC targets)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc,aarch64-pc-windows-msvc
+
+      - name: Run Rust workspace unit tests
+        run: cargo test --workspace
+
+      - name: Build seed system.zdict for CI tests
+        run: |
+          New-Item -ItemType Directory -Force -Path data/compiled | Out-Null
+          cargo run --release -p zhuo-cli -- build-dict `
+            --out data/compiled/system.zdict `
+            --tsv data/seed/seed_chars_words.tsv `
+            --bigrams data/seed/bigrams.tsv `
+            --s2t-phrases data/seed/s2t_phrases.tsv
+
+      - name: Generate deterministic Windows assets
+        run: python scripts/generate_windows_assets.py platforms/windows/resources/zhuo.ico
+
+      - name: Build Rust FFI & CLI (x64 & arm64) with static CRT
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          cargo build --release --target x86_64-pc-windows-msvc -p zhuo-ffi -p zhuo-cli
+          cargo build --release --target aarch64-pc-windows-msvc -p zhuo-ffi
+
+      - name: Build & test x64 (zhuo_tip64.dll, ZhuoBroker.exe, ZhuoWinTests.exe)
+        run: |
+          cmake -S platforms/windows -B build/windows/x64 -A x64 `
+            -DZHUO_WIN_ARCH=x64 -DZHUO_BUILD_TIP=ON -DZHUO_BUILD_BROKER=ON `
+            -DZHUO_FFI_LIB="$PWD/target/x86_64-pc-windows-msvc/release/zhuo_ffi.lib"
+          cmake --build build/windows/x64 --config Release
+          ./build/windows/x64/Release/ZhuoWinTests.exe --dict data/compiled/system.zdict
+
+      - name: Build x86 WoW64 (zhuo_tip32.dll) & ARM64 (zhuo_tip_arm64.dll, ZhuoBroker.exe)
+        run: |
+          cmake -S platforms/windows -B build/windows/x86 -A Win32 `
+            -DZHUO_WIN_ARCH=x86 -DZHUO_BUILD_TIP=ON -DZHUO_BUILD_BROKER=OFF
+          cmake --build build/windows/x86 --config Release
+
+          cmake -S platforms/windows -B build/windows/arm64 -A ARM64 `
+            -DZHUO_WIN_ARCH=arm64 -DZHUO_BUILD_TIP=ON -DZHUO_BUILD_BROKER=ON `
+            -DZHUO_FFI_LIB="$PWD/target/aarch64-pc-windows-msvc/release/zhuo_ffi.lib"
+          cmake --build build/windows/arm64 --config Release
+
+      - name: Package NSIS installer (ZhuoInputSetup-x64.exe)
+        run: |
+          New-Item -ItemType Directory -Force -Path build/windows/dist | Out-Null
+          Copy-Item build/windows/x64/Release/ZhuoBroker.exe build/windows/dist/
+          Copy-Item build/windows/x64/Release/zhuo_tip64.dll build/windows/dist/
+          Copy-Item build/windows/x86/Release/zhuo_tip32.dll build/windows/dist/
+          Copy-Item target/x86_64-pc-windows-msvc/release/zhuo-cli.exe build/windows/dist/
+          Copy-Item data/compiled/system.zdict build/windows/dist/
+          makensis /DDIST_DIR=build/windows/dist /DOUT_FILE=build/windows/dist/ZhuoInputSetup-x64.exe platforms/windows/installer/ZhuoInput.nsi
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhuoinput-windows
+          path: |
+            build/windows/dist/ZhuoInputSetup-x64.exe
+            build/windows/arm64/Release/zhuo_tip_arm64.dll
+            build/windows/arm64/Release/ZhuoBroker.exe

@@ -5,7 +5,7 @@
 | 平台 | 系统框架 | 进程与集成形态 | Rust 编译目标 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
 | **macOS** | `InputMethodKit` + AppKit `NSPanel` + SwiftUI | 单进程 `ZhuoInput.app` (`~/Library/Input Methods`) | `aarch64-apple-darwin` / `x86_64-apple-darwin` | **Phase 1 生产落地** |
-| **Windows** | `TSF` (`ITfTextInputProcessorEx`) + Direct2D | 双进程 `zhuo_tip.dll` + `ZhuoBroker.exe` | `x86_64-pc-windows-msvc` / `i686` / `aarch64` | **Phase 2 架构与脚手架就绪** |
+| **Windows** | `TSF` (`ITfTextInputProcessorEx`) + Direct2D | 双进程 `zhuo_tip*.dll` + `ZhuoBroker.exe` | `x86_64-pc-windows-msvc` / `aarch64` (+ `x86` WoW64 TIP) | **Phase 2 完整实现（已交叉编译 `x64`/`x86`/`ARM64` + 宿主 E2E 通过，待真机回归）** |
 | **HarmonyOS NEXT** | `@kit.IMEKit` (`InputMethodExtensionAbility`) + ArkUI | Stage Extension + `libzhuo_napi.so` | `aarch64-unknown-linux-ohos` | **Phase 2 架构与脚手架就绪** |
 | **iOS / iPadOS** | `UIInputViewController` (App Extension) | App Group 共享只读 `system.zdict` `mmap` | `aarch64-apple-ios` | **Phase 3 规划** |
 | **Android** | `InputMethodService` + Jetpack Compose / Canvas | `libzhuo_jni.so` JNI 桥接 `zhuo-ffi` | `aarch64-linux-android` | **Phase 3 规划** |

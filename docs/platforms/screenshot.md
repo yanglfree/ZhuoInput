@@ -167,9 +167,7 @@ Manual QA (requires Screen Recording):
 
 ## 9. Platform parity (not implemented yet)
 
-- **Windows**: `RegisterHotKey` + `BitBlt`/Windows.Graphics.Capture, a layered
-  `WS_EX_LAYERED | WS_EX_TOOLWINDOW` overlay, WIC PNG encoding. The same selection /
-  annotation model can be ported.
+- **Windows**：已实现于 `platforms/windows/src/broker/ScreenshotOverlay.cpp` 与 `src/core/ZhuoScreenshotCore.cpp`（`RegisterHotKey` + 冲突自动回退、`BitBlt(CAPTUREBLT)` 虚拟屏懒采集、`EnumWindows` + `DwmGetWindowAttribute` 窗口捕捉、Direct2D 全屏遮罩与 6 种标注、WIC PNG 编码、`CF_DIBV5` + `"PNG"` 剪贴板写入及 `GetSaveFileNameW` 保存，结束后立即释放截图位图）。
 - **HarmonyOS NEXT**: IME extensions cannot freely capture the screen; the planned path
   is an explicit user consent flow with `@ohos.screenshot` / `photoAccessHelper` and an
   in-IME overlay, or deferring to the system screenshot tool. Track separately.

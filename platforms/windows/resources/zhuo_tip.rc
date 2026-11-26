@@ -1,0 +1,32 @@
+#include <windows.h>
+#include "resource.h"
+
+IDI_ZHUO_APP ICON "zhuo.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,1,0,0
+ PRODUCTVERSION 0,1,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x2L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName", "YouDroid"
+            VALUE "FileDescription", "ZhuoInput TSF Text Input Processor"
+            VALUE "FileVersion", "0.1.0.0"
+            VALUE "InternalName", "zhuo_tip.dll"
+            VALUE "OriginalFilename", "zhuo_tip.dll"
+            VALUE "ProductName", "ZhuoInput"
+            VALUE "ProductVersion", "0.1.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

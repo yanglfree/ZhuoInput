@@ -18,7 +18,7 @@ ZhuoInput is a fast, local-first, cross-platform Chinese Pinyin Input Method Eng
 - `crates/zhuo-ffi`: Panic-safe C-ABI (`include/zhuo_ffi.h`, `include/module.modulemap`) with per-session scratch arena for zero-alloc keystroke hot paths.
 - `crates/zhuo-cli`: Dictionary compiler (`build-dict`), `.scel` importer (`import-scel`), interactive query (`query`), and corpus + latency evaluator (`eval`).
 - `platforms/macos`: Native Swift 6 `InputMethodKit` client (`ZhuoInput.app`), vibrancy `NSPanel` candidate bar, status HUD, SwiftUI Preferences window, WeChat-style screenshot overlay (selection / annotation / clipboard / PNG export / Carbon global hotkey), and `ZhuoInputTests`.
-- `platforms/windows`: Synchronized Windows TSF (Text Services Framework) out-of-process broker + COM TIP C++20 scaffold & CMake build.
+- `platforms/windows`: Windows 10/11 two-process TSF client (`zhuo_tip64.dll`/`zhuo_tip32.dll`/`zhuo_tip_arm64.dll` stateless COM TIP + `ZhuoBroker.exe` AppContainer-safe Named Pipe host, Direct2D/DirectWrite candidate/HUD UI, 7-tab Preferences, WeChat-style screenshot, `ZhuoWinTests.exe`, `zhuo_win_host_tests`, and NSIS installer `ZhuoInput.nsi`).
 - `platforms/harmonyos`: Synchronized HarmonyOS NEXT Stage-model `@kit.IMEKit` (`InputMethodExtensionAbility`) + N-API C++ bridge + ArkTS 2-in-1 / touch keyboard scaffold.
 - `data/seed`: Tracked seed lexicon, bigrams, OpenCC phrase disambiguations, default custom phrases, and golden evaluation corpus.
 - `scripts`: Asset generation, upstream dictionary fetch/build, macOS build/test, and safe user-local installation.
@@ -34,8 +34,11 @@ ZhuoInput is a fast, local-first, cross-platform Chinese Pinyin Input Method Eng
    - `./scripts/build_macos.sh --test` (runs `cargo build --release -p zhuo-ffi`, generates `.xcodeproj` via `xcodegen`, runs `ZhuoInputTests`, builds Release `ZhuoInput.app`, verifies `plutil -lint` and `codesign --verify --deep --strict`).
    - `./scripts/install_macos.sh` installs ONLY to `~/Library/Input Methods/ZhuoInput.app` and registers via `TISRegisterInputSource`.
    - **CRITICAL SAFETY RULE**: NEVER modify, move, or delete `/Library/Input Methods/SogouInput.app`.
-4. **HarmonyOS Build Rule**:
+4. **Windows Build & Verification**:
+   - `./scripts/build_windows.sh --test` (runs `zhuo_win_host_tests` against `libzhuo_ffi.a` + `system.zdict`, cross-compiles `x64`/`x86`/`arm64` via `clang-cl` + `lld-link` + `xwin`, verifies PE machine/static-CRT/undecorated COM exports, and builds `ZhuoInputSetup-x64.exe` via `makensis`).
+   - Native Windows: `.\scripts\build_windows.ps1 -RunTests -BuildInstaller` and `.\scripts\install_windows.ps1`.
+5. **HarmonyOS Build Rule**:
    - Always use `hvigorw assembleHap`. NEVER use `./hvigorw --mode module -p product=default assembleHap`.
    - HarmonyOS ArkTS code must conform strictly to `harmony-develop` and pass `harmony-review` with 0 P0 and 0 P1 issues.
-5. **Cyclar Tracking**:
+6. **Cyclar Tracking**:
    - All product/requirement changes are tracked in Cyclar project `ZIME` (`卓输入法 (ZhuoInput)`).
