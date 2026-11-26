@@ -1,0 +1,39 @@
+{
+  "system_entries": 552266,
+  "system_bigrams": 119,
+  "latency_methodology": "keystroke-progressive",
+  "corpora": [
+    {
+      "corpus": "data/eval/dev.tsv",
+      "cases": 302,
+      "keystrokes": 8218,
+      "top1_hits": 159,
+      "top3_hits": 159,
+      "top5_hits": 159,
+      "top1_pct": 52.64900662251656,
+      "top3_pct": 52.64900662251656,
+      "top5_pct": 52.64900662251656,
+      "p50_us": 224.792,
+      "p95_us": 592.958,
+      "p99_us": 819.875,
+      "english_interference_empty_pct": 0.0,
+      "english_interference_200_pct": 0.0
+    },
+    {
+      "corpus": "data/eval/test.tsv",
+      "cases": 503,
+      "keystrokes": 14890,
+      "top1_hits": 185,
+      "top3_hits": 185,
+      "top5_hits": 185,
+      "top1_pct": 36.779324055666,
+      "top3_pct": 36.779324055666,
+      "top5_pct": 36.779324055666,
+      "p50_us": 246.291,
+      "p95_us": 721.25,
+      "p99_us": 948.5,
+      "english_interference_empty_pct": 0.0,
+      "english_interference_200_pct": 0.0
+    }
+  ]
+}

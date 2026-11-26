@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+serde.workspace = true
 serde_json.workspace = true
 zhuo-core = { path = "../zhuo-core" }
 zhuo-dict = { path = "../zhuo-dict" }

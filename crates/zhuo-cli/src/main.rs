@@ -1,9 +1,10 @@
+use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use zhuo_core::{EngineConfig, LatticeDecoder};
+use zhuo_core::{CandidateSource, EngineConfig, LatticeDecoder};
 use zhuo_dict::{
     parse_bigrams, parse_rime_yaml, parse_s2t_chars, parse_s2t_phrases, parse_scel_bytes,
     parse_sogou_userdict_words, parse_tsv_entries, DictBuilder, SystemDict,
@@ -37,7 +38,7 @@ fn print_usage() {
     eprintln!("  zhuo-cli import-scel <input.scel> [--out-tsv <out.tsv>]");
     eprintln!("  zhuo-cli import-sogou-udict <input.bin> --dict <system.zdict> [--out-tsv <out.tsv>] [--user-lexicon <dir>] [--min-chars <n>] [--max-chars <n>] [--weight <n>]");
     eprintln!("  zhuo-cli query --dict <system.zdict> [--user-lexicon <dir>] <pinyin>");
-    eprintln!("  zhuo-cli eval --dict <system.zdict> [--corpus <golden.tsv>]");
+    eprintln!("  zhuo-cli eval --dict <system.zdict> [--corpus <file> ...] [--json <out.json>] [--max-misses <n>] [--quiet-misses]");
 }
 
 fn cmd_build_dict(args: &[String]) {
@@ -458,9 +459,108 @@ fn cmd_query(args: &[String]) {
     }
 }
 
+#[derive(Serialize)]
+struct EvalMissRecord {
+    pinyin: String,
+    expected: String,
+    got: String,
+    rank: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct EvalCorpusReport {
+    corpus: String,
+    cases: usize,
+    keystrokes: usize,
+    top1_hits: usize,
+    top3_hits: usize,
+    top5_hits: usize,
+    top1_pct: f64,
+    top3_pct: f64,
+    top5_pct: f64,
+    p50_us: f64,
+    p95_us: f64,
+    p99_us: f64,
+    english_interference_empty_pct: f64,
+    english_interference_200_pct: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    misses: Option<Vec<EvalMissRecord>>,
+}
+
+#[derive(Serialize)]
+struct EvalJsonOutput {
+    system_entries: u32,
+    system_bigrams: u32,
+    latency_methodology: &'static str,
+    corpora: Vec<EvalCorpusReport>,
+}
+
+const COMMON_200_ENGLISH_WORDS: [&str; 200] = [
+    "he", "me", "an", "in", "on", "we", "do", "go", "no", "so",
+    "to", "by", "my", "up", "as", "at", "is", "it", "of", "or",
+    "be", "if", "man", "men", "pan", "pen", "pin", "fan", "sun", "win",
+    "wan", "can", "dan", "han", "lan", "min", "ran", "ren", "san", "sen",
+    "tan", "ten", "wen", "yan", "ban", "bin", "bun", "din", "don", "dun",
+    "fun", "gan", "gen", "gin", "gun", "hen", "jin", "ken", "kin", "len",
+    "lin", "lun", "nan", "non", "nun", "pun", "run", "sin", "son", "tin",
+    "ton", "van", "zen", "zone", "window", "windows", "hello", "world", "github", "python",
+    "rust", "swift", "linux", "macos", "docker", "server", "client", "config", "debug", "build",
+    "release", "version", "update", "status", "error", "index", "cache", "token", "query", "table",
+    "field", "value", "input", "output", "format", "string", "number", "array", "object", "struct",
+    "module", "import", "export", "commit", "branch", "merge", "issue", "review", "report", "memory",
+    "thread", "async", "await", "stream", "buffer", "socket", "packet", "header", "footer", "button",
+    "dialog", "screen", "cursor", "layout", "render", "widget", "theme", "color", "image", "audio",
+    "video", "search", "filter", "sorted", "random", "secure", "policy", "access", "admin", "login",
+    "logout", "signup", "profile", "option", "select", "delete", "create", "remove", "rename", "backup",
+    "restore", "verify", "launch", "reboot", "desktop", "mobile", "tablet", "laptop", "kernel", "driver",
+    "engine", "plugin", "script", "binary", "static", "shared", "global", "public", "private", "helper",
+    "worker", "logger", "metric", "budget", "target", "device", "record", "result", "detail", "summary",
+    "manual", "notice", "folder", "upload", "domain", "studio", "vscode", "xcode", "chrome", "safari",
+];
+
+fn percentile(sorted: &[f64], pct: usize) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted.len().saturating_sub(1)) * pct) / 100;
+    sorted[idx]
+}
+
+fn load_eval_cases(path: &Path) -> Vec<(String, String)> {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| {
+        if path == Path::new("data/seed/golden_sentences.tsv") {
+            fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/seed/golden_sentences.tsv"),
+            )
+            .expect("missing golden corpus")
+        } else {
+            panic!("failed to read corpus {}: {e}", path.display());
+        }
+    });
+    let mut cases = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((py, exp)) = trimmed.split_once('\t') {
+            let py = py.trim();
+            let exp = exp.trim();
+            if !py.is_empty() && !exp.is_empty() {
+                cases.push((py.to_string(), exp.to_string()));
+            }
+        }
+    }
+    cases
+}
+
 fn cmd_eval(args: &[String]) {
     let mut dict_path: Option<PathBuf> = None;
-    let mut corpus_path = PathBuf::from("data/seed/golden_sentences.tsv");
+    let mut corpus_paths: Vec<PathBuf> = Vec::new();
+    let mut json_out: Option<PathBuf> = None;
+    let mut max_misses: usize = 15;
+    let mut quiet_misses = false;
+
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -469,94 +569,228 @@ fn cmd_eval(args: &[String]) {
                 i += 2;
             }
             "--corpus" if i + 1 < args.len() => {
-                corpus_path = PathBuf::from(&args[i + 1]);
+                corpus_paths.push(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
-            _ => i += 1,
+            "--json" if i + 1 < args.len() => {
+                json_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--max-misses" if i + 1 < args.len() => {
+                max_misses = args[i + 1].parse().expect("--max-misses expects integer");
+                i += 2;
+            }
+            "--quiet-misses" => {
+                quiet_misses = true;
+                i += 1;
+            }
+            other => {
+                eprintln!("Unknown eval argument: {other}");
+                std::process::exit(1);
+            }
         }
+    }
+
+    if corpus_paths.is_empty() {
+        corpus_paths.push(PathBuf::from("data/seed/golden_sentences.tsv"));
     }
 
     let dpath = dict_path.expect("--dict required");
     let dict = SystemDict::open_mmap(&dpath).expect("open dict");
-    let user = UserLexicon::in_memory();
+    let empty_user = UserLexicon::in_memory();
+    let mut eng200_user = UserLexicon::in_memory();
+    for (idx, word) in COMMON_200_ENGLISH_WORDS.iter().enumerate() {
+        eng200_user.record_english_commit(word, 1_764_040_000_000 + (idx as u64) * 100);
+    }
     let cfg = EngineConfig::default();
-
-    let corpus_text = fs::read_to_string(&corpus_path).unwrap_or_else(|_| {
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/seed/golden_sentences.tsv"))
-            .expect("missing golden corpus")
-    });
-
-    let mut cases = Vec::new();
-    for line in corpus_text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((py, exp)) = trimmed.split_once('\t') {
-            cases.push((py.trim().to_string(), exp.trim().to_string()));
-        }
-    }
-
-    let mut top1 = 0usize;
-    let mut top3 = 0usize;
-    let mut misses = Vec::new();
-
-    for (py, exp) in &cases {
-        let out = LatticeDecoder::decode(py, None, &dict, &user, &cfg, 1_764_050_000_000, 480, false);
-        let pos = out.candidates.iter().position(|c| c.text == *exp);
-        if pos == Some(0) {
-            top1 += 1;
-            top3 += 1;
-        } else if pos.is_some_and(|p| p < 3) {
-            top3 += 1;
-        } else {
-            let got = out.candidates.first().map(|c| c.text.as_str()).unwrap_or("<none>");
-            misses.push(format!("{py} => expected '{exp}', got '{got}' (pos={pos:?})"));
-        }
-    }
-
-    // Latency microbenchmark across 2,000 decodes of realistic inputs
-    let bench_inputs = [
-        "nihao",
-        "jintiantianqizhenbucuo",
-        "womenyiqixiedaima",
-        "rengongzhinengdamoxing",
-        "xian",
-        "zhonghuarenmingongheguo",
-        "sgsrf",
-        "caozuoxitongjiagousheji",
-    ];
-    let mut samples_us = Vec::with_capacity(2000);
-    for round in 0..250 {
-        for inp in &bench_inputs {
-            // simulate progressive keystrokes too
-            let slice_len = (round % inp.len()) + 1;
-            let s = &inp[..slice_len];
-            let t0 = Instant::now();
-            let _ = LatticeDecoder::decode(s, None, &dict, &user, &cfg, 1_764_050_000_000, 480, false);
-            samples_us.push(t0.elapsed().as_nanos() as f64 / 1000.0);
-        }
-    }
-    samples_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let p50 = samples_us[samples_us.len() / 2];
-    let p99 = samples_us[(samples_us.len() * 99) / 100];
-
-    let total = cases.len().max(1);
-    let top1_pct = (top1 as f64 / total as f64) * 100.0;
-    let top3_pct = (top3 as f64 / total as f64) * 100.0;
 
     println!("=== ZhuoInput Dictionary & Decoder Evaluation ===");
     println!("SystemDict entries : {}", dict.entry_count());
     println!("SystemDict bigrams : {}", dict.bigram_count());
-    println!("Golden cases       : {}", cases.len());
-    println!("Top-1 accuracy     : {top1}/{total} ({top1_pct:.2}%)");
-    println!("Top-3 accuracy     : {top3}/{total} ({top3_pct:.2}%)");
-    println!("Latency P50        : {p50:.1} us ({:.3} ms)", p50 / 1000.0);
-    println!("Latency P99        : {p99:.1} us ({:.3} ms)", p99 / 1000.0);
-    if !misses.is_empty() {
-        println!("Misses ({}):", misses.len());
-        for m in misses.iter().take(15) {
-            println!("  - {m}");
+    println!("Latency method     : keystroke-progressive (per-prefix decode)");
+
+    let mut reports = Vec::with_capacity(corpus_paths.len());
+    for corpus_path in &corpus_paths {
+        let cases = load_eval_cases(corpus_path);
+        let total = cases.len().max(1);
+        let mut top1 = 0usize;
+        let mut top3 = 0usize;
+        let mut top5 = 0usize;
+        let mut eng_empty_hits = 0usize;
+        let mut eng_200_hits = 0usize;
+        let mut misses: Vec<EvalMissRecord> = Vec::new();
+
+        for (py, exp) in &cases {
+            let out = LatticeDecoder::decode(
+                py,
+                None,
+                &dict,
+                &empty_user,
+                &cfg,
+                1_764_050_000_000,
+                480,
+                false,
+            );
+            if out
+                .candidates
+                .first()
+                .is_some_and(|c| c.source == CandidateSource::RawAscii)
+            {
+                eng_empty_hits += 1;
+            }
+            let pos = out.candidates.iter().position(|c| c.text == *exp);
+            match pos {
+                Some(0) => {
+                    top1 += 1;
+                    top3 += 1;
+                    top5 += 1;
+                }
+                Some(p) if p < 3 => {
+                    top3 += 1;
+                    top5 += 1;
+                }
+                Some(p) if p < 5 => {
+                    top5 += 1;
+                }
+                _ => {}
+            }
+            if pos != Some(0) && !quiet_misses {
+                let got = out
+                    .candidates
+                    .first()
+                    .map(|c| c.text.as_str())
+                    .unwrap_or("<none>")
+                    .to_string();
+                misses.push(EvalMissRecord {
+                    pinyin: py.clone(),
+                    expected: exp.clone(),
+                    got,
+                    rank: pos.map(|p| p + 1),
+                });
+            }
+
+            let out200 = LatticeDecoder::decode(
+                py,
+                None,
+                &dict,
+                &eng200_user,
+                &cfg,
+                1_764_050_000_000,
+                480,
+                false,
+            );
+            if out200
+                .candidates
+                .first()
+                .is_some_and(|c| c.source == CandidateSource::RawAscii)
+            {
+                eng_200_hits += 1;
+            }
         }
+
+        // Warmup before keystroke-progressive latency timing
+        for (py, _) in cases.iter().take(20) {
+            for end in 1..=py.len() {
+                if py.is_char_boundary(end) {
+                    let _ = LatticeDecoder::decode(
+                        &py[..end],
+                        None,
+                        &dict,
+                        &empty_user,
+                        &cfg,
+                        1_764_050_000_000,
+                        480,
+                        false,
+                    );
+                }
+            }
+        }
+
+        let mut samples_us = Vec::with_capacity(cases.len() * 24);
+        for (py, _) in &cases {
+            for end in 1..=py.len() {
+                if !py.is_char_boundary(end) {
+                    continue;
+                }
+                let prefix = &py[..end];
+                let t0 = Instant::now();
+                let _ = LatticeDecoder::decode(
+                    prefix,
+                    None,
+                    &dict,
+                    &empty_user,
+                    &cfg,
+                    1_764_050_000_000,
+                    480,
+                    false,
+                );
+                samples_us.push(t0.elapsed().as_nanos() as f64 / 1000.0);
+            }
+        }
+        samples_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let p50 = percentile(&samples_us, 50);
+        let p95 = percentile(&samples_us, 95);
+        let p99 = percentile(&samples_us, 99);
+
+        let top1_pct = (top1 as f64 / total as f64) * 100.0;
+        let top3_pct = (top3 as f64 / total as f64) * 100.0;
+        let top5_pct = (top5 as f64 / total as f64) * 100.0;
+        let eng_empty_pct = (eng_empty_hits as f64 / total as f64) * 100.0;
+        let eng_200_pct = (eng_200_hits as f64 / total as f64) * 100.0;
+
+        println!("\n--- Corpus: {} ---", corpus_path.display());
+        println!("Cases              : {} (keystrokes: {})", cases.len(), samples_us.len());
+        println!("Top-1 accuracy     : {top1}/{total} ({top1_pct:.2}%)");
+        println!("Top-3 accuracy     : {top3}/{total} ({top3_pct:.2}%)");
+        println!("Top-5 accuracy     : {top5}/{total} ({top5_pct:.2}%)");
+        println!("Latency P50        : {p50:.1} us ({:.3} ms)", p50 / 1000.0);
+        println!("Latency P95        : {p95:.1} us ({:.3} ms)", p95 / 1000.0);
+        println!("Latency P99        : {p99:.1} us ({:.3} ms)", p99 / 1000.0);
+        println!(
+            "English interfer.  : empty={eng_empty_hits}/{total} ({eng_empty_pct:.2}%), 200-words={eng_200_hits}/{total} ({eng_200_pct:.2}%)"
+        );
+
+        if !quiet_misses && !misses.is_empty() && max_misses > 0 {
+            println!("Misses (non-Top-1, {} total):", misses.len());
+            for m in misses.iter().take(max_misses) {
+                println!(
+                    "  - {} => expected '{}', got '{}' (rank={:?})",
+                    m.pinyin, m.expected, m.got, m.rank
+                );
+            }
+        }
+
+        reports.push(EvalCorpusReport {
+            corpus: corpus_path.display().to_string(),
+            cases: cases.len(),
+            keystrokes: samples_us.len(),
+            top1_hits: top1,
+            top3_hits: top3,
+            top5_hits: top5,
+            top1_pct,
+            top3_pct,
+            top5_pct,
+            p50_us: p50,
+            p95_us: p95,
+            p99_us: p99,
+            english_interference_empty_pct: eng_empty_pct,
+            english_interference_200_pct: eng_200_pct,
+            misses: if quiet_misses { None } else { Some(misses) },
+        });
+    }
+
+    if let Some(out_path) = json_out {
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).expect("create json output parent dir");
+        }
+        let payload = EvalJsonOutput {
+            system_entries: dict.entry_count(),
+            system_bigrams: dict.bigram_count(),
+            latency_methodology: "keystroke-progressive",
+            corpora: reports,
+        };
+        let text = serde_json::to_string_pretty(&payload).expect("serialize eval json");
+        fs::write(&out_path, text).expect("write eval json");
+        println!("\n[eval] wrote JSON report to {}", out_path.display());
     }
 }
