@@ -1,4 +1,6 @@
-use crate::config::{CharsetMode, EngineConfig, InputMode, PunctuationMode, ShiftToggleAction};
+use crate::config::{
+    ArrowKeysMode, CharsetMode, EngineConfig, InputMode, PunctuationMode, ShiftToggleAction,
+};
 use crate::decoder::{Candidate, CandidateSource, LatticeDecoder};
 use crate::keymap::{KeyCode, KeyEvent, KeyEventKind, Modifiers};
 use crate::punctuation::PunctuationState;
@@ -18,7 +20,7 @@ use zhuo_dict::{
     import_auto_file, parse_custom_phrases, DictError, ImportedLexicon, SystemDict, UserLexicon,
     UserLexiconStats,
 };
-use zhuo_pinyin::{format_preedit_with_apostrophes, SyllableId};
+use zhuo_pinyin::SyllableId;
 
 #[derive(Debug, Clone)]
 pub struct CandidateView {
@@ -205,6 +207,7 @@ pub struct InputSession {
     engine: Arc<ZhuoEngineCore>,
     input_mode: InputMode,
     raw_input: String,
+    caret: usize,
     locked_segments: Vec<LockedSegment>,
     candidates: Vec<Candidate>,
     best_boundaries: Vec<(u16, u16)>,
@@ -226,6 +229,7 @@ impl InputSession {
             engine,
             input_mode: InputMode::Chinese,
             raw_input: String::new(),
+            caret: 0,
             locked_segments: Vec::new(),
             candidates: Vec::new(),
             best_boundaries: Vec::new(),
@@ -283,10 +287,92 @@ impl InputSession {
 
     pub fn reset_composition(&mut self) {
         self.raw_input.clear();
+        self.caret = 0;
         self.locked_segments.clear();
         self.candidates.clear();
         self.best_boundaries.clear();
         self.highlighted = 0;
+    }
+
+    fn clamp_caret(&mut self) {
+        self.caret = self.caret.min(self.raw_input.len());
+        while self.caret > 0 && !self.raw_input.is_char_boundary(self.caret) {
+            self.caret -= 1;
+        }
+    }
+
+    fn insert_raw_char(&mut self, ch: char) {
+        self.clamp_caret();
+        self.raw_input.insert(self.caret, ch);
+        self.caret += ch.len_utf8();
+    }
+
+    fn move_caret_char_left(&mut self) {
+        self.clamp_caret();
+        if self.caret > 0 {
+            let mut prev = self.caret - 1;
+            while prev > 0 && !self.raw_input.is_char_boundary(prev) {
+                prev -= 1;
+            }
+            self.caret = prev;
+        }
+    }
+
+    fn move_caret_char_right(&mut self) {
+        self.clamp_caret();
+        if self.caret < self.raw_input.len() {
+            let mut next = self.caret + 1;
+            while next < self.raw_input.len() && !self.raw_input.is_char_boundary(next) {
+                next += 1;
+            }
+            self.caret = next;
+        }
+    }
+
+    fn syllable_caret_stops(&self, is_shuangpin: bool) -> Vec<usize> {
+        let len = self.raw_input.len();
+        let mut stops = Vec::with_capacity(self.best_boundaries.len() * 2 + 2);
+        stops.push(0);
+        if !is_shuangpin && !self.is_v_mode_active() {
+            for &(s, e) in &self.best_boundaries {
+                let s = (s as usize).min(len);
+                let e = (e as usize).min(len);
+                if self.raw_input.is_char_boundary(s) {
+                    stops.push(s);
+                }
+                if self.raw_input.is_char_boundary(e) {
+                    stops.push(e);
+                }
+            }
+        }
+        stops.push(len);
+        stops.sort_unstable();
+        stops.dedup();
+        stops
+    }
+
+    fn move_caret_syllable_left(&mut self, is_shuangpin: bool) {
+        self.clamp_caret();
+        let stops = self.syllable_caret_stops(is_shuangpin);
+        if stops.len() > 2 {
+            if let Some(target) = stops.iter().copied().rev().find(|&s| s < self.caret) {
+                self.caret = target;
+            }
+        } else {
+            self.move_caret_char_left();
+        }
+    }
+
+    fn move_caret_syllable_right(&mut self, is_shuangpin: bool) {
+        self.clamp_caret();
+        let stops = self.syllable_caret_stops(is_shuangpin);
+        if stops.len() > 2 {
+            if let Some(target) = stops.iter().copied().find(|&s| s > self.caret) {
+                self.caret = target;
+            }
+        } else {
+            self.move_caret_char_right();
+        }
     }
 
     fn flush_composition_raw(&mut self) -> Option<String> {
@@ -540,6 +626,23 @@ impl InputSession {
             }
         }
 
+        // Option+Left / Option+Right: single-letter caret navigation in both ArrowKeysModes
+        if !self.is_empty()
+            && self.input_mode == InputMode::Chinese
+            && event.modifiers.contains(Modifiers::ALT)
+            && !event
+                .modifiers
+                .intersects(Modifiers::CONTROL | Modifiers::META)
+            && matches!(event.key, KeyCode::Left | KeyCode::Right)
+        {
+            match event.key {
+                KeyCode::Left => self.move_caret_char_left(),
+                KeyCode::Right => self.move_caret_char_right(),
+                _ => {}
+            }
+            return self.build_outcome(true, None, None);
+        }
+
         // Pass through any non-Shift modifier combos (Cmd+C, Ctrl+A, etc.)
         if event
             .modifiers
@@ -597,7 +700,7 @@ impl InputSession {
 
                 if is_pinyin_start {
                     // Uppercase first letter with Shift held -> check if direct ASCII or v-mode
-                    self.raw_input.push(ch);
+                    self.insert_raw_char(ch);
                     self.redecode();
                     return self.build_outcome(true, None, None);
                 }
@@ -631,16 +734,38 @@ impl InputSession {
                 if self.raw_input.len() <= 1 && self.locked_segments.is_empty() && !self.is_empty() {
                     self.note_rejected_composition();
                 }
-                if !self.raw_input.is_empty() {
-                    self.raw_input.pop();
+                self.clamp_caret();
+                if self.caret > 0 {
+                    let mut prev = self.caret - 1;
+                    while prev > 0 && !self.raw_input.is_char_boundary(prev) {
+                        prev -= 1;
+                    }
+                    self.raw_input.remove(prev);
+                    self.caret = prev;
                     if self.raw_input.is_empty() && !self.locked_segments.is_empty() {
                         // Unlock last progressive segment back into raw_input
                         if let Some(seg) = self.locked_segments.pop() {
                             self.raw_input = seg.raw_slice;
+                            self.caret = self.raw_input.len();
                         }
                     }
                 } else if let Some(seg) = self.locked_segments.pop() {
-                    self.raw_input = seg.raw_slice;
+                    let tail = std::mem::take(&mut self.raw_input);
+                    let unlocked_len = seg.raw_slice.len();
+                    self.raw_input = format!("{}{}", seg.raw_slice, tail);
+                    self.caret = unlocked_len;
+                }
+                if self.is_empty() {
+                    self.reset_composition();
+                } else {
+                    self.redecode();
+                }
+                self.build_outcome(true, None, None)
+            }
+            KeyCode::Delete => {
+                self.clamp_caret();
+                if self.caret < self.raw_input.len() {
+                    self.raw_input.remove(self.caret);
                 }
                 if self.is_empty() {
                     self.reset_composition();
@@ -667,11 +792,35 @@ impl InputSession {
                 self.build_outcome(true, Some(text), None)
             }
             KeyCode::Space => self.commit_candidate_at(self.highlighted),
-            KeyCode::Up | KeyCode::Left => {
+            KeyCode::Home => {
+                self.caret = 0;
+                self.build_outcome(true, None, None)
+            }
+            KeyCode::End => {
+                self.caret = self.raw_input.len();
+                self.build_outcome(true, None, None)
+            }
+            KeyCode::Left => {
+                if cfg.arrow_keys_mode == ArrowKeysMode::PreeditCaret {
+                    self.move_caret_syllable_left(cfg.pinyin_schema.is_shuangpin());
+                } else {
+                    self.highlighted = self.highlighted.saturating_sub(1);
+                }
+                self.build_outcome(true, None, None)
+            }
+            KeyCode::Right => {
+                if cfg.arrow_keys_mode == ArrowKeysMode::PreeditCaret {
+                    self.move_caret_syllable_right(cfg.pinyin_schema.is_shuangpin());
+                } else if self.highlighted + 1 < self.candidates.len() {
+                    self.highlighted += 1;
+                }
+                self.build_outcome(true, None, None)
+            }
+            KeyCode::Up => {
                 self.highlighted = self.highlighted.saturating_sub(1);
                 self.build_outcome(true, None, None)
             }
-            KeyCode::Down | KeyCode::Right | KeyCode::Tab => {
+            KeyCode::Down | KeyCode::Tab => {
                 if self.highlighted + 1 < self.candidates.len() {
                     self.highlighted += 1;
                 }
@@ -684,7 +833,7 @@ impl InputSession {
             KeyCode::Char(ch) if ('1'..='9').contains(&ch) => {
                 // In v-mode, digits belong to the expression/number!
                 if self.is_v_mode_active() {
-                    self.raw_input.push(ch);
+                    self.insert_raw_char(ch);
                     self.redecode();
                     return self.build_outcome(true, None, None);
                 }
@@ -698,7 +847,7 @@ impl InputSession {
             }
             KeyCode::Char(ch) => {
                 if self.is_v_mode_active() && !ch.is_control() {
-                    self.raw_input.push(ch);
+                    self.insert_raw_char(ch);
                     self.redecode();
                     return self.build_outcome(true, None, None);
                 }
@@ -709,7 +858,7 @@ impl InputSession {
                     || (self.is_t9 && (b'2'..=b'9').contains(&(ch as u8)));
 
                 if accepts_pinyin {
-                    self.raw_input.push(ch);
+                    self.insert_raw_char(ch);
                     self.redecode();
                     return self.build_outcome(true, None, None);
                 }
@@ -870,6 +1019,7 @@ impl InputSession {
                 syllables: cand.syllables,
             });
             self.raw_input = remaining;
+            self.caret = self.raw_input.len();
             self.redecode();
             return self.build_outcome(true, None, None);
         }
@@ -954,18 +1104,28 @@ impl InputSession {
         for seg in &self.locked_segments {
             preedit.push_str(&seg.text);
         }
-        if !self.raw_input.is_empty() {
-            if !preedit.is_empty() {
+        let locked_utf16 = preedit.encode_utf16().count();
+        let tail_caret_utf16 = if !self.raw_input.is_empty() {
+            let had_locked = !preedit.is_empty();
+            if had_locked {
                 preedit.push(' ');
             }
-            let formatted_tail = if self.is_v_mode_active() || cfg.pinyin_schema.is_shuangpin() {
-                self.raw_input.clone()
-            } else {
-                format_preedit_with_apostrophes(&self.raw_input, &self.best_boundaries)
-            };
+            let clamped_caret = self.caret.min(self.raw_input.len());
+            let (formatted_tail, caret_in_tail) =
+                if self.is_v_mode_active() || cfg.pinyin_schema.is_shuangpin() {
+                    (
+                        self.raw_input.clone(),
+                        self.raw_input[..clamped_caret].encode_utf16().count(),
+                    )
+                } else {
+                    format_preedit_with_caret(&self.raw_input, &self.best_boundaries, clamped_caret)
+                };
             preedit.push_str(&formatted_tail);
-        }
-        let preedit_caret_utf16 = preedit.encode_utf16().count() as u32;
+            usize::from(had_locked) + caret_in_tail
+        } else {
+            0
+        };
+        let preedit_caret_utf16 = (locked_utf16 + tail_caret_utf16) as u32;
 
         KeyOutcome {
             consumed,
@@ -984,6 +1144,56 @@ impl InputSession {
             hud_badge,
         }
     }
+}
+
+fn format_preedit_with_caret(
+    raw: &str,
+    boundaries: &[(u16, u16)],
+    caret: usize,
+) -> (String, usize) {
+    let caret = caret.min(raw.len());
+    if boundaries.is_empty() {
+        return (raw.to_string(), raw[..caret].encode_utf16().count());
+    }
+    let mut out = String::with_capacity(raw.len() + boundaries.len());
+    let mut last_end = 0usize;
+    let mut caret_utf16: Option<usize> = None;
+
+    let push_slice = |out: &mut String, caret_utf16: &mut Option<usize>, from: usize, to: usize| {
+        if caret_utf16.is_none() && caret >= from && caret < to {
+            *caret_utf16 = Some(out.encode_utf16().count() + raw[from..caret].encode_utf16().count());
+        }
+        out.push_str(&raw[from..to]);
+    };
+
+    for (idx, &(start, end)) in boundaries.iter().enumerate() {
+        let s = start as usize;
+        let e = end as usize;
+        if s > last_end && s <= raw.len() {
+            let gap = &raw[last_end..s];
+            if gap != "'" {
+                push_slice(&mut out, &mut caret_utf16, last_end, s);
+            } else if caret_utf16.is_none() && caret >= last_end && caret < s {
+                caret_utf16 = Some(out.encode_utf16().count());
+            }
+        }
+        if idx > 0 && !out.ends_with('\'') && !out.is_empty() {
+            out.push('\'');
+        }
+        if e <= raw.len() && s < e {
+            push_slice(&mut out, &mut caret_utf16, s, e);
+            last_end = e;
+        }
+    }
+    if last_end < raw.len() {
+        let tail = &raw[last_end..];
+        if tail != "'" && !out.ends_with('\'') && !out.is_empty() {
+            out.push('\'');
+        }
+        push_slice(&mut out, &mut caret_utf16, last_end, raw.len());
+    }
+    let resolved = caret_utf16.unwrap_or_else(|| out.encode_utf16().count());
+    (out, resolved)
 }
 
 #[cfg(test)]
@@ -1744,5 +1954,128 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preedit_caret_navigation_and_mid_string_editing() {
+        let eng = test_engine();
+        let mut s = InputSession::new(Arc::clone(&eng));
+        s.on_activate("com.apple.TextEdit");
+
+        // 1) Default CandidateHighlight mode: Option+Left moves 1 char left, inserts, Backspace, Delete
+        let res = type_chars(&mut s, "nhao");
+        assert_eq!(res.preedit_text, "nhao");
+        assert_eq!(res.preedit_caret_utf16, 4);
+
+        // Home moves to start (`|nhao`), Option+Right steps past `'n'` (`n|hao`, index 1)
+        let r_home = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Home,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 2000,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(r_home.preedit_caret_utf16, 0);
+
+        let r_opt_right = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Right,
+            unicode: None,
+            modifiers: Modifiers::ALT,
+            timestamp_ms: 2010,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(r_opt_right.preedit_caret_utf16, 1);
+
+        // Insert `'i'` -> raw becomes `"nihao"`, preedit becomes `"ni'hao"`, caret right after `'ni'` -> index 3 (`ni'|hao`)
+        let r_ins = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Char('i'),
+            unicode: Some('i'),
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 2020,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(r_ins.preedit_text, "ni'hao");
+        assert_eq!(r_ins.candidates.first().map(|c| c.text.as_str()), Some("你好"));
+        assert_eq!(r_ins.preedit_caret_utf16, 3);
+
+        // End jumps to end (UTF-16 = 6), Option+Left steps back 1 char (`ni'ha|o`, UTF-16 = 5),
+        // Delete removes `'o'` -> `"ni'ha"`, Backspace removes `'a'` -> `"ni'h"`
+        let r_end = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::End,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 2030,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(r_end.preedit_caret_utf16, 6);
+
+        let r_opt_left = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Left,
+            unicode: None,
+            modifiers: Modifiers::ALT,
+            timestamp_ms: 2040,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(r_opt_left.preedit_caret_utf16, 5);
+
+        let r_del = press_key(&mut s, KeyCode::Delete);
+        assert_eq!(r_del.preedit_text, "ni'ha");
+        assert_eq!(r_del.preedit_caret_utf16, 5);
+
+        let r_bs = press_key(&mut s, KeyCode::Backspace);
+        assert_eq!(r_bs.preedit_text, "ni'h");
+        assert_eq!(r_bs.preedit_caret_utf16, 4);
+
+        press_key(&mut s, KeyCode::Escape);
+
+        // 2) PreeditCaret mode: plain Left/Right step by syllable boundaries & stop at locked prefix
+        let mut cfg = read_lock(&eng.config).clone();
+        cfg.arrow_keys_mode = ArrowKeysMode::PreeditCaret;
+        *write_lock(&eng.config) = cfg;
+
+        let r_full = type_chars(&mut s, "jintiantianqi");
+        assert_eq!(r_full.preedit_text, "jin'tian'tian'qi");
+
+        // Lock first word `"今天"` (`jintian`), remaining raw `"tianqi"`, caret resets to end (`"今天 tian'qi|"`)
+        let jt_idx = r_full.candidates.iter().position(|c| c.text == "今天").unwrap();
+        let digit = char::from_digit((jt_idx + 1) as u32, 10).unwrap();
+        let r_locked = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Char(digit),
+            unicode: Some(digit),
+            modifiers: Modifiers::empty(),
+            timestamp_ms: 2050,
+            tz_offset_minutes: 480,
+        });
+        assert_eq!(r_locked.preedit_text, "今天 tian'qi");
+        assert_eq!(r_locked.preedit_caret_utf16, "今天 tian'qi".encode_utf16().count() as u32);
+
+        // One Left syllable step -> stops between `tian'` and `qi` (`"今天 tian'|qi"`)
+        let r_step1 = press_key(&mut s, KeyCode::Left);
+        assert_eq!(r_step1.preedit_caret_utf16, "今天 tian'".encode_utf16().count() as u32);
+
+        // Second Left syllable step -> stops at locked boundary (`"今天 |tian'qi"`), further Left cannot cross into `"今天"`
+        let r_step2 = press_key(&mut s, KeyCode::Left);
+        let locked_boundary = "今天 ".encode_utf16().count() as u32;
+        assert_eq!(r_step2.preedit_caret_utf16, locked_boundary);
+        let r_step3 = press_key(&mut s, KeyCode::Left);
+        assert_eq!(r_step3.preedit_caret_utf16, locked_boundary);
+
+        // Right syllable step -> jumps to `"今天 tian'|qi"` then `"今天 tian'qi|"`
+        let r_right1 = press_key(&mut s, KeyCode::Right);
+        assert_eq!(r_right1.preedit_caret_utf16, "今天 tian'".encode_utf16().count() as u32);
+        let r_right2 = press_key(&mut s, KeyCode::Right);
+        assert_eq!(r_right2.preedit_caret_utf16, "今天 tian'qi".encode_utf16().count() as u32);
+
+        // Verify format_preedit_with_caret matches zhuo_pinyin::format_preedit_with_apostrophes
+        assert_eq!(
+            format_preedit_with_caret("xi'an", &[(0, 2), (3, 5)], 3).0,
+            zhuo_pinyin::format_preedit_with_apostrophes("xi'an", &[(0, 2), (3, 5)])
+        );
     }
 }

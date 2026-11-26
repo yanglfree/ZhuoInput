@@ -327,4 +327,35 @@ final class ZhuoInputTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(sendKey(char: " ", keyCode: 49))
         XCTAssertEqual(client.insertedStrings.last, "Hello")
     }
+
+    @MainActor
+    func testPreeditCaretNavigationAndMidStringEditing() {
+        let prefs = ZhuoEngineBridge.shared.preferences!
+        prefs.config.arrow_keys_mode = .preeditCaret
+        prefs.saveAndSyncConfig()
+        defer {
+            prefs.config.arrow_keys_mode = .candidateHighlight
+            prefs.saveAndSyncConfig()
+        }
+
+        // Type `"nihao"` -> preedit `"ni'hao"`, caret at end (UTF-16 6)
+        typeAscii("nihao")
+        XCTAssertEqual(client.markedText, "ni'hao")
+        XCTAssertEqual(client.markedSelectionRange, NSRange(location: 6, length: 0))
+
+        // Step 1 syllable left (keyCode 123 = Left) -> `"ni'|hao"` (UTF-16 3)
+        XCTAssertTrue(sendKey(char: "", keyCode: 123))
+        XCTAssertEqual(client.markedSelectionRange, NSRange(location: 3, length: 0))
+
+        // Delete `'i'` backward via Backspace (keyCode 51), then re-insert `'i'` at caret -> `"ni'hao"`, top candidate `"你好"`
+        XCTAssertTrue(sendKey(char: "", keyCode: 51))
+        XCTAssertTrue(sendKey(char: "i"))
+        XCTAssertEqual(client.markedText, "ni'hao")
+        XCTAssertEqual(client.markedSelectionRange, NSRange(location: 3, length: 0))
+        XCTAssertEqual(ZhuoCandidatePanel.shared.lastResponse?.candidates.first?.text, "你好")
+
+        // Space commits `"你好"`
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, "你好")
+    }
 }

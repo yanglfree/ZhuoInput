@@ -508,14 +508,26 @@ private struct AppearanceSettingsView: View {
             .padding(8)
         }
 
-        GroupBox("常用快捷键速查") {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("• 单击 Shift：中 / 英文快速切换")
-                Text("• Ctrl + .：中 / 英文标点切换")
-                Text("• Ctrl + Shift + F：简体 / 繁体切换")
-                Text("• - / = 或 [ / ]：候选词翻页")
-                Text("• Ctrl + Backspace / Cmd + Backspace：删除/屏蔽当前高亮候选词")
-                Text("• Enter：直接上屏原始英文串；Esc：清空当前拼音")
+        GroupBox("常用快捷键与光标导航") {
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("左右方向键", selection: $store.config.arrow_keys_mode) {
+                    ForEach(ArrowKeysModeOption.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("• 单击 Shift：中 / 英文快速切换")
+                    Text("• Ctrl + .：中 / 英文标点切换")
+                    Text("• Ctrl + Shift + F：简体 / 繁体切换")
+                    Text("• Option + ← / →：在拼音串中逐字母移动光标（Home / End 跳至首尾）")
+                    Text("• Delete / Backspace：前向 / 后向编辑光标处拼音")
+                    Text("• - / = 或 [ / ]：候选词翻页")
+                    Text("• Ctrl + Backspace / Cmd + Backspace：删除/屏蔽当前高亮候选词")
+                    Text("• Enter：直接上屏原始英文串；Esc：清空当前拼音")
+                }
             }
             .padding(8)
         }

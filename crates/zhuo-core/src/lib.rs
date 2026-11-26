@@ -7,8 +7,8 @@ pub mod session;
 pub mod v_mode;
 
 pub use config::{
-    CandidateOrientation, CandidateTheme, CharsetMode, EngineConfig, InputMode, PunctuationMode,
-    ShiftToggleAction,
+    ArrowKeysMode, CandidateOrientation, CandidateTheme, CharsetMode, EngineConfig, InputMode,
+    PunctuationMode, ShiftToggleAction,
 };
 pub use decoder::{Candidate, CandidateSource, DecoderTuning, LatticeDecoder};
 pub use keymap::{

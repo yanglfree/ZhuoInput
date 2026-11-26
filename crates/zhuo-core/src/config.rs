@@ -37,6 +37,14 @@ pub enum ShiftToggleAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum ArrowKeysMode {
+    #[default]
+    CandidateHighlight,
+    PreeditCaret,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum CandidateOrientation {
     #[default]
     Horizontal,
@@ -78,6 +86,7 @@ pub struct EngineConfig {
     pub smart_numeric_punct: bool,
     pub page_size: usize,
     pub shift_toggle_action: ShiftToggleAction,
+    pub arrow_keys_mode: ArrowKeysMode,
     pub auto_english_camelcase: bool,
     /// Offer the typed ASCII word as a candidate and remember it (`windows` -> `wind` recalls it).
     pub enable_english_candidates: bool,
@@ -101,6 +110,7 @@ impl Default for EngineConfig {
             smart_numeric_punct: true,
             page_size: 7,
             shift_toggle_action: ShiftToggleAction::CommitRawAscii,
+            arrow_keys_mode: ArrowKeysMode::CandidateHighlight,
             auto_english_camelcase: true,
             enable_english_candidates: true,
             enable_v_mode: true,

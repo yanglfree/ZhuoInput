@@ -40,6 +40,7 @@
    - `Backspace`：优先解锁最后一段已锁定的渐进前缀；无锁定时删除最后一个拼音字符。
    - `Enter`：上屏当前原始英文输入；`Esc`：清空当前组词串。
    - `-` / `=`、`[` / `]`、`PageUp` / `PageDown`：翻页；`Up` / `Down` 或 `Tab`：移动高亮候选。
+   - **组词串内光标移动与编辑**：组词态下始终支持 `Option+Left` / `Option+Right` 逐字母移动拼音串光标，`Home` / `End` 分别跳至未锁定拼音首/尾（不可跨入已渐进锁定的中文前缀），并支持在任意光标位置插入字母、`Backspace` 前删或 `Delete` 后删；可在偏好设置「外观与快捷键」将 `arrow_keys_mode` 切换为 `preedit_caret`（默认 `candidate_highlight`），使普通 `←` / `→` 按当前音节切分边界步进，并精确同步 macOS `markedText` 的 `selectionRange` UTF-16 偏移。
    - `Ctrl+Backspace` / `Cmd+Backspace`：从用户词库删除当前高亮词（若为系统词则写入墓碑屏蔽）。
 3. **智能标点**：
    - 中文模式下：`"` 与 `'` 自动交替配对 `“”` / `‘’`；`.` -> `。`，`,` -> `，`，`?` -> `？` 等。

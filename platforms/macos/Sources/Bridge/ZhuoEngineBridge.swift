@@ -41,6 +41,20 @@ public enum ShiftToggleOption: String, CaseIterable, Codable, Identifiable, Send
     }
 }
 
+public enum ArrowKeysModeOption: String, CaseIterable, Codable, Identifiable, Sendable {
+    case candidateHighlight = "candidate_highlight"
+    case preeditCaret = "preedit_caret"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .candidateHighlight: return "移动候选高亮"
+        case .preeditCaret: return "在拼音串中按音节移动光标"
+        }
+    }
+}
+
 public enum CandidateOrientationOption: String, CaseIterable, Codable, Identifiable, Sendable {
     case horizontal = "horizontal"
     case vertical = "vertical"
@@ -81,6 +95,7 @@ public struct ZhuoAppConfig: Codable, Equatable, Sendable {
     public var smart_numeric_punct: Bool = true
     public var page_size: Int = 7
     public var shift_toggle_action: ShiftToggleOption = .commitRawAscii
+    public var arrow_keys_mode: ArrowKeysModeOption = .candidateHighlight
     public var auto_english_camelcase: Bool = true
     public var enable_english_candidates: Bool = true
     public var enable_v_mode: Bool = true
@@ -116,7 +131,7 @@ public struct ZhuoAppConfig: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case pinyin_schema, fuzzy_flags, charset, punctuation_mode, smart_numeric_punct
-        case page_size, shift_toggle_action, auto_english_camelcase, enable_english_candidates
+        case page_size, shift_toggle_action, arrow_keys_mode, auto_english_camelcase, enable_english_candidates
         case enable_v_mode, enable_macros, enable_abbrev_pinyin, enable_typo_correction
         case ascii_default_apps
         case candidate_orientation, candidate_theme, candidate_font_size, show_hud_badge
@@ -135,6 +150,7 @@ public struct ZhuoAppConfig: Codable, Equatable, Sendable {
         smart_numeric_punct = try c.decodeIfPresent(Bool.self, forKey: .smart_numeric_punct) ?? d.smart_numeric_punct
         page_size = try c.decodeIfPresent(Int.self, forKey: .page_size) ?? d.page_size
         shift_toggle_action = try c.decodeIfPresent(ShiftToggleOption.self, forKey: .shift_toggle_action) ?? d.shift_toggle_action
+        arrow_keys_mode = try c.decodeIfPresent(ArrowKeysModeOption.self, forKey: .arrow_keys_mode) ?? d.arrow_keys_mode
         auto_english_camelcase = try c.decodeIfPresent(Bool.self, forKey: .auto_english_camelcase) ?? d.auto_english_camelcase
         enable_english_candidates = try c.decodeIfPresent(Bool.self, forKey: .enable_english_candidates) ?? d.enable_english_candidates
         enable_v_mode = try c.decodeIfPresent(Bool.self, forKey: .enable_v_mode) ?? d.enable_v_mode

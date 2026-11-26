@@ -27,6 +27,11 @@ export enum SoftKeyboardLayout {
   T9 = 1
 }
 
+export enum ArrowKeysMode {
+  CANDIDATE_HIGHLIGHT = 'candidate_highlight',
+  PREEDIT_CARET = 'preedit_caret'
+}
+
 export interface KeyboardUiState {
   preeditText: string;
   candidates: CandidateItemModel[];
