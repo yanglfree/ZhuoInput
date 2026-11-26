@@ -1,12 +1,15 @@
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use zhuo_core::{EngineConfig, LatticeDecoder};
 use zhuo_dict::{
     parse_bigrams, parse_rime_yaml, parse_s2t_chars, parse_s2t_phrases, parse_scel_bytes,
-    parse_tsv_entries, DictBuilder, SystemDict, UserLexicon,
+    parse_sogou_userdict_words, parse_tsv_entries, DictBuilder, SystemDict,
+    UserLexicon, DEFAULT_MAX_CHARS, DEFAULT_MIN_CHARS,
 };
+use zhuo_pinyin::SyllableId;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -18,6 +21,7 @@ fn main() {
     match args[0].as_str() {
         "build-dict" => cmd_build_dict(&args[1..]),
         "import-scel" => cmd_import_scel(&args[1..]),
+        "import-sogou-udict" => cmd_import_sogou_udict(&args[1..]),
         "query" => cmd_query(&args[1..]),
         "eval" => cmd_eval(&args[1..]),
         _ => {
@@ -31,7 +35,8 @@ fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  zhuo-cli build-dict --out <system.zdict> [--rime <file> ...] [--tsv <file> ...] [--bigrams <file> ...] [--s2t-chars <file> ...] [--s2t-phrases <file> ...]");
     eprintln!("  zhuo-cli import-scel <input.scel> [--out-tsv <out.tsv>]");
-    eprintln!("  zhuo-cli query --dict <system.zdict> <pinyin>");
+    eprintln!("  zhuo-cli import-sogou-udict <input.bin> --dict <system.zdict> [--out-tsv <out.tsv>] [--user-lexicon <dir>] [--min-chars <n>] [--max-chars <n>] [--weight <n>]");
+    eprintln!("  zhuo-cli query --dict <system.zdict> [--user-lexicon <dir>] <pinyin>");
     eprintln!("  zhuo-cli eval --dict <system.zdict> [--corpus <golden.tsv>]");
 }
 
@@ -133,11 +138,35 @@ fn cmd_build_dict(args: &[String]) {
 }
 
 fn cmd_import_scel(args: &[String]) {
-    if args.is_empty() {
-        eprintln!("import-scel requires <input.scel>");
-        std::process::exit(1);
+    let mut input: Option<PathBuf> = None;
+    let mut out_tsv: Option<PathBuf> = None;
+    let mut user_dir: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let next = args.get(i + 1);
+        match (flag, next) {
+            ("--out-tsv", Some(v)) => {
+                out_tsv = Some(PathBuf::from(v));
+                i += 2;
+            }
+            ("--user-lexicon", Some(v)) => {
+                user_dir = Some(PathBuf::from(v));
+                i += 2;
+            }
+            (f, _) if f.starts_with("--") => {
+                eprintln!("{f} requires a value");
+                std::process::exit(1);
+            }
+            (f, _) => {
+                input = Some(PathBuf::from(f));
+                i += 1;
+            }
+        }
     }
-    let bytes = fs::read(&args[0]).expect("failed to read .scel");
+
+    let input = input.expect("import-scel requires <input.scel>");
+    let bytes = fs::read(&input).expect("failed to read .scel");
     let imported = parse_scel_bytes(&bytes).expect("failed to parse .scel");
     println!(
         "Title: {} | Category: {} | Entries: {}",
@@ -145,23 +174,271 @@ fn cmd_import_scel(args: &[String]) {
         imported.category,
         imported.entries.len()
     );
-    if args.len() >= 3 && args[1] == "--out-tsv" {
+
+    if let Some(path) = out_tsv {
         let mut out = String::new();
         for e in &imported.entries {
             let py: Vec<&str> = e.syllables.iter().map(|s| s.text()).collect();
             out.push_str(&format!("{}\t{}\t{}\n", e.word, py.join(" "), e.weight as u64));
         }
-        fs::write(&args[2], out).expect("failed to write tsv");
+        fs::write(&path, out).expect("failed to write tsv");
     }
+
+    if let Some(dir) = user_dir {
+        let rows: Vec<(String, Vec<SyllableId>, u32)> = imported
+            .entries
+            .iter()
+            .map(|e| (e.word.clone(), e.syllables.clone(), e.weight.round() as u32))
+            .collect();
+        let mut lex = UserLexicon::open_or_create(&dir).expect("open user lexicon");
+        let imported_count = lex.import_entries(&rows, now_ms());
+        lex.compact().expect("compact user lexicon");
+        println!(
+            "[import-scel] imported {imported_count} entries into {}",
+            dir.display()
+        );
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn cmd_import_sogou_udict(args: &[String]) {
+    let mut input: Option<PathBuf> = None;
+    let mut dict_path: Option<PathBuf> = None;
+    let mut out_tsv: Option<PathBuf> = None;
+    let mut user_dir: Option<PathBuf> = None;
+    let mut min_chars = DEFAULT_MIN_CHARS;
+    let mut max_chars = DEFAULT_MAX_CHARS;
+    let mut weight: u32 = 10;
+
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let next = args.get(i + 1);
+        match (flag, next) {
+            ("--dict", Some(v)) => {
+                dict_path = Some(PathBuf::from(v));
+                i += 2;
+            }
+            ("--out-tsv", Some(v)) => {
+                out_tsv = Some(PathBuf::from(v));
+                i += 2;
+            }
+            ("--user-lexicon", Some(v)) => {
+                user_dir = Some(PathBuf::from(v));
+                i += 2;
+            }
+            ("--min-chars", Some(v)) => {
+                min_chars = v.parse().expect("--min-chars expects an integer");
+                i += 2;
+            }
+            ("--max-chars", Some(v)) => {
+                max_chars = v.parse().expect("--max-chars expects an integer");
+                i += 2;
+            }
+            ("--weight", Some(v)) => {
+                weight = v.parse().expect("--weight expects an integer");
+                i += 2;
+            }
+            (f, _) if f.starts_with("--") => {
+                eprintln!("{f} requires a value");
+                std::process::exit(1);
+            }
+            (f, _) => {
+                input = Some(PathBuf::from(f));
+                i += 1;
+            }
+        }
+    }
+
+    let input = input.expect("import-sogou-udict requires <input.bin>");
+    let dict_path = dict_path.expect("--dict <system.zdict> is required");
+    let bytes = fs::read(&input).expect("failed to read Sogou user dictionary");
+    let parsed = parse_sogou_userdict_words(&bytes, min_chars, max_chars)
+        .expect("failed to parse Sogou user dictionary");
+    let system = SystemDict::open_mmap(&dict_path).expect("open system dict");
+
+    let (resolved, exact_hits) = resolve_word_pinyin(&system, &parsed.words);
+    let mut rows: Vec<(String, Vec<SyllableId>, u32)> = Vec::with_capacity(parsed.words.len());
+    let mut skipped = 0usize;
+    for (word, syls) in parsed.words.iter().zip(resolved) {
+        match syls {
+            Some(s) if s.len() == word.chars().count() => rows.push((word.clone(), s, weight)),
+            _ => skipped += 1,
+        }
+    }
+
+    println!(
+        "[import-sogou-udict] {} | source matches: {} | unique words: {} | exact pinyin: {} | segmented pinyin: {} | skipped: {}",
+        parsed_file_label(&input),
+        parsed.raw_matches,
+        parsed.words.len(),
+        exact_hits,
+        rows.len().saturating_sub(exact_hits),
+        skipped
+    );
+
+    if let Some(path) = out_tsv {
+        let mut tsv = String::from("# ZhuoInput Sogou user dictionary dump (word\tpinyin\tweight)\n");
+        for (word, syls, w) in &rows {
+            let py: Vec<&str> = syls.iter().map(|s| s.text()).collect();
+            tsv.push_str(&format!("{word}\t{}\t{w}\n", py.join(" ")));
+        }
+        fs::write(&path, tsv).expect("failed to write tsv");
+        println!("[import-sogou-udict] wrote TSV to {}", path.display());
+    }
+
+    if let Some(dir) = user_dir {
+        let mut lex = UserLexicon::open_or_create(&dir).expect("open user lexicon");
+        let imported = lex.import_entries(&rows, now_ms());
+        lex.compact().expect("compact user lexicon");
+        println!(
+            "[import-sogou-udict] imported {imported} entries into {}",
+            dir.display()
+        );
+    }
+}
+
+fn parsed_file_label(path: &Path) -> String {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dictionary")
+        .to_string()
+}
+
+const MAX_SEGMENT_CHARS: usize = 4;
+
+/// Re-derive canonical pinyin for `words` from the system dictionary.
+///
+/// Whole-word hits win. Otherwise the word is segmented by longest match against
+/// system words of 2..=`MAX_SEGMENT_CHARS` characters, and single characters
+/// fall back to their most frequent reading. Returns per-word syllables plus the
+/// number of whole-word hits.
+fn resolve_word_pinyin(
+    system: &SystemDict,
+    words: &[String],
+) -> (Vec<Option<Vec<SyllableId>>>, usize) {
+    let wanted: HashSet<&str> = words.iter().map(String::as_str).collect();
+
+    let mut exact: HashMap<String, (i16, Vec<SyllableId>)> = HashMap::new();
+    for entry_id in 0..system.entry_count() {
+        let Some(entry) = system.get_entry(entry_id) else {
+            continue;
+        };
+        if !wanted.contains(entry.word) {
+            continue;
+        }
+        let better = exact
+            .get(entry.word)
+            .is_none_or(|(q8, _)| entry.unigram_q8 > *q8);
+        if better {
+            exact.insert(entry.word.to_string(), (entry.unigram_q8, entry.syllables()));
+        }
+    }
+
+    let unresolved: Vec<&String> = words
+        .iter()
+        .filter(|w| !exact.contains_key(w.as_str()))
+        .collect();
+    let mut segments: HashSet<String> = HashSet::new();
+    let mut needed_chars: HashSet<char> = HashSet::new();
+    for word in &unresolved {
+        let chars: Vec<char> = word.chars().collect();
+        needed_chars.extend(chars.iter().copied());
+        for start in 0..chars.len() {
+            for take in 2..=MAX_SEGMENT_CHARS.min(chars.len() - start) {
+                segments.insert(chars[start..start + take].iter().collect());
+            }
+        }
+    }
+
+    let mut seg_map: HashMap<String, (i16, Vec<SyllableId>)> = HashMap::new();
+    let mut char_map: HashMap<char, (i16, Vec<SyllableId>)> = HashMap::new();
+    for entry_id in 0..system.entry_count() {
+        let Some(entry) = system.get_entry(entry_id) else {
+            continue;
+        };
+        let mut chars = entry.word.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            if segments.contains(entry.word) {
+                let better = seg_map
+                    .get(entry.word)
+                    .is_none_or(|(q8, _)| entry.unigram_q8 > *q8);
+                if better {
+                    seg_map.insert(entry.word.to_string(), (entry.unigram_q8, entry.syllables()));
+                }
+            }
+            continue;
+        };
+        if needed_chars.contains(&c) {
+            let better = char_map.get(&c).is_none_or(|(q8, _)| entry.unigram_q8 > *q8);
+            if better {
+                char_map.insert(c, (entry.unigram_q8, entry.syllables()));
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(words.len());
+    let mut exact_hits = 0usize;
+    for word in words {
+        if let Some((_, syls)) = exact.get(word) {
+            exact_hits += 1;
+            out.push(Some(syls.clone()));
+            continue;
+        }
+        let chars: Vec<char> = word.chars().collect();
+        let mut syls: Vec<SyllableId> = Vec::with_capacity(chars.len());
+        let mut idx = 0usize;
+        let mut ok = true;
+        while idx < chars.len() {
+            let remaining = chars.len() - idx;
+            let mut matched = false;
+            for take in (2..=MAX_SEGMENT_CHARS.min(remaining)).rev() {
+                let key: String = chars[idx..idx + take].iter().collect();
+                if let Some((_, s)) = seg_map.get(&key) {
+                    if s.len() == take {
+                        syls.extend_from_slice(s);
+                        idx += take;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if matched {
+                continue;
+            }
+            match char_map.get(&chars[idx]) {
+                Some((_, s)) if s.len() == 1 => {
+                    syls.push(s[0]);
+                    idx += 1;
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        out.push(if ok && !syls.is_empty() { Some(syls) } else { None });
+    }
+    (out, exact_hits)
 }
 
 fn cmd_query(args: &[String]) {
     let mut dict_path: Option<PathBuf> = None;
+    let mut user_dir: Option<PathBuf> = None;
     let mut query = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--dict" && i + 1 < args.len() {
             dict_path = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else if args[i] == "--user-lexicon" && i + 1 < args.len() {
+            user_dir = Some(PathBuf::from(&args[i + 1]));
             i += 2;
         } else {
             query = Some(args[i].clone());
@@ -169,7 +446,10 @@ fn cmd_query(args: &[String]) {
         }
     }
     let dict = SystemDict::open_mmap(dict_path.expect("--dict required")).expect("open dict");
-    let user = UserLexicon::in_memory();
+    let user = match user_dir {
+        Some(dir) => UserLexicon::open_or_create(dir).expect("open user lexicon"),
+        None => UserLexicon::in_memory(),
+    };
     let cfg = EngineConfig::default();
     let q = query.expect("pinyin required");
     let out = LatticeDecoder::decode(&q, None, &dict, &user, &cfg, 1_764_050_000_000, 480, false);

@@ -10,7 +10,8 @@ pub use error::DictError;
 pub use format::{hash_str, hash_syllables, pack_initials};
 pub use importers::{
     import_auto_file, parse_bigrams, parse_custom_phrases, parse_rime_yaml, parse_s2t_chars,
-    parse_s2t_phrases, parse_scel_bytes, parse_tsv_entries, CustomPhrase, ImportedLexicon,
+    parse_s2t_phrases, parse_scel_bytes, parse_sogou_userdict_words, parse_tsv_entries,
+    CustomPhrase, ImportedLexicon, SogouUserDict, DEFAULT_MAX_CHARS, DEFAULT_MIN_CHARS,
 };
 pub use system_dict::{DictEntryRef, SystemDict};
 pub use user_lexicon::{UserLexicon, UserLexiconStats};

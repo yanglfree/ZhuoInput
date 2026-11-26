@@ -1,9 +1,13 @@
 pub mod rime;
 pub mod scel;
+pub mod sogou_udict;
 pub mod tsv;
 
 pub use rime::parse_rime_yaml;
 pub use scel::parse_scel_bytes;
+pub use sogou_udict::{
+    parse_sogou_userdict_words, SogouUserDict, DEFAULT_MAX_CHARS, DEFAULT_MIN_CHARS,
+};
 pub use tsv::{
     parse_bigrams, parse_custom_phrases, parse_s2t_chars, parse_s2t_phrases, parse_tsv_entries,
     CustomPhrase,
