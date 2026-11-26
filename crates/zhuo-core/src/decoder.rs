@@ -420,6 +420,26 @@ impl LatticeDecoder {
         }
         deduped.truncate(64);
 
+        // 9. Keep single characters reachable: when a word-only first page is full (`shishi` ->
+        // 事实/实施/试试/实时/适时/时时/实事), the character the user may want (`是`, `事`) would
+        // only show up on page 2. Promote the best single character to the end of the first page.
+        let page_size = config.page_size.clamp(5, 9);
+        if deduped.len() > page_size {
+            let is_char = |c: &Candidate| {
+                !matches!(
+                    c.source,
+                    CandidateSource::RawAscii | CandidateSource::Macro | CandidateSource::VMode
+                ) && c.text.chars().count() == 1
+            };
+            if !deduped.iter().take(page_size).any(is_char) {
+                if let Some(idx) = deduped.iter().position(is_char) {
+                    let single = deduped.remove(idx);
+                    let at = page_size - 1;
+                    deduped.insert(at, single);
+                }
+            }
+        }
+
         DecodeOutput {
             candidates: deduped,
             best_boundaries,

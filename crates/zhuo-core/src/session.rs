@@ -2,6 +2,7 @@ use crate::config::{CharsetMode, EngineConfig, InputMode, PunctuationMode, Shift
 use crate::decoder::{Candidate, CandidateSource, LatticeDecoder};
 use crate::keymap::{KeyCode, KeyEvent, KeyEventKind, Modifiers};
 use crate::punctuation::PunctuationState;
+use rustc_hash::FxHashMap;
 use std::sync::{Arc, RwLock};
 use zhuo_dict::{
     import_auto_file, parse_custom_phrases, DictError, ImportedLexicon, SystemDict, UserLexicon,
@@ -41,10 +42,25 @@ struct LockedSegment {
     syllables: Vec<SyllableId>,
 }
 
+/// A candidate the user looked at and then dropped without selecting anything, keyed by the code
+/// that produced it (`liangge` -> 里昂个). Repeated dismissals demote it for a while.
+#[derive(Debug, Clone)]
+pub struct RejectedCandidate {
+    pub text: String,
+    pub ts_ms: u64,
+}
+
+/// A dismissal only counts when the user immediately retypes the same code (they looked at the
+/// head candidate, dropped it, and are trying again). Cancelling a word and reusing its code much
+/// later means something else, so the entry expires quickly.
+const REJECTION_WINDOW_MS: u64 = 10 * 1000;
+const REJECTION_MAX_CODES: usize = 512;
+
 pub struct ZhuoEngineCore {
     pub system_dict: Arc<SystemDict>,
     pub user_lexicon: Arc<RwLock<UserLexicon>>,
     pub config: Arc<RwLock<EngineConfig>>,
+    rejected: RwLock<FxHashMap<String, Vec<RejectedCandidate>>>,
 }
 
 impl ZhuoEngineCore {
@@ -57,6 +73,7 @@ impl ZhuoEngineCore {
             system_dict: Arc::new(system_dict),
             user_lexicon: Arc::new(RwLock::new(user_lexicon)),
             config: Arc::new(RwLock::new(config)),
+            rejected: RwLock::new(FxHashMap::default()),
         }
     }
 
@@ -109,6 +126,59 @@ impl ZhuoEngineCore {
         let phrases = parse_custom_phrases(tsv);
         let mut lex = self.user_lexicon.write().unwrap();
         lex.set_custom_phrases(phrases);
+    }
+
+    /// Remember that `text` was the head candidate for `code` when the user dismissed the
+    /// composition without selecting anything, so retyping the same code ranks it lower.
+    pub fn note_rejected_candidate(&self, code: &str, text: &str, ts_ms: u64) {
+        if code.is_empty() || text.is_empty() {
+            return;
+        }
+        let Ok(mut map) = self.rejected.write() else {
+            return;
+        };
+        if map.len() >= REJECTION_MAX_CODES {
+            map.clear();
+        }
+        let list = map.entry(code.to_string()).or_default();
+        if let Some(entry) = list.iter_mut().find(|e| e.text == text) {
+            entry.ts_ms = ts_ms;
+        } else {
+            list.push(RejectedCandidate {
+                text: text.to_string(),
+                ts_ms,
+            });
+            if list.len() > 8 {
+                list.remove(0);
+            }
+        }
+    }
+
+    /// Candidates of `code` the user dismissed without selecting, newest last.
+    pub fn rejected_texts(&self, code: &str, now_ms: u64) -> Vec<String> {
+        let Ok(map) = self.rejected.read() else {
+            return Vec::new();
+        };
+        let Some(list) = map.get(code) else {
+            return Vec::new();
+        };
+        list.iter()
+            .filter(|e| now_ms.saturating_sub(e.ts_ms) <= REJECTION_WINDOW_MS)
+            .map(|e| e.text.clone())
+            .collect()
+    }
+
+    /// The user finally picked the dismissed candidate: stop demoting it.
+    pub fn clear_rejected_candidate(&self, code: &str, text: &str) {
+        let Ok(mut map) = self.rejected.write() else {
+            return;
+        };
+        if let Some(list) = map.get_mut(code) {
+            list.retain(|e| e.text != text);
+            if list.is_empty() {
+                map.remove(code);
+            }
+        }
     }
 
     pub fn create_session(self: &Arc<Self>) -> InputSession {
@@ -246,7 +316,9 @@ impl InputSession {
                         commit_text = Some(out);
                     }
                 }
-                ShiftToggleAction::DiscardPreedit => {}
+                ShiftToggleAction::DiscardPreedit => {
+                    self.note_rejected_composition();
+                }
             }
             self.reset_composition();
         }
@@ -542,6 +614,9 @@ impl InputSession {
         // 5. While composing
         match event.key {
             KeyCode::Backspace => {
+                if self.raw_input.len() <= 1 && self.locked_segments.is_empty() && !self.is_empty() {
+                    self.note_rejected_composition();
+                }
                 if !self.raw_input.is_empty() {
                     self.raw_input.pop();
                     if self.raw_input.is_empty() && !self.locked_segments.is_empty() {
@@ -561,6 +636,7 @@ impl InputSession {
                 self.build_outcome(true, None, None)
             }
             KeyCode::Escape => {
+                self.note_rejected_composition();
                 self.reset_composition();
                 self.build_outcome(true, None, None)
             }
@@ -666,26 +742,79 @@ impl InputSession {
             return;
         }
         let cfg = self.engine.config.read().unwrap().clone();
-        let lex = self.engine.user_lexicon.read().unwrap();
         let prev = self
             .locked_segments
             .last()
             .map(|s| s.text.as_str())
             .or(self.last_committed_word.as_deref());
 
-        let decoded = LatticeDecoder::decode(
-            &self.raw_input,
-            prev,
-            &self.engine.system_dict,
-            &lex,
-            &cfg,
-            self.last_ts_ms,
-            self.last_tz_offset,
-            self.is_t9,
-        );
+        let decoded = {
+            let lex = self.engine.user_lexicon.read().unwrap();
+            LatticeDecoder::decode(
+                &self.raw_input,
+                prev,
+                &self.engine.system_dict,
+                &lex,
+                &cfg,
+                self.last_ts_ms,
+                self.last_tz_offset,
+                self.is_t9,
+            )
+        };
         self.candidates = decoded.candidates;
         self.best_boundaries = decoded.best_boundaries;
         self.highlighted = 0;
+        self.apply_rejection_penalties();
+    }
+
+    /// Retyping a code whose head candidate the user already dismissed must not show it first again.
+    ///
+    /// Dismissed words are pushed behind the best remaining candidate (instead of a fixed score
+    /// penalty) so the demotion works no matter how large the original score gap was.
+    fn apply_rejection_penalties(&mut self) {
+        let code = self.raw_input.to_ascii_lowercase();
+        let rejected = self.engine.rejected_texts(&code, self.last_ts_ms);
+        if rejected.is_empty() {
+            return;
+        }
+        let Some(best_kept) = self
+            .candidates
+            .iter()
+            .find(|c| !rejected.contains(&c.text))
+            .map(|c| c.score)
+        else {
+            return;
+        };
+        let mut demoted = false;
+        for cand in &mut self.candidates {
+            if rejected.contains(&cand.text) && cand.score >= best_kept {
+                cand.score = best_kept - 1;
+                demoted = true;
+            }
+        }
+        if demoted {
+            self.candidates
+                .sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.consumed_bytes.cmp(&a.consumed_bytes)));
+            self.highlighted = 0;
+        }
+    }
+
+    /// The composition is being dropped without a selection: the head candidate was wrong.
+    fn note_rejected_composition(&mut self) {
+        if self.raw_input.is_empty() {
+            return;
+        }
+        let Some(top) = self.candidates.first() else {
+            return;
+        };
+        // The English candidate is governed by the English memory, not by rejection learning.
+        if matches!(top.source, CandidateSource::RawAscii) {
+            return;
+        }
+        let top = top.text.clone();
+        let code = self.raw_input.to_ascii_lowercase();
+        self.engine
+            .note_rejected_candidate(&code, &top, self.last_ts_ms);
     }
 
     /// Committing the raw composition (`Enter`, bare `Shift`) still teaches the English word, but
@@ -713,6 +842,8 @@ impl InputSession {
         let Some(cand) = self.candidates.get(abs_idx).cloned() else {
             return self.build_outcome(true, None, None);
         };
+        self.engine
+            .clear_rejected_candidate(&self.raw_input.to_ascii_lowercase(), &cand.text);
         let consumed = cand.consumed_bytes.min(self.raw_input.len());
         let raw_slice = self.raw_input[..consumed].to_string();
         let remaining = self.raw_input[consumed..].trim_start_matches('\'').to_string();
@@ -846,6 +977,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use zhuo_dict::{parse_bigrams, parse_s2t_phrases, parse_tsv_entries, DictBuilder};
+    use zhuo_pinyin::lookup_syllable;
 
     fn test_engine() -> Arc<ZhuoEngineCore> {
         let seed = include_str!("../../../data/seed/seed_chars_words.tsv");
@@ -1245,6 +1377,117 @@ mod tests {
         let mut s2 = eng.create_session();
         let off = type_chars(&mut s2, "hello");
         assert!(off.candidates.iter().all(|c| c.text != "hello"));
+    }
+
+    #[test]
+    fn a_dismissal_only_counts_for_an_immediate_retype() {
+        let eng = test_engine();
+        let mut s = eng.create_session();
+        assert_eq!(type_chars(&mut s, "nihao").candidates[0].text, "你好");
+        press_key(&mut s, KeyCode::Escape);
+
+        // A minute later the same code is a different word: keep the natural ranking.
+        let mut last = None;
+        for ch in "nihao".chars() {
+            last = Some(s.process_key(KeyEvent {
+                kind: KeyEventKind::KeyDown,
+                key: KeyCode::Char(ch),
+                unicode: Some(ch),
+                modifiers: Modifiers::empty(),
+                timestamp_ms: 1_764_050_060_000,
+                tz_offset_minutes: 480,
+            }));
+        }
+        assert_eq!(last.unwrap().candidates[0].text, "你好");
+    }
+
+    #[test]
+    fn whole_syllable_stays_a_single_character_even_after_learning_a_split() {
+        let eng = test_engine();
+        {
+            let gan = lookup_syllable("gan").unwrap();
+            let gang = lookup_syllable("gang").unwrap();
+            let mut lex = eng.user_lexicon.write().unwrap();
+            // Typing 干 a lot used to make `gang` decode as `gan` + a guessed `g` (干干).
+            for i in 0..6 {
+                lex.record_commit("干", &[gan], None, 1_000_000 + i);
+            }
+            lex.record_commit("刚", &[gang], None, 2_000_000);
+        }
+        let mut s = eng.create_session();
+        let out = type_chars(&mut s, "gang");
+        assert_eq!(
+            out.candidates.first().map(|c| c.text.as_str()),
+            Some("刚"),
+            "candidates: {:?}",
+            out.candidates.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()
+        );
+        assert!(out
+            .candidates
+            .iter()
+            .take(7)
+            .all(|c| c.text.chars().count() == 1));
+    }
+
+    #[test]
+    fn first_page_keeps_single_characters_visible() {
+        let eng = test_engine();
+        {
+            let shi = lookup_syllable("shi").unwrap();
+            let mut lex = eng.user_lexicon.write().unwrap();
+            // Enough remembered two-character words to fill the whole first page.
+            let words = ["事实", "实施", "试试", "实时", "适时", "时时", "实事", "十时"];
+            for (i, w) in words.iter().enumerate() {
+                lex.record_commit(w, &[shi, shi], None, 1_000_000 + i as u64);
+            }
+        }
+        let mut s = eng.create_session();
+        let out = type_chars(&mut s, "shishi");
+        assert!(
+            out.candidates
+                .iter()
+                .take(7)
+                .any(|c| c.text.chars().count() == 1),
+            "expected a single character on page 1, got {:?}",
+            out.candidates.iter().take(8).map(|c| c.text.as_str()).collect::<Vec<_>>()
+        );
+        // Words still lead the page; the character is only promoted into the last slot.
+        assert!(out.candidates[0].text.chars().count() > 1);
+    }
+
+    #[test]
+    fn retyping_a_dismissed_composition_demotes_the_head_candidate() {
+        let eng = test_engine();
+        let mut s = eng.create_session();
+
+        let first = type_chars(&mut s, "nihao");
+        let dismissed = first.candidates[0].text.clone();
+        let runner_up = first.candidates[1].text.clone();
+        assert_eq!(dismissed, "你好");
+
+        // Drop the composition without choosing anything, then retype the same code.
+        press_key(&mut s, KeyCode::Escape);
+        let retyped = type_chars(&mut s, "nihao");
+        assert_ne!(retyped.candidates[0].text, dismissed);
+        assert_eq!(retyped.candidates[0].text, runner_up);
+
+        // Other codes keep their own order.
+        s.reset_composition();
+        assert_eq!(type_chars(&mut s, "jintiantianqizhenbucuo").candidates[0].text, "今天天气真不错");
+
+        // Picking the dismissed candidate again proves it was wanted: the demotion is cleared.
+        s.reset_composition();
+        let retyped = type_chars(&mut s, "nihao");
+        let idx = retyped
+            .candidates
+            .iter()
+            .position(|c| c.text == dismissed)
+            .expect("dismissed candidate must stay in the list");
+        let picked = s.select_candidate_in_page(idx);
+        assert_eq!(picked.commit_text.as_deref(), Some("你好"));
+
+        s.reset_composition();
+        assert_eq!(type_chars(&mut s, "nihao").candidates[0].text, "你好");
     }
 
     #[test]
