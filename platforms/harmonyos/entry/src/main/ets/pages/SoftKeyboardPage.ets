@@ -15,6 +15,7 @@ struct SoftKeyboardPage {
     hasPrevPage: false,
     hasNextPage: false,
     isChineseMode: true,
+    isDictReady: false,
     layoutMode: SoftKeyboardLayout.QWERTY,
     hudBadge: ''
   };
@@ -41,6 +42,7 @@ struct SoftKeyboardPage {
         preeditText: this.uiState.preeditText,
         hasPrevPage: this.uiState.hasPrevPage,
         hasNextPage: this.uiState.hasNextPage,
+        isDictReady: this.uiState.isDictReady,
         onSelectCandidate: (idx: number): void => {
           this.viewModel?.onCandidateTap(idx);
         },

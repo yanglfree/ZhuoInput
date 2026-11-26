@@ -7,12 +7,14 @@
     "deviceTypes": ["phone", "tablet", "2in1"],
     "deliveryWithInstall": true,
     "installationFree": false,
+    "pages": "$profile:main_pages",
     "extensionAbilities": [
       {
         "name": "InputMethodExtensionAbility",
         "srcEntry": "./ets/InputMethodExtensionAbility.ets",
         "label": "$string:ime_label",
         "description": "$string:ime_desc",
+        "icon": "$media:icon",
         "type": "inputMethod",
         "exported": true
       }

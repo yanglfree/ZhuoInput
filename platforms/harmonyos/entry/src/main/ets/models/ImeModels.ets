@@ -39,6 +39,7 @@ export interface KeyboardUiState {
   hasPrevPage: boolean;
   hasNextPage: boolean;
   isChineseMode: boolean;
+  isDictReady: boolean;
   layoutMode: SoftKeyboardLayout;
   hudBadge: string;
 }

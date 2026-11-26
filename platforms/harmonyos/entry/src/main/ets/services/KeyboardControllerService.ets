@@ -6,19 +6,19 @@ import { EngineBridgeService } from './EngineBridgeService';
 
 export class KeyboardControllerService {
   private readonly engineBridge: EngineBridgeService;
-  private textInputClient: inputMethodEngine.TextInputClient | undefined = undefined;
+  private inputClient: inputMethodEngine.InputClient | undefined = undefined;
   private onOutcomeListener: ((outcome: EngineKeyOutcome) => void) | undefined = undefined;
 
   constructor(engineBridge: EngineBridgeService) {
     this.engineBridge = engineBridge;
   }
 
-  public attachClient(client: inputMethodEngine.TextInputClient): void {
-    this.textInputClient = client;
+  public attachClient(client: inputMethodEngine.InputClient): void {
+    this.inputClient = client;
   }
 
   public detachClient(): void {
-    this.textInputClient = undefined;
+    this.inputClient = undefined;
   }
 
   public setOutcomeListener(listener: (outcome: EngineKeyOutcome) => void): void {
@@ -62,17 +62,17 @@ export class KeyboardControllerService {
   }
 
   private applyOutcome(outcome: EngineKeyOutcome): void {
-    if (this.textInputClient !== undefined) {
+    if (this.inputClient !== undefined) {
       try {
         if (outcome.hasCommit && outcome.commitText.length > 0) {
-          this.textInputClient.insertText(outcome.commitText);
+          this.inputClient.insertTextSync(outcome.commitText);
         }
-        this.textInputClient.setPreviewText(outcome.preeditText, {
+        this.inputClient.setPreviewTextSync(outcome.preeditText, {
           start: 0,
           end: outcome.preeditCaretUtf16
         });
       } catch (err) {
-        Logger.error(`Failed to update TextInputClient: ${(err as Error).message}`);
+        Logger.error(`Failed to update InputClient: ${(err as Error).message}`);
       }
     }
     if (this.onOutcomeListener !== undefined) {

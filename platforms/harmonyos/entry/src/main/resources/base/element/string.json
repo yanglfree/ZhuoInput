@@ -1,6 +1,5 @@
 {
   "string": [
-    { "name": "app_name", "value": "ZhuoInput" },
     { "name": "module_desc", "value": "ZhuoInput Pinyin Input Method Extension" },
     { "name": "ime_label", "value": "ZhuoInput" },
     { "name": "ime_desc", "value": "Fast, ad-free local Pinyin input method" },
@@ -14,6 +13,7 @@
     { "name": "key_qwerty", "value": "26" },
     { "name": "page_prev", "value": "<" },
     { "name": "page_next", "value": ">" },
-    { "name": "empty_candidates_hint", "value": "ZhuoInput Ready" }
+    { "name": "empty_candidates_hint", "value": "ZhuoInput Ready" },
+    { "name": "dict_loading", "value": "Loading dictionary…" }
   ]
 }

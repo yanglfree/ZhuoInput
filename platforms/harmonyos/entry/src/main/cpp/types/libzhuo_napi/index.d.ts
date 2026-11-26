@@ -34,3 +34,4 @@ export const selectCandidate: (indexInPage: number) => NativeKeyResult;
 export const stepPage: (forward: boolean) => NativeKeyResult;
 export const toggleInputMode: () => NativeKeyResult;
 export const setT9Mode: (enabled: boolean) => void;
+export const destroyEngine: () => void;

@@ -16,6 +16,7 @@ export class KeyboardViewModel {
       hasPrevPage: false,
       hasNextPage: false,
       isChineseMode: true,
+      isDictReady: false,
       layoutMode: SoftKeyboardLayout.QWERTY,
       hudBadge: ''
     };
@@ -73,7 +74,23 @@ export class KeyboardViewModel {
       hasPrevPage: false,
       hasNextPage: false,
       isChineseMode: this.state.isChineseMode,
+      isDictReady: this.state.isDictReady,
       layoutMode: nextLayout,
+      hudBadge: this.state.hudBadge
+    };
+    this.emitState();
+  }
+
+  public setDictReady(ready: boolean): void {
+    this.state = {
+      preeditText: this.state.preeditText,
+      candidates: this.state.candidates,
+      highlightedIndex: this.state.highlightedIndex,
+      hasPrevPage: this.state.hasPrevPage,
+      hasNextPage: this.state.hasNextPage,
+      isChineseMode: this.state.isChineseMode,
+      isDictReady: ready,
+      layoutMode: this.state.layoutMode,
       hudBadge: this.state.hudBadge
     };
     this.emitState();
@@ -88,6 +105,7 @@ export class KeyboardViewModel {
       hasPrevPage: outcome.hasPrevPage,
       hasNextPage: outcome.hasNextPage,
       isChineseMode: outcome.isChineseMode,
+      isDictReady: this.state.isDictReady,
       layoutMode: this.state.layoutMode,
       hudBadge: outcome.hudBadge
     };

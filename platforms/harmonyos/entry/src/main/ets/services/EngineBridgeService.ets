@@ -59,6 +59,14 @@ export class EngineBridgeService {
     }
   }
 
+  public destroy(): void {
+    if (this.isInitialized) {
+      zhuoNapi.destroyEngine();
+      this.isInitialized = false;
+      Logger.info('Engine destroyed cleanly');
+    }
+  }
+
   private mapOutcome(raw: NativeKeyResult): EngineKeyOutcome {
     const candidates: CandidateItemModel[] = raw.candidates.map((c: NativeCandidate, idx: number) => {
       const item: CandidateItemModel = {

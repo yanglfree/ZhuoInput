@@ -175,6 +175,20 @@ napi_value SetT9Mode(napi_env env, napi_callback_info info) {
     return undef;
 }
 
+napi_value DestroyEngine(napi_env env, napi_callback_info) {
+    if (g_session) {
+        zhuo_session_free(g_session);
+        g_session = nullptr;
+    }
+    if (g_engine) {
+        zhuo_engine_free(g_engine);
+        g_engine = nullptr;
+    }
+    napi_value undef = nullptr;
+    napi_get_undefined(env, &undef);
+    return undef;
+}
+
 } // namespace
 
 EXTERN_C_START
@@ -186,6 +200,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"stepPage", nullptr, StepPage, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"toggleInputMode", nullptr, ToggleInputMode, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setT9Mode", nullptr, SetT9Mode, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"destroyEngine", nullptr, DestroyEngine, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

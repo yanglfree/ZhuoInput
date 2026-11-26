@@ -9,6 +9,7 @@ export struct CandidateBarComponent {
   @Prop preeditText: string = '';
   @Prop hasPrevPage: boolean = false;
   @Prop hasNextPage: boolean = false;
+  @Prop isDictReady: boolean = true;
   public onSelectCandidate: (indexInPage: number) => void = (): void => {};
   public onPageStep: (forward: boolean) => void = (): void => {};
 
@@ -25,7 +26,7 @@ export struct CandidateBarComponent {
 
       Row() {
         if (this.candidates.length === 0) {
-          Text($r('app.string.empty_candidates_hint'))
+          Text(this.isDictReady ? $r('app.string.empty_candidates_hint') : $r('app.string.dict_loading'))
             .fontSize(13)
             .fontColor(ImeTheme.TEXT_HINT)
             .padding({ left: 10 })

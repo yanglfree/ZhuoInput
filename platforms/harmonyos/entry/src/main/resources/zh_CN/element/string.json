@@ -1,6 +1,5 @@
 {
   "string": [
-    { "name": "app_name", "value": "卓输入法" },
     { "name": "module_desc", "value": "卓输入法拼音输入法扩展" },
     { "name": "ime_label", "value": "卓输入法" },
     { "name": "ime_desc", "value": "纯粹、极速、无广告的本地拼音输入法" },
@@ -14,6 +13,7 @@
     { "name": "key_qwerty", "value": "全键" },
     { "name": "page_prev", "value": "‹" },
     { "name": "page_next", "value": "›" },
-    { "name": "empty_candidates_hint", "value": "卓输入法就绪" }
+    { "name": "empty_candidates_hint", "value": "卓输入法就绪" },
+    { "name": "dict_loading", "value": "词库加载中…" }
   ]
 }

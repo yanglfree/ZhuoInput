@@ -2,6 +2,7 @@ import { InputMethodExtensionAbility, inputMethodEngine } from '@kit.IMEKit';
 import { Want } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
 import { ImeConstants } from './constants/ImeConstants';
+import { DictionaryRepository } from './repositories/DictionaryRepository';
 import { EngineBridgeService } from './services/EngineBridgeService';
 import { KeyboardControllerService } from './services/KeyboardControllerService';
 import { Logger } from './utils/Logger';
@@ -11,58 +12,94 @@ export default class ZhuoInputExtensionAbility extends InputMethodExtensionAbili
   private readonly engineBridge: EngineBridgeService = new EngineBridgeService();
   private readonly controller: KeyboardControllerService = new KeyboardControllerService(this.engineBridge);
   private panel: inputMethodEngine.Panel | undefined = undefined;
+  private isDestroyed: boolean = false;
+
+  private readonly onInputStart = (
+    _kbController: inputMethodEngine.KeyboardController,
+    client: inputMethodEngine.InputClient
+  ): void => {
+    this.controller.attachClient(client);
+  };
+
+  private readonly onInputStop = (): void => {
+    this.controller.detachClient();
+  };
+
+  private readonly onKeyDown = (keyEvent: inputMethodEngine.KeyEvent): boolean => {
+    const unicode: number = keyEvent.keyCode >= ImeConstants.KEYCODE_A
+      && keyEvent.keyCode <= ImeConstants.KEYCODE_Z
+      ? (97 + (keyEvent.keyCode - ImeConstants.KEYCODE_A))
+      : 0;
+    return this.controller.handleHardwareKey(
+      ImeConstants.KEY_EVENT_DOWN,
+      keyEvent.keyCode,
+      unicode,
+      0
+    );
+  };
+
+  private readonly onKeyUp = (keyEvent: inputMethodEngine.KeyEvent): boolean => {
+    return this.controller.handleHardwareKey(ImeConstants.KEY_EVENT_UP, keyEvent.keyCode, 0, 0);
+  };
 
   public onCreate(want: Want): void {
     Logger.info(`ZhuoInput onCreate ability: ${want.abilityName ?? ''}`);
-    const userDir: string = this.context.filesDir;
-    const dictPath: string = `${this.context.resourceDir}/${ImeConstants.DICT_FILENAME}`;
-    this.engineBridge.init(dictPath, userDir);
+    this.isDestroyed = false;
 
     const viewModel: KeyboardViewModel = new KeyboardViewModel(this.controller);
     AppStorage.setOrCreate<KeyboardViewModel>(ImeConstants.STORAGE_KEY_VIEW_MODEL, viewModel);
 
     this.registerImeCallbacks();
     this.createKeyboardPanel();
+    this.initDictionaryAsync(viewModel);
   }
 
   public onDestroy(): void {
     Logger.info('ZhuoInput onDestroy');
+    this.isDestroyed = true;
+
     const ability: inputMethodEngine.InputMethodAbility = inputMethodEngine.getInputMethodAbility();
+    ability.off('inputStart', this.onInputStart);
+    ability.off('inputStop', this.onInputStop);
+
+    const delegate: inputMethodEngine.KeyboardDelegate = inputMethodEngine.getKeyboardDelegate();
+    delegate.off('keyDown', this.onKeyDown);
+    delegate.off('keyUp', this.onKeyUp);
+
+    this.controller.detachClient();
+    this.engineBridge.destroy();
+
     if (this.panel !== undefined) {
       ability.destroyPanel(this.panel).catch((err: Error): void => {
         Logger.error(`Failed to destroy panel: ${err.message}`);
       });
+      this.panel = undefined;
     }
+  }
+
+  private initDictionaryAsync(viewModel: KeyboardViewModel): void {
+    const userDir: string = this.context.filesDir;
+    DictionaryRepository.prepareSystemDict(this.context)
+      .then((dictPath: string): void => {
+        if (this.isDestroyed) {
+          return;
+        }
+        const ok: boolean = this.engineBridge.init(dictPath, userDir);
+        viewModel.setDictReady(ok);
+      })
+      .catch((err: Error): void => {
+        Logger.error(`Async dictionary initialization failed: ${err.message}`);
+      });
   }
 
   private registerImeCallbacks(): void {
     const ability: inputMethodEngine.InputMethodAbility = inputMethodEngine.getInputMethodAbility();
-    ability.on(
-      'inputStart',
-      (_kbController: inputMethodEngine.KeyboardController, client: inputMethodEngine.TextInputClient): void => {
-        this.controller.attachClient(client);
-      }
-    );
-    ability.on('inputStop', (): void => {
-      this.controller.detachClient();
-    });
+    ability.on('inputStart', this.onInputStart);
+    ability.on('inputStop', this.onInputStop);
 
     const delegate: inputMethodEngine.KeyboardDelegate = inputMethodEngine.getKeyboardDelegate();
-    delegate.on('keyDown', (keyEvent: inputMethodEngine.KeyEvent): boolean => {
-      const unicode: number = keyEvent.keyCode >= ImeConstants.KEYCODE_A
-        && keyEvent.keyCode <= ImeConstants.KEYCODE_Z
-        ? (97 + (keyEvent.keyCode - ImeConstants.KEYCODE_A))
-        : 0;
-      return this.controller.handleHardwareKey(
-        ImeConstants.KEY_EVENT_DOWN,
-        keyEvent.keyCode,
-        unicode,
-        0
-      );
-    });
-    delegate.on('keyUp', (keyEvent: inputMethodEngine.KeyEvent): boolean => {
-      return this.controller.handleHardwareKey(ImeConstants.KEY_EVENT_UP, keyEvent.keyCode, 0, 0);
-    });
+    delegate.on('keyDown', this.onKeyDown);
+    delegate.on('keyUp', this.onKeyUp);
   }
 
   private createKeyboardPanel(): void {
@@ -72,10 +109,16 @@ export default class ZhuoInputExtensionAbility extends InputMethodExtensionAbili
       flag: inputMethodEngine.PanelFlag.FLG_FIXED
     };
     ability.createPanel(this.context, panelInfo).then((createdPanel: inputMethodEngine.Panel): void => {
+      if (this.isDestroyed) {
+        ability.destroyPanel(createdPanel).catch((err: Error): void => {
+          Logger.error(`Failed to destroy stale panel: ${err.message}`);
+        });
+        return;
+      }
       this.panel = createdPanel;
       const defaultDisplay: display.Display = display.getDefaultDisplaySync();
       const widthPx: number = defaultDisplay.width;
-      const heightPx: number = vp2px(ImeConstants.DEFAULT_KEYBOARD_HEIGHT_VP);
+      const heightPx: number = Math.round(ImeConstants.DEFAULT_KEYBOARD_HEIGHT_VP * defaultDisplay.densityPixels);
       createdPanel.resize(widthPx, heightPx).catch((err: Error): void => {
         Logger.error(`Failed to resize panel: ${err.message}`);
       });
