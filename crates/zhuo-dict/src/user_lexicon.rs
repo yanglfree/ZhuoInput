@@ -22,6 +22,19 @@ pub struct UserWordEntry {
     pub last_seq: u64,
 }
 
+/// A committed ASCII word (English/jargon/identifier) kept for quick recall.
+///
+/// English words carry no pinyin syllables, so they live in their own map instead of `by_syl`;
+/// they are only ever surfaced for ASCII input, never as Chinese candidates.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnglishWordEntry {
+    pub word: String,
+    pub count: u32,
+    pub last_ts_ms: u64,
+    #[serde(skip)]
+    pub last_seq: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UserLexiconStats {
     pub unique_words: usize,
@@ -44,6 +57,11 @@ enum WalOp {
         curr: String,
         ts_ms: u64,
     },
+    /// A committed ASCII word (no syllables), e.g. `windows`.
+    CommitEnglish {
+        word: String,
+        ts_ms: u64,
+    },
     SuppressWord {
         word: String,
     },
@@ -57,6 +75,9 @@ struct UserSnapshot {
     words: Vec<UserWordEntry>,
     bigrams: Vec<(String, String, u32, u64)>,
     suppressed: Vec<String>,
+    /// Added later: older snapshots simply have no English words.
+    #[serde(default)]
+    english: Vec<EnglishWordEntry>,
 }
 
 type InitialIndexEntry = (String, String, u32, u64, u64);
@@ -69,6 +90,8 @@ pub struct UserLexicon {
     by_initials: FxHashMap<String, Vec<InitialIndexEntry>>,
     bigrams: FxHashMap<(String, String), (u32, u64)>,
     suppressed: FxHashSet<String>,
+    /// Committed ASCII words keyed by lowercase form (see [`EnglishWordEntry`]).
+    english: FxHashMap<String, EnglishWordEntry>,
     custom_phrases: FxHashMap<String, Vec<CustomPhrase>>,
     wal_records: usize,
     total_commits: u64,
@@ -89,6 +112,7 @@ impl UserLexicon {
             by_initials: FxHashMap::default(),
             bigrams: FxHashMap::default(),
             suppressed: FxHashSet::default(),
+            english: FxHashMap::default(),
             custom_phrases: FxHashMap::default(),
             wal_records: 0,
             total_commits: 0,
@@ -185,6 +209,27 @@ impl UserLexicon {
         }
     }
 
+    /// Remember a committed ASCII word (`windows`, `ZhuoInput`, `wifi`, ...) so that the next
+    /// composition can offer it as the first candidate, and longer words can complete shorter
+    /// prefixes (`wind` -> `windows`).
+    ///
+    /// Only pure ASCII letters are accepted: digits/punctuation are handled by smart punctuation
+    /// and should never turn into candidates.
+    pub fn record_english_commit(&mut self, word: &str, ts_ms: u64) {
+        if !is_english_word(word) {
+            return;
+        }
+        let key = word.to_ascii_lowercase();
+        self.apply_commit_english(word.to_string(), key, ts_ms);
+        let _ = self.append_wal(&WalOp::CommitEnglish {
+            word: word.to_string(),
+            ts_ms,
+        });
+        if self.wal_records >= WAL_COMPACT_THRESHOLD {
+            let _ = self.compact();
+        }
+    }
+
     pub fn suppress_word(&mut self, word: &str) {
         if word.is_empty() {
             return;
@@ -271,6 +316,56 @@ impl UserLexicon {
         out
     }
 
+    /// Exact remembered ASCII word (case-insensitive), with its ranking boost.
+    pub fn lookup_english_exact(&self, word: &str, now_ms: u64) -> Option<(String, i16)> {
+        if !is_english_word(word) {
+            return None;
+        }
+        let key = word.to_ascii_lowercase();
+        let entry = self.english.get(&key)?;
+        if self.suppressed.contains(&entry.word) {
+            return None;
+        }
+        Some((
+            entry.word.clone(),
+            compute_user_boost(
+                entry.count,
+                entry.last_ts_ms,
+                entry.last_seq,
+                self.commit_seq,
+                now_ms,
+            ),
+        ))
+    }
+
+    /// Remembered ASCII words that extend `prefix` (e.g. `wind` -> `windows`), best first.
+    pub fn lookup_english_prefix(&self, prefix: &str, now_ms: u64, limit: usize) -> Vec<(String, i16)> {
+        if !is_english_word(prefix) {
+            return Vec::new();
+        }
+        let key = prefix.to_ascii_lowercase();
+        let mut out: Vec<(String, i16)> = self
+            .english
+            .iter()
+            .filter(|(k, e)| k.len() > key.len() && k.starts_with(&key) && !self.suppressed.contains(&e.word))
+            .map(|(_, e)| {
+                (
+                    e.word.clone(),
+                    compute_user_boost(
+                        e.count,
+                        e.last_ts_ms,
+                        e.last_seq,
+                        self.commit_seq,
+                        now_ms,
+                    ),
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out.truncate(limit);
+        out
+    }
+
     pub fn bigram_bonus(&self, prev: &str, curr: &str, now_ms: u64) -> i16 {
         if let Some(&(cnt, ts)) = self.bigrams.get(&(prev.to_string(), curr.to_string())) {
             return compute_user_boost(cnt, ts, 0, 10, now_ms).min(1800);
@@ -308,6 +403,7 @@ impl UserLexicon {
         self.by_initials.clear();
         self.bigrams.clear();
         self.suppressed.clear();
+        self.english.clear();
         self.wal_records = 0;
         self.total_commits = 0;
         self.commit_seq = 0;
@@ -330,6 +426,7 @@ impl UserLexicon {
                 .map(|((p, c), (cnt, ts))| (p.clone(), c.clone(), *cnt, *ts))
                 .collect(),
             suppressed: self.suppressed.iter().cloned().collect(),
+            english: self.english.values().cloned().collect(),
         };
         let json = serde_json::to_vec(&snap).map_err(|_| DictError::InvalidFormat)?;
         let crc = crc32fast::hash(&json);
@@ -383,6 +480,13 @@ impl UserLexicon {
         for s in snap.suppressed {
             self.suppressed.insert(s);
         }
+        snap.english.sort_by_key(|e| e.last_ts_ms);
+        for mut e in snap.english {
+            self.commit_seq = self.commit_seq.saturating_add(1);
+            e.last_seq = self.commit_seq;
+            self.total_commits += e.count as u64;
+            self.english.insert(e.word.to_ascii_lowercase(), e);
+        }
         Ok(())
     }
 
@@ -414,6 +518,9 @@ impl UserLexicon {
                     } => self.apply_commit_word(word, syllable_key, ts_ms),
                     WalOp::CommitBigram { prev, curr, ts_ms } => {
                         self.apply_commit_bigram(prev, curr, ts_ms)
+                    }
+                    WalOp::CommitEnglish { word, ts_ms } => {
+                        self.apply_commit_english(word.clone(), word.to_ascii_lowercase(), ts_ms)
                     }
                     WalOp::SuppressWord { word } => self.apply_suppress(&word),
                     WalOp::ClearSuppress { word } => {
@@ -469,6 +576,23 @@ impl UserLexicon {
         self.index_initials(&word, &syl_key, 1, ts_ms, seq);
     }
 
+    fn apply_commit_english(&mut self, word: String, key: String, ts_ms: u64) {
+        self.suppressed.remove(&word);
+        self.total_commits += 1;
+        self.commit_seq = self.commit_seq.saturating_add(1);
+        let seq = self.commit_seq;
+        let entry = self.english.entry(key).or_insert_with(|| EnglishWordEntry {
+            word: word.clone(),
+            count: 0,
+            last_ts_ms: ts_ms,
+            last_seq: seq,
+        });
+        entry.word = word;
+        entry.count = entry.count.saturating_add(1);
+        entry.last_ts_ms = ts_ms;
+        entry.last_seq = seq;
+    }
+
     fn apply_commit_bigram(&mut self, prev: String, curr: String, ts_ms: u64) {
         self.bigrams
             .entry((prev, curr))
@@ -481,6 +605,8 @@ impl UserLexicon {
 
     fn apply_suppress(&mut self, word: &str) {
         self.suppressed.insert(word.to_string());
+        let key = word.to_ascii_lowercase();
+        self.english.remove(&key);
         for list in self.by_syl.values_mut() {
             list.retain(|e| e.word != word);
         }
@@ -506,6 +632,11 @@ impl UserLexicon {
             list.push((word.to_string(), syl_key.to_string(), count, ts_ms, seq));
         }
     }
+}
+
+/// ASCII words we are willing to remember: letters only, 2-32 chars (`windows`, `ZhuoInput`).
+pub fn is_english_word(word: &str) -> bool {
+    (2..=32).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
 pub fn syllables_to_key(syls: &[SyllableId]) -> String {
@@ -640,5 +771,75 @@ mod tests {
         let l_init2 = lex.lookup_initials(b"l", 1_013_000, 10);
         assert_eq!(l_init2[0].0, "来");
         assert_eq!(l_init2[1].0, "了");
+    }
+
+    #[test]
+    fn english_words_roundtrip_through_wal_and_snapshot() {
+        let dir = std::env::temp_dir().join(format!("zhuo_english_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        {
+            let mut lex = UserLexicon::open_or_create(&dir).unwrap();
+            lex.record_english_commit("windows", 1_000_000);
+            lex.record_english_commit("Window", 1_001_000);
+            lex.record_english_commit("windows", 1_002_000);
+            // Not an ASCII word: ignored.
+            lex.record_english_commit("hi5", 1_003_000);
+            lex.record_english_commit("a", 1_004_000);
+
+            let (word, boost) = lex.lookup_english_exact("WINDOWS", 1_005_000).unwrap();
+            assert_eq!(word, "windows");
+            assert!(boost > 0);
+            assert!(lex.lookup_english_exact("hi5", 1_005_000).is_none());
+            assert!(lex.lookup_english_exact("a", 1_005_000).is_none());
+
+            // Casing follows the latest commit of that word.
+            assert_eq!(
+                lex.lookup_english_exact("window", 1_005_000).map(|(w, _)| w),
+                Some("Window".to_string())
+            );
+
+            let completions = lex.lookup_english_prefix("wind", 1_005_000, 5);
+            assert_eq!(completions.first().map(|(w, _)| w.as_str()), Some("windows"));
+        }
+
+        // WAL-only reopen keeps the memory.
+        {
+            let lex = UserLexicon::open_or_create(&dir).unwrap();
+            assert!(lex.lookup_english_exact("windows", 1_005_000).is_some());
+        }
+
+        // Compaction writes it into the snapshot and clears the WAL.
+        {
+            let mut lex = UserLexicon::open_or_create(&dir).unwrap();
+            lex.compact().unwrap();
+            assert_eq!(lex.wal_records, 0);
+        }
+        {
+            let lex = UserLexicon::open_or_create(&dir).unwrap();
+            assert!(lex.lookup_english_exact("windows", 1_005_000).is_some());
+            // `windows` and `Window` both extend `win`, best (#3 commits vs #1) first.
+            let completions = lex.lookup_english_prefix("win", 1_005_000, 5);
+            assert_eq!(
+                completions.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>(),
+                vec!["windows", "Window"]
+            );
+        }
+
+        // Suppression removes the remembered word.
+        {
+            let mut lex = UserLexicon::open_or_create(&dir).unwrap();
+            lex.suppress_word("windows");
+            assert!(lex.lookup_english_exact("windows", 1_005_000).is_none());
+            assert_eq!(
+                lex.lookup_english_prefix("win", 1_005_000, 5)
+                    .iter()
+                    .map(|(w, _)| w.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["Window"]
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

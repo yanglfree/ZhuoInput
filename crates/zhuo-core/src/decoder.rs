@@ -36,6 +36,8 @@ pub struct Candidate {
     pub boundaries: Vec<(u16, u16)>,
     pub score: i32,
     pub source: CandidateSource,
+    /// True when the syllables behind this candidate needed typo correction (`纠错`).
+    pub has_typo: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +127,7 @@ impl LatticeDecoder {
                 boundaries: Vec::new(),
                 score: 5000 - (cp.rank as i32 * 20),
                 source: CandidateSource::CustomPhrase,
+                has_typo: false,
             });
         }
 
@@ -180,6 +183,7 @@ impl LatticeDecoder {
                         + (raw_tail.len() as i32 * COVERAGE_WEIGHT_PER_BYTE)
                         + rank_adj,
                     source: CandidateSource::Sentence,
+                    has_typo: used_typo,
                 });
             }
         }
@@ -229,6 +233,7 @@ impl LatticeDecoder {
                 boundaries: we.boundaries.clone(),
                 score: we.base_score + full_bonus + coverage_bonus + len_bonus,
                 source,
+                has_typo: we.has_typo,
             });
         }
 
@@ -245,6 +250,7 @@ impl LatticeDecoder {
                         boundaries: vec![(0, 1)],
                         score: FULL_SPAN_BONUS_Q8 + uboost as i32 + 2400,
                         source: CandidateSource::UserPhrase,
+                        has_typo: false,
                     });
                 }
             }
@@ -264,6 +270,7 @@ impl LatticeDecoder {
                             boundaries: Vec::new(),
                             score: uboost as i32 + cov + 1500,
                             source: CandidateSource::Abbrev,
+                            has_typo: false,
                         });
                     }
                 }
@@ -287,6 +294,7 @@ impl LatticeDecoder {
                         boundaries: Vec::new(),
                         score: entry.unigram_q8 as i32 + bonus + cov + mix_bonus,
                         source: CandidateSource::Abbrev,
+                        has_typo: false,
                     });
                 }
             }
@@ -311,25 +319,106 @@ impl LatticeDecoder {
             }
         }
 
-        // 8. If nothing matched, or input contains uppercase ASCII letters (Shift+A, Hello, iPhone),
-        // promote exact-case RawAscii to Candidate #1.
+        // 8. Keep the typed ASCII word selectable (`windows`) and recall remembered words.
+        //
+        // Ranking rules (Space must never stop committing the Chinese candidate by accident):
+        // - no candidate explains the whole input -> the word is Candidate #1 (nothing better exists);
+        // - remembered word (exact or as a completion of this prefix) -> English first, that is what
+        //   the user keeps choosing here;
+        // - otherwise -> right after the best Chinese candidate, so the word is one digit away but
+        //   Space still commits Chinese;
+        // - clean pinyin (`nihao`) stays untouched unless the user remembered that exact word.
         let has_uppercase = raw_tail.bytes().any(|b| b.is_ascii_uppercase());
-        if (deduped.is_empty() || (config.auto_english_camelcase && has_uppercase))
-            && !seen.contains(raw_tail)
-        {
-            deduped.insert(
-                0,
-                Candidate {
-                    text: raw_tail.to_string(),
-                    comment: "英文".to_string(),
-                    consumed_bytes: raw_tail.len(),
-                    syllables: Vec::new(),
-                    boundaries: Vec::new(),
-                    score: FULL_SPAN_BONUS_Q8 + 6000,
-                    source: CandidateSource::RawAscii,
-                },
-            );
+        let camelcase = config.auto_english_camelcase && has_uppercase;
+        let ascii_word = !is_t9
+            && raw_tail.len() >= 2
+            && raw_tail.bytes().all(|b| b.is_ascii_alphabetic());
+        let clean_full_span = deduped.iter().any(|c| {
+            c.consumed_bytes == raw_tail.len()
+                && !c.has_typo
+                && matches!(
+                    c.source,
+                    CandidateSource::Sentence
+                        | CandidateSource::SystemPhrase
+                        | CandidateSource::UserPhrase
+                        | CandidateSource::SingleChar
+                        | CandidateSource::Abbrev
+                        | CandidateSource::CustomPhrase
+                )
+        });
+
+        let mut english_block: Vec<Candidate> = Vec::new();
+        let mut english_has_memory = false;
+        if config.enable_english_candidates && ascii_word {
+            let lower = raw_tail.to_ascii_lowercase();
+            let learned_exact = user.lookup_english_exact(&lower, now_ms);
+            let learned_prefix = if raw_tail.len() >= 3 {
+                user.lookup_english_prefix(&lower, now_ms, 3)
+            } else {
+                Vec::new()
+            };
+            let has_memory = learned_exact.is_some() || !learned_prefix.is_empty();
+            english_has_memory = has_memory;
+            let remembered_boost = learned_exact.as_ref().map(|(_, b)| *b).unwrap_or(0) as i32;
+
+            if !clean_full_span || has_memory {
+                let suppress = user.is_suppressed(raw_tail);
+                if !suppress {
+                    english_block.push(Candidate {
+                        text: raw_tail.to_string(),
+                        comment: "英文".to_string(),
+                        consumed_bytes: raw_tail.len(),
+                        syllables: Vec::new(),
+                        boundaries: Vec::new(),
+                        score: FULL_SPAN_BONUS_Q8 + 6000 + remembered_boost,
+                        source: CandidateSource::RawAscii,
+                        has_typo: false,
+                    });
+                }
+                for (word, boost) in learned_prefix {
+                    if word.eq_ignore_ascii_case(raw_tail) || user.is_suppressed(&word) {
+                        continue;
+                    }
+                    english_block.push(Candidate {
+                        text: word,
+                        comment: "英文".to_string(),
+                        consumed_bytes: raw_tail.len(),
+                        syllables: Vec::new(),
+                        boundaries: Vec::new(),
+                        score: FULL_SPAN_BONUS_Q8 + 4000 + boost as i32,
+                        source: CandidateSource::RawAscii,
+                        has_typo: false,
+                    });
+                }
+            }
         }
+        if english_block.is_empty() && camelcase && !seen.contains(raw_tail) {
+            english_block.push(Candidate {
+                text: raw_tail.to_string(),
+                comment: "英文".to_string(),
+                consumed_bytes: raw_tail.len(),
+                syllables: Vec::new(),
+                boundaries: Vec::new(),
+                score: FULL_SPAN_BONUS_Q8 + 6000,
+                source: CandidateSource::RawAscii,
+                has_typo: false,
+            });
+        }
+
+        if !english_block.is_empty() {
+            let top_covers = deduped
+                .first()
+                .is_some_and(|c| c.consumed_bytes == raw_tail.len());
+            let english_first =
+                camelcase || (!clean_full_span && (!top_covers || english_has_memory));
+            let insert_at = if english_first { 0 } else { 1.min(deduped.len()) };
+            if deduped.is_empty() {
+                deduped = english_block;
+            } else {
+                deduped.splice(insert_at..insert_at, english_block);
+            }
+        }
+        deduped.truncate(64);
 
         DecodeOutput {
             candidates: deduped,

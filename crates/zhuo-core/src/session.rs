@@ -1,5 +1,5 @@
 use crate::config::{CharsetMode, EngineConfig, InputMode, PunctuationMode, ShiftToggleAction};
-use crate::decoder::{Candidate, LatticeDecoder};
+use crate::decoder::{Candidate, CandidateSource, LatticeDecoder};
 use crate::keymap::{KeyCode, KeyEvent, KeyEventKind, Modifiers};
 use crate::punctuation::PunctuationState;
 use std::sync::{Arc, RwLock};
@@ -232,6 +232,7 @@ impl InputSession {
                         .map(|s| s.text.as_str())
                         .collect();
                     out.push_str(&self.raw_input);
+                    self.remember_committed_english(&out);
                     commit_text = Some(out);
                 }
                 ShiftToggleAction::CommitCandidate => {
@@ -570,6 +571,7 @@ impl InputSession {
                     .map(|s| s.text.as_str())
                     .collect();
                 text.push_str(&self.raw_input);
+                self.remember_committed_english(&text);
                 self.reset_composition();
                 self.punct_state.observe_committed(&text);
                 self.build_outcome(true, Some(text), None)
@@ -686,6 +688,27 @@ impl InputSession {
         self.highlighted = 0;
     }
 
+    /// Committing the raw composition (`Enter`, bare `Shift`) still teaches the English word, but
+    /// only when the IME itself offered it — a half-typed pinyin tail must not become a vocabulary
+    /// entry.
+    fn remember_committed_english(&mut self, text: &str) {
+        if !self.locked_segments.is_empty() || text != self.raw_input {
+            return;
+        }
+        let ascii_word = text.len() >= 2 && text.bytes().all(|b| b.is_ascii_alphabetic());
+        if !ascii_word {
+            return;
+        }
+        let offered = self.candidates.iter().any(|c| {
+            matches!(c.source, CandidateSource::RawAscii) && c.text.eq_ignore_ascii_case(text)
+        });
+        if offered {
+            if let Ok(mut lex) = self.engine.user_lexicon.write() {
+                lex.record_english_commit(text, self.last_ts_ms);
+            }
+        }
+    }
+
     fn commit_candidate_at(&mut self, abs_idx: usize) -> KeyOutcome {
         let Some(cand) = self.candidates.get(abs_idx).cloned() else {
             return self.build_outcome(true, None, None);
@@ -727,6 +750,10 @@ impl InputSession {
             }
             if !cand.syllables.is_empty() {
                 lex.record_commit(&cand.text, &cand.syllables, prev.as_deref(), self.last_ts_ms);
+            } else if matches!(cand.source, CandidateSource::RawAscii) {
+                // ASCII words carry no syllables: remember them separately so the next `wind*`
+                // composition can offer them straight away.
+                lex.record_english_commit(&cand.text, self.last_ts_ms);
             }
             // If user built a multi-segment phrase (<= 8 chars), learn whole phrase too!
             if !self.locked_segments.is_empty()
@@ -1129,6 +1156,95 @@ mod tests {
         }
         let commit = press_key(&mut s, KeyCode::Return);
         assert_eq!(commit.commit_text.as_deref(), Some("window"));
+    }
+
+    #[test]
+    fn english_word_is_offered_and_remembered_without_hijacking_pinyin() {
+        let eng = test_engine();
+        let mut s = eng.create_session();
+
+        // Nothing decodes `hello` as pinyin with the seed dict, so the typed word leads.
+        let typed = type_chars(&mut s, "hello");
+        assert_eq!(
+            typed.candidates.first().map(|c| c.text.as_str()),
+            Some("hello"),
+            "candidates: {:?}",
+            typed.candidates.iter().map(|c| (&c.text, &c.comment)).collect::<Vec<_>>()
+        );
+        assert_eq!(typed.candidates[0].comment, "英文");
+
+        // Committing it must learn the word (no syllables, English memory).
+        let committed = press_key(&mut s, KeyCode::Space);
+        assert_eq!(committed.commit_text.as_deref(), Some("hello"));
+        assert!(eng
+            .user_lexicon
+            .read()
+            .unwrap()
+            .lookup_english_exact("hello", 1_764_050_000_000)
+            .is_some());
+
+        // Typing it again puts the word first, and a bare prefix recalls it.
+        let again = type_chars(&mut s, "hello");
+        assert_eq!(again.candidates[0].text, "hello");
+        s.reset_composition();
+        let prefix = type_chars(&mut s, "hell");
+        assert_eq!(prefix.candidates[0].text, "hell");
+        assert!(
+            prefix.candidates.iter().any(|c| c.text == "hello"),
+            "expected hello completion, got {:?}",
+            prefix.candidates.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()
+        );
+
+        // `nihao` is clean pinyin: no English candidate is injected and 你好 stays first.
+        s.reset_composition();
+        let chinese = type_chars(&mut s, "nihao");
+        assert_eq!(chinese.candidates[0].text, "你好");
+        assert!(chinese.candidates.iter().all(|c| c.text != "nihao"));
+
+        // A typo correction still leads; the ASCII word is only one digit away.
+        s.reset_composition();
+        let typo = type_chars(&mut s, "tiann");
+        assert_eq!(typo.candidates[0].text, "天");
+        assert!(typo.candidates.iter().any(|c| c.text == "tiann"));
+        assert!(
+            eng.user_lexicon
+                .read()
+                .unwrap()
+                .lookup_english_exact("tiann", 1_764_050_000_000)
+                .is_none(),
+            "typing alone must not remember anything"
+        );
+
+        // Enter (raw ASCII commit) also remembers the word when the IME offered it.
+        s.reset_composition();
+        type_chars(&mut s, "world");
+        let enter = press_key(&mut s, KeyCode::Return);
+        assert_eq!(enter.commit_text.as_deref(), Some("world"));
+        assert!(eng
+            .user_lexicon
+            .read()
+            .unwrap()
+            .lookup_english_exact("world", 1_764_050_000_000)
+            .is_some());
+    }
+
+    #[test]
+    fn remembered_english_word_never_displaces_clean_pinyin() {
+        let eng = test_engine();
+        {
+            let mut lex = eng.user_lexicon.write().unwrap();
+            lex.record_english_commit("he", 1_764_050_000_000);
+        }
+        let mut s = eng.create_session();
+        let out = type_chars(&mut s, "he");
+        assert_eq!(out.candidates[0].text, "和");
+        assert_eq!(out.candidates[1].text, "he");
+
+        // With the feature off the ASCII word disappears entirely.
+        eng.config.write().unwrap().enable_english_candidates = false;
+        let mut s2 = eng.create_session();
+        let off = type_chars(&mut s2, "hello");
+        assert!(off.candidates.iter().all(|c| c.text != "hello"));
     }
 
     #[test]

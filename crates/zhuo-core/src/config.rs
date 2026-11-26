@@ -78,6 +78,8 @@ pub struct EngineConfig {
     pub page_size: usize,
     pub shift_toggle_action: ShiftToggleAction,
     pub auto_english_camelcase: bool,
+    /// Offer the typed ASCII word as a candidate and remember it (`windows` -> `wind` recalls it).
+    pub enable_english_candidates: bool,
     pub enable_v_mode: bool,
     pub enable_macros: bool,
     pub enable_abbrev_pinyin: bool,
@@ -96,6 +98,7 @@ impl Default for EngineConfig {
             page_size: 7,
             shift_toggle_action: ShiftToggleAction::CommitRawAscii,
             auto_english_camelcase: true,
+            enable_english_candidates: true,
             enable_v_mode: true,
             enable_macros: true,
             enable_abbrev_pinyin: true,

@@ -95,6 +95,7 @@ pub fn dynamic_macro_candidates(
             boundaries: Vec::new(),
             score: 4000 - (idx as i32 * 50),
             source: CandidateSource::Macro,
+            has_typo: false,
         })
         .collect()
 }

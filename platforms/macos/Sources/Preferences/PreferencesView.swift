@@ -224,6 +224,7 @@ private struct SmartInputSettingsView: View {
                 Toggle("启用 v 模式（v12*34 计算、v123.4 大写金额、vGitHub 英文直通）", isOn: $store.config.enable_v_mode)
                 Toggle("启用动态日期时间宏（rq 日期、sj 时间、xq 星期）", isOn: $store.config.enable_macros)
                 Toggle("驼峰英文自动保留原词候选", isOn: $store.config.auto_english_camelcase)
+                Toggle("英文候选与联想（输入的英文进入候选并记忆，如 windows、wind → windows）", isOn: $store.config.enable_english_candidates)
             }
             .padding(8)
         }

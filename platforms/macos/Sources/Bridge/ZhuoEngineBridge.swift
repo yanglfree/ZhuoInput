@@ -82,6 +82,7 @@ public struct ZhuoAppConfig: Codable, Equatable, Sendable {
     public var page_size: Int = 7
     public var shift_toggle_action: ShiftToggleOption = .commitRawAscii
     public var auto_english_camelcase: Bool = true
+    public var enable_english_candidates: Bool = true
     public var enable_v_mode: Bool = true
     public var enable_macros: Bool = true
     public var enable_abbrev_pinyin: Bool = true
@@ -115,7 +116,7 @@ public struct ZhuoAppConfig: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case pinyin_schema, fuzzy_flags, charset, punctuation_mode, smart_numeric_punct
-        case page_size, shift_toggle_action, auto_english_camelcase
+        case page_size, shift_toggle_action, auto_english_camelcase, enable_english_candidates
         case enable_v_mode, enable_macros, enable_abbrev_pinyin, enable_typo_correction
         case ascii_default_apps
         case candidate_orientation, candidate_theme, candidate_font_size, show_hud_badge
@@ -135,6 +136,7 @@ public struct ZhuoAppConfig: Codable, Equatable, Sendable {
         page_size = try c.decodeIfPresent(Int.self, forKey: .page_size) ?? d.page_size
         shift_toggle_action = try c.decodeIfPresent(ShiftToggleOption.self, forKey: .shift_toggle_action) ?? d.shift_toggle_action
         auto_english_camelcase = try c.decodeIfPresent(Bool.self, forKey: .auto_english_camelcase) ?? d.auto_english_camelcase
+        enable_english_candidates = try c.decodeIfPresent(Bool.self, forKey: .enable_english_candidates) ?? d.enable_english_candidates
         enable_v_mode = try c.decodeIfPresent(Bool.self, forKey: .enable_v_mode) ?? d.enable_v_mode
         enable_macros = try c.decodeIfPresent(Bool.self, forKey: .enable_macros) ?? d.enable_macros
         enable_abbrev_pinyin = try c.decodeIfPresent(Bool.self, forKey: .enable_abbrev_pinyin) ?? d.enable_abbrev_pinyin

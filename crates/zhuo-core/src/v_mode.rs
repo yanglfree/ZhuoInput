@@ -22,6 +22,7 @@ pub fn evaluate_v_mode(raw: &str) -> Vec<Candidate> {
             boundaries: Vec::new(),
             score: 10_000,
             source: CandidateSource::VMode,
+            has_typo: false,
         });
         if body.chars().any(|c| "+-*/%^()".contains(c)) {
             out.push(Candidate {
@@ -32,6 +33,7 @@ pub fn evaluate_v_mode(raw: &str) -> Vec<Candidate> {
                 boundaries: Vec::new(),
                 score: 9_800,
                 source: CandidateSource::VMode,
+                has_typo: false,
             });
         }
     }
@@ -48,6 +50,7 @@ pub fn evaluate_v_mode(raw: &str) -> Vec<Candidate> {
                     boundaries: Vec::new(),
                     score: 9_600,
                     source: CandidateSource::VMode,
+                    has_typo: false,
                 });
             }
             if num.fract().abs() < 1e-9 && num <= 9999_9999.0 {
@@ -59,6 +62,7 @@ pub fn evaluate_v_mode(raw: &str) -> Vec<Candidate> {
                     boundaries: Vec::new(),
                     score: 9_400,
                     source: CandidateSource::VMode,
+                    has_typo: false,
                 });
             }
         }
@@ -74,6 +78,7 @@ pub fn evaluate_v_mode(raw: &str) -> Vec<Candidate> {
             boundaries: Vec::new(),
             score: 9_500,
             source: CandidateSource::VMode,
+            has_typo: false,
         });
     }
 
@@ -87,6 +92,7 @@ pub fn evaluate_v_mode(raw: &str) -> Vec<Candidate> {
             boundaries: Vec::new(),
             score: 9_000,
             source: CandidateSource::VMode,
+            has_typo: false,
         });
     }
 
