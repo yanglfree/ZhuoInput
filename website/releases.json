@@ -6,6 +6,7 @@
   "platforms": {
     "macos": {
       "name": "macOS",
+      "status": "available",
       "minOs": "macOS 14.0+",
       "arch": "arm64",
       "mode": "direct",
@@ -30,6 +31,7 @@
     },
     "windows": {
       "name": "Windows",
+      "status": "available",
       "minOs": "Windows 10 / 11",
       "arch": "x64 + x86 WoW64 / ARM64",
       "mode": "direct",
@@ -56,6 +58,7 @@
     },
     "android": {
       "name": "Android",
+      "status": "available",
       "minOs": "Android 7.0+ (API 24)",
       "arch": "arm64-v8a + x86_64 (16KB 页对齐)",
       "mode": "direct",
@@ -71,23 +74,23 @@
     },
     "ios": {
       "name": "iOS / iPadOS",
+      "status": "coming_soon",
       "minOs": "iOS 15.0+",
       "arch": "arm64 (无网络权限扩展)",
       "mode": "store",
-      "isDefaultStoreUrl": true,
       "storeName": "App Store",
-      "storeUrl": "https://apps.apple.com/cn/app/zhuoinput/id6740000000",
-      "label": "前往 App Store 获取（缺省地址）"
+      "storeUrl": null,
+      "label": "App Store 即将上架"
     },
     "harmonyos": {
       "name": "HarmonyOS NEXT",
+      "status": "coming_soon",
       "minOs": "HarmonyOS NEXT (API 12+)",
       "arch": "aarch64 Stage IMEKit",
       "mode": "store",
-      "isDefaultStoreUrl": true,
       "storeName": "华为应用市场 AppGallery",
-      "storeUrl": "https://appgallery.huawei.com/app/detail?id=com.youdroid.inputmethod.zhuo",
-      "label": "前往华为应用市场获取（缺省地址）"
+      "storeUrl": null,
+      "label": "华为应用市场即将上架"
     }
   }
 }

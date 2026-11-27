@@ -33,6 +33,9 @@ if [[ ! -f "$DOWNLOADS_DIR/SHA256SUMS.txt" ]]; then
   exit 1
 fi
 
+echo "[cloudflare] Verifying website release consistency..."
+python3 "$ROOT_DIR/scripts/check_website.py"
+
 echo "[cloudflare] Verifying local installer checksums..."
 (cd "$DOWNLOADS_DIR" && shasum -a 256 -c SHA256SUMS.txt)
 

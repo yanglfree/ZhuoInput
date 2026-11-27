@@ -81,10 +81,10 @@ done
 
 MAC_ARCH="$(lipo -archs "$ROOT_DIR/build/macos/DerivedData/Build/Products/Release/ZhuoInput.app/Contents/MacOS/ZhuoInput" | tr ' ' ',')"
 
-python3 - "$VERSION" "$MAC_ARCH" "$DOWNLOADS_DIR" "$WEBSITE_DIR/releases.json" "$WEBSITE_DIR/releases-data.js" <<'PY'
+python3 - "$VERSION" "$MAC_ARCH" "$DOWNLOADS_DIR" "$WEBSITE_DIR/releases.json" <<'PY'
 import datetime, hashlib, json, os, sys
 
-version, mac_arch, downloads_dir, json_out, js_out = sys.argv[1:6]
+version, mac_arch, downloads_dir, json_out = sys.argv[1:5]
 built_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def file_meta(filename):
@@ -117,6 +117,7 @@ manifest = {
     "platforms": {
         "macos": {
             "name": "macOS",
+            "status": "available",
             "minOs": "macOS 14.0+",
             "arch": mac_arch,
             "mode": "direct",
@@ -133,6 +134,7 @@ manifest = {
         },
         "windows": {
             "name": "Windows",
+            "status": "available",
             "minOs": "Windows 10 / 11",
             "arch": "x64 + x86 WoW64 / ARM64",
             "mode": "direct",
@@ -151,6 +153,7 @@ manifest = {
         },
         "android": {
             "name": "Android",
+            "status": "available",
             "minOs": "Android 7.0+ (API 24)",
             "arch": "arm64-v8a + x86_64 (16KB 页对齐)",
             "mode": "direct",
@@ -162,23 +165,23 @@ manifest = {
         },
         "ios": {
             "name": "iOS / iPadOS",
+            "status": "coming_soon",
             "minOs": "iOS 15.0+",
             "arch": "arm64 (无网络权限扩展)",
             "mode": "store",
-            "isDefaultStoreUrl": True,
             "storeName": "App Store",
-            "storeUrl": "https://apps.apple.com/cn/app/zhuoinput/id6740000000",
-            "label": "前往 App Store 获取（缺省地址）",
+            "storeUrl": None,
+            "label": "App Store 即将上架",
         },
         "harmonyos": {
             "name": "HarmonyOS NEXT",
+            "status": "coming_soon",
             "minOs": "HarmonyOS NEXT (API 12+)",
             "arch": "aarch64 Stage IMEKit",
             "mode": "store",
-            "isDefaultStoreUrl": True,
             "storeName": "华为应用市场 AppGallery",
-            "storeUrl": "https://appgallery.huawei.com/app/detail?id=com.youdroid.inputmethod.zhuo",
-            "label": "前往华为应用市场获取（缺省地址）",
+            "storeUrl": None,
+            "label": "华为应用市场即将上架",
         },
     },
 }
@@ -186,12 +189,10 @@ manifest = {
 with open(json_out, "w", encoding="utf-8") as f:
     json.dump(manifest, f, ensure_ascii=False, indent=2)
     f.write("\n")
-
-with open(js_out, "w", encoding="utf-8") as f:
-    f.write("window.ZHUO_RELEASES = ")
-    json.dump(manifest, f, ensure_ascii=False, indent=2)
-    f.write(";\n")
 PY
+
+python3 "$ROOT_DIR/scripts/sync_website_releases.py"
+python3 "$ROOT_DIR/scripts/check_website.py"
 
 ls -lh "$DOWNLOADS_DIR"
 cat "$DOWNLOADS_DIR/SHA256SUMS.txt"

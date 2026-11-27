@@ -1,85 +1,6 @@
 (() => {
   "use strict";
 
-  const FALLBACK_RELEASES = {
-    version: "0.2.0",
-    builtAt: "2026-11-27",
-    checksumsUrl: "./downloads/SHA256SUMS.txt",
-    platforms: {
-      macos: {
-        name: "macOS",
-        minOs: "macOS 14.0+",
-        arch: "arm64",
-        mode: "direct",
-        primary: {
-          label: "下载 macOS 磁盘映像 (.dmg)",
-          filename: "ZhuoInput-0.2.0-macOS.dmg",
-          url: "./downloads/ZhuoInput-0.2.0-macOS.dmg",
-          sizeLabel: "-- MB",
-          sha256: "",
-        },
-        secondary: {
-          label: "下载用户空间安装器 (.pkg)",
-          filename: "ZhuoInput-0.2.0-macOS.pkg",
-          url: "./downloads/ZhuoInput-0.2.0-macOS.pkg",
-          sizeLabel: "-- MB",
-          sha256: "",
-        },
-      },
-      windows: {
-        name: "Windows",
-        minOs: "Windows 10 / 11",
-        arch: "x64 + ARM64",
-        mode: "direct",
-        primary: {
-          label: "下载 Windows 64 位安装包 (.exe)",
-          filename: "ZhuoInputSetup-0.2.0-x64.exe",
-          url: "./downloads/ZhuoInputSetup-0.2.0-x64.exe",
-          sizeLabel: "-- MB",
-          sha256: "",
-          arch: "x64 (含 x86 WoW64)",
-        },
-        secondary: {
-          label: "下载 Windows ARM64 安装包 (.exe)",
-          filename: "ZhuoInputSetup-0.2.0-arm64.exe",
-          url: "./downloads/ZhuoInputSetup-0.2.0-arm64.exe",
-          sizeLabel: "-- MB",
-          sha256: "",
-          arch: "ARM64 (含 x86 WoW64)",
-        },
-      },
-      android: {
-        name: "Android",
-        minOs: "Android 7.0+",
-        arch: "arm64-v8a + x86_64",
-        mode: "direct",
-        primary: {
-          label: "下载 Android 安装包 (.apk)",
-          filename: "ZhuoInput-0.2.0-Android.apk",
-          url: "./downloads/ZhuoInput-0.2.0-Android.apk",
-          sizeLabel: "-- MB",
-          sha256: "",
-        },
-      },
-      ios: {
-        name: "iOS / iPadOS",
-        minOs: "iOS 15.0+",
-        mode: "store",
-        isDefaultStoreUrl: true,
-        storeUrl: "https://apps.apple.com/cn/app/zhuoinput/id6740000000",
-        label: "前往 App Store 下载 ↗",
-      },
-      harmonyos: {
-        name: "HarmonyOS NEXT",
-        minOs: "API 12+",
-        mode: "store",
-        isDefaultStoreUrl: true,
-        storeUrl: "https://appgallery.huawei.com/app/detail?id=com.youdroid.inputmethod.zhuo",
-        label: "前往华为应用市场下载 ↗",
-      },
-    },
-  };
-
   // ---------- Toast ----------
   let toastTimer = null;
   function showToast(msg) {
@@ -135,12 +56,93 @@
     if (/iPhone|iPad|iPod/i.test(ua)) return "ios";
     if (/Win/i.test(platform) || /Windows/i.test(ua)) return "windows";
     if (/Mac/i.test(platform) || /Macintosh/i.test(ua)) return "macos";
-    return "macos";
+    return "unknown";
   }
 
   const copyPayloadStore = new Map();
 
+  function setCardButton(containerId, node) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.replaceChildren(node);
+  }
+
+  function updateStoreCard({
+    platData,
+    statusId,
+    actionsId,
+    buttonId,
+    footerId,
+    defaultSoonLabel,
+    availableLabel,
+  }) {
+    if (!platData) return;
+    const isAvailable =
+      platData.status === "available" &&
+      typeof platData.storeUrl === "string" &&
+      platData.storeUrl.startsWith("https://");
+
+    const statusEl = document.getElementById(statusId);
+    if (statusEl) {
+      statusEl.textContent = isAvailable ? "商店可用" : "即将上架";
+      statusEl.className = "status-pill " + (isAvailable ? "status-ready" : "status-soon");
+    }
+
+    if (isAvailable) {
+      const a = document.createElement("a");
+      a.className = "btn btn-store btn-block";
+      a.id = buttonId;
+      a.href = platData.storeUrl;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+
+      const mainSpan = document.createElement("span");
+      mainSpan.textContent = platData.label || availableLabel;
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "btn-meta";
+      metaSpan.textContent = platData.storeName || "官方商店";
+      a.append(mainSpan, metaSpan);
+      setCardButton(actionsId, a);
+
+      const footerEl = document.getElementById(footerId);
+      if (footerEl) {
+        const preview = document.createElement("code");
+        preview.className = "hash-preview";
+        preview.textContent = platData.storeUrl.replace(/^https?:\/\//, "");
+        const copyBtn = document.createElement("button");
+        copyBtn.className = "copy-mini-btn";
+        copyBtn.type = "button";
+        copyBtn.dataset.copyText = platData.storeUrl;
+        copyBtn.textContent = "复制链接";
+        footerEl.replaceChildren(preview, copyBtn);
+      }
+    } else {
+      const btn = document.createElement("button");
+      btn.className = "btn btn-disabled btn-block";
+      btn.id = buttonId;
+      btn.type = "button";
+      btn.disabled = true;
+
+      const mainSpan = document.createElement("span");
+      mainSpan.textContent = platData.label || defaultSoonLabel;
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "btn-meta";
+      metaSpan.textContent = "审核筹备中";
+      btn.append(mainSpan, metaSpan);
+      setCardButton(actionsId, btn);
+
+      const footerEl = document.getElementById(footerId);
+      if (footerEl) {
+        const msg = document.createElement("span");
+        msg.className = "hash-preview";
+        msg.textContent = "上架后将在此提供商店入口";
+        footerEl.replaceChildren(msg);
+      }
+    }
+  }
+
   function applyReleases(data) {
+    if (!data || typeof data !== "object") return;
     const ver = data.version || "0.2.0";
     document.querySelectorAll("[data-version]").forEach((el) => {
       el.textContent = `v${ver}`;
@@ -154,20 +156,26 @@
     const p = data.platforms || {};
     if (p.macos) {
       const macMeta = document.getElementById("mac-meta");
-      if (macMeta) macMeta.textContent = `${p.macos.minOs} · ${p.macos.arch}`;
+      if (macMeta) {
+        const archNote = p.macos.arch === "arm64" ? "仅支持 Apple Silicon（M1 及更新）" : p.macos.arch;
+        macMeta.textContent = `${archNote} · ${p.macos.minOs}`;
+      }
       const dmgA = document.getElementById("dl-macos-dmg");
       const pkgA = document.getElementById("dl-macos-pkg");
       if (dmgA && p.macos.primary) {
         dmgA.href = p.macos.primary.url;
-        document.getElementById("dl-macos-dmg-size").textContent = p.macos.primary.sizeLabel;
+        const sizeEl = document.getElementById("dl-macos-dmg-size");
+        if (sizeEl) sizeEl.textContent = p.macos.primary.sizeLabel;
         if (p.macos.primary.sha256) {
-          document.getElementById("hash-macos-dmg").textContent = `SHA256: ${p.macos.primary.sha256.slice(0, 16)}…`;
+          const hashEl = document.getElementById("hash-macos-dmg");
+          if (hashEl) hashEl.textContent = `SHA256: ${p.macos.primary.sha256.slice(0, 16)}…`;
           copyPayloadStore.set("hash-macos-dmg-full", p.macos.primary.sha256);
         }
       }
       if (pkgA && p.macos.secondary) {
         pkgA.href = p.macos.secondary.url;
-        document.getElementById("dl-macos-pkg-size").textContent = p.macos.secondary.sizeLabel;
+        const sizeEl = document.getElementById("dl-macos-pkg-size");
+        if (sizeEl) sizeEl.textContent = p.macos.secondary.sizeLabel;
       }
     }
 
@@ -176,15 +184,18 @@
       const armA = document.getElementById("dl-win-arm64");
       if (x64A && p.windows.primary) {
         x64A.href = p.windows.primary.url;
-        document.getElementById("dl-win-x64-size").textContent = p.windows.primary.sizeLabel;
+        const sizeEl = document.getElementById("dl-win-x64-size");
+        if (sizeEl) sizeEl.textContent = p.windows.primary.sizeLabel;
         if (p.windows.primary.sha256) {
-          document.getElementById("hash-win-x64").textContent = `SHA256: ${p.windows.primary.sha256.slice(0, 16)}…`;
+          const hashEl = document.getElementById("hash-win-x64");
+          if (hashEl) hashEl.textContent = `SHA256: ${p.windows.primary.sha256.slice(0, 16)}…`;
           copyPayloadStore.set("hash-win-x64-full", p.windows.primary.sha256);
         }
       }
       if (armA && p.windows.secondary) {
         armA.href = p.windows.secondary.url;
-        document.getElementById("dl-win-arm64-size").textContent = p.windows.secondary.sizeLabel;
+        const sizeEl = document.getElementById("dl-win-arm64-size");
+        if (sizeEl) sizeEl.textContent = p.windows.secondary.sizeLabel;
       }
     }
 
@@ -192,24 +203,37 @@
       const apkA = document.getElementById("dl-android-apk");
       if (apkA) {
         apkA.href = p.android.primary.url;
-        document.getElementById("dl-android-apk-size").textContent = p.android.primary.sizeLabel;
+        const sizeEl = document.getElementById("dl-android-apk-size");
+        if (sizeEl) sizeEl.textContent = p.android.primary.sizeLabel;
         if (p.android.primary.sha256) {
-          document.getElementById("hash-android-apk").textContent = `SHA256: ${p.android.primary.sha256.slice(0, 16)}…`;
+          const hashEl = document.getElementById("hash-android-apk");
+          if (hashEl) hashEl.textContent = `SHA256: ${p.android.primary.sha256.slice(0, 16)}…`;
           copyPayloadStore.set("hash-android-apk-full", p.android.primary.sha256);
         }
       }
     }
 
-    if (p.ios?.storeUrl) {
-      const iosA = document.getElementById("dl-ios-store");
-      if (iosA) iosA.href = p.ios.storeUrl;
-    }
-    if (p.harmonyos?.storeUrl) {
-      const hmA = document.getElementById("dl-harmony-store");
-      if (hmA) hmA.href = p.harmonyos.storeUrl;
-    }
+    updateStoreCard({
+      platData: p.ios,
+      statusId: "status-ios",
+      actionsId: "actions-ios",
+      buttonId: "dl-ios-store",
+      footerId: "footer-ios",
+      defaultSoonLabel: "App Store 即将上架",
+      availableLabel: "前往 App Store 下载 ↗",
+    });
 
-    // Populate Checksum Table
+    updateStoreCard({
+      platData: p.harmonyos,
+      statusId: "status-harmonyos",
+      actionsId: "actions-harmonyos",
+      buttonId: "dl-harmony-store",
+      footerId: "footer-harmonyos",
+      defaultSoonLabel: "华为应用市场即将上架",
+      availableLabel: "前往华为应用市场下载 ↗",
+    });
+
+    // Populate Checksum Table with safe DOM APIs
     const rows = [];
     if (p.macos?.primary) rows.push({ item: p.macos.primary, arch: `macOS (${p.macos.arch})` });
     if (p.macos?.secondary) rows.push({ item: p.macos.secondary, arch: `macOS (${p.macos.arch})` });
@@ -219,7 +243,7 @@
 
     const tbody = document.getElementById("checksum-tbody");
     if (tbody) {
-      tbody.innerHTML = "";
+      tbody.replaceChildren();
       rows.forEach(({ item, arch }) => {
         const tr = document.createElement("tr");
         const shortHash = item.sha256 ? `${item.sha256.slice(0, 14)}…${item.sha256.slice(-8)}` : "待生成";
@@ -236,7 +260,9 @@
         tdArch.textContent = arch;
 
         const tdSize = document.createElement("td");
-        tdSize.innerHTML = `<code>${item.sizeLabel}</code>`;
+        const sizeCode = document.createElement("code");
+        sizeCode.textContent = item.sizeLabel;
+        tdSize.appendChild(sizeCode);
 
         const tdHash = document.createElement("td");
         tdHash.className = "checksum-hash";
@@ -267,12 +293,15 @@
     const heroSub = document.getElementById("hero-cta-sub");
     const headerCta = document.getElementById("header-cta");
 
+    const iosReady = p.ios?.status === "available" && typeof p.ios?.storeUrl === "string" && p.ios.storeUrl.startsWith("https://");
+    const hmReady = p.harmonyos?.status === "available" && typeof p.harmonyos?.storeUrl === "string" && p.harmonyos.storeUrl.startsWith("https://");
+
     const ctaMap = {
       macos: {
         href: p.macos?.primary?.url || "#download",
         download: true,
         label: `下载 macOS 版 v${ver} (.dmg)`,
-        sub: `${p.macos?.primary?.sizeLabel || ""} · 兼容 macOS 14.0+`,
+        sub: `${p.macos?.primary?.sizeLabel || ""} · 仅支持 Apple Silicon · macOS 14+`,
         header: "下载 macOS 版",
       },
       windows: {
@@ -289,25 +318,51 @@
         sub: `${p.android?.primary?.sizeLabel || ""} · arm64 + x86_64`,
         header: "下载 Android 版",
       },
-      ios: {
-        href: p.ios?.storeUrl || "#download",
+      ios: iosReady
+        ? {
+            href: p.ios.storeUrl,
+            download: false,
+            external: true,
+            label: "前往 App Store 获取 iOS 版 ↗",
+            sub: "零联网权限系统键盘扩展",
+            header: "App Store",
+          }
+        : {
+            href: "#download",
+            download: false,
+            external: false,
+            label: "iOS 版即将上架 · 查看桌面端",
+            sub: "macOS / Windows / Android 现已开放直装下载",
+            header: "查看下载",
+          },
+      harmonyos: hmReady
+        ? {
+            href: p.harmonyos.storeUrl,
+            download: false,
+            external: true,
+            label: "前往华为应用市场获取 ↗",
+            sub: "HarmonyOS NEXT 原生 IMEKit",
+            header: "应用市场",
+          }
+        : {
+            href: "#download",
+            download: false,
+            external: false,
+            label: "HarmonyOS NEXT 版即将上架 · 查看桌面端",
+            sub: "macOS / Windows / Android 现已开放直装下载",
+            header: "查看下载",
+          },
+      unknown: {
+        href: "#download",
         download: false,
-        external: true,
-        label: "前往 App Store 获取 iOS 版 ↗",
-        sub: "缺省应用商店地址 · 零联网权限扩展",
-        header: "App Store",
-      },
-      harmonyos: {
-        href: p.harmonyos?.storeUrl || "#download",
-        download: false,
-        external: true,
-        label: "前往华为应用市场获取 ↗",
-        sub: "HarmonyOS NEXT · 缺省商店地址",
-        header: "应用市场",
+        external: false,
+        label: "选择你的平台 ↓",
+        sub: "macOS (Apple Silicon) · Windows · Android",
+        header: "立即下载",
       },
     };
 
-    const selected = ctaMap[detected] || ctaMap.macos;
+    const selected = ctaMap[detected] || ctaMap.unknown;
     if (heroCta && heroLabel && heroSub) {
       heroCta.href = selected.href;
       if (selected.download) {
@@ -330,15 +385,13 @@
     }
   }
 
-  const initialData = window.ZHUO_RELEASES || FALLBACK_RELEASES;
-  applyReleases(initialData);
   fetch("./releases.json")
     .then((r) => (r.ok ? r.json() : null))
     .then((json) => {
       if (json) applyReleases(json);
     })
     .catch(() => {
-      /* file:// offline mode relies cleanly on window.ZHUO_RELEASES */
+      /* Static HTML already hydrated by sync_website_releases.py */
     });
 
   // Global copy delegation
@@ -367,7 +420,8 @@
       { text: "今天天气真", hint: "5字锁词" },
       { text: "今天天气", hint: "4字锁词" },
       { text: "今天", hint: "2字锁词" },
-      { text: "近", hint: "单字" },
+      { text: "今", hint: "单字" },
+      { text: "近", hint: "同音" },
     ],
     jintiantianqi: [
       { text: "今天天气", hint: "整句" },
@@ -381,7 +435,7 @@
     ],
     tianqi: [
       { text: "天气", hint: "常用词" },
-      { text: "添置", hint: "联想" },
+      { text: "天齐", hint: "同音" },
     ],
     zhenbucuo: [
       { text: "真不错", hint: "常用短语" },
@@ -396,7 +450,6 @@
     zhuoshurufa: [
       { text: "卓输入法", hint: "整句首选" },
       { text: "卓", hint: "单字" },
-      { text: "着", hint: "单字" },
       { text: "输入法", hint: "高频词" },
     ],
     zhuo: [
@@ -405,6 +458,9 @@
       { text: "捉", hint: "同音" },
       { text: "着", hint: "常用" },
       { text: "浊", hint: "同音" },
+      { text: "拙", hint: "同音" },
+      { text: "琢", hint: "同音" },
+      { text: "酌", hint: "同音" },
     ],
     shurufa: [
       { text: "输入法", hint: "常用词" },
@@ -414,7 +470,6 @@
     nihao: [
       { text: "你好", hint: "常用词" },
       { text: "拟好", hint: "同音" },
-      { text: "泥好", hint: "同音" },
       { text: "你", hint: "单字" },
       { text: "拟", hint: "单字" },
     ],
@@ -423,12 +478,18 @@
       { text: "拟", hint: "同音" },
       { text: "泥", hint: "同音" },
       { text: "逆", hint: "同音" },
+      { text: "尼", hint: "同音" },
+      { text: "妮", hint: "同音" },
+      { text: "匿", hint: "同音" },
     ],
     hao: [
       { text: "好", hint: "首选" },
       { text: "号", hint: "同音" },
       { text: "毫", hint: "同音" },
       { text: "豪", hint: "同音" },
+      { text: "浩", hint: "同音" },
+      { text: "耗", hint: "同音" },
+      { text: "皓", hint: "同音" },
     ],
     nh: [
       { text: "你好", hint: "简拼" },
@@ -436,6 +497,149 @@
       { text: "南海", hint: "简拼" },
       { text: "年华", hint: "简拼" },
       { text: "那好", hint: "简拼" },
+      { text: "能耗", hint: "简拼" },
+      { text: "内耗", hint: "简拼" },
+      { text: "拿回", hint: "简拼" },
+    ],
+    woaini: [
+      { text: "我爱你", hint: "常用短语" },
+      { text: "我爱", hint: "2字" },
+      { text: "我", hint: "单字" },
+    ],
+    wo: [
+      { text: "我", hint: "首选" },
+      { text: "握", hint: "同音" },
+      { text: "窝", hint: "同音" },
+      { text: "卧", hint: "同音" },
+      { text: "沃", hint: "同音" },
+      { text: "喔", hint: "同音" },
+    ],
+    ai: [
+      { text: "爱", hint: "首选" },
+      { text: "艾", hint: "同音" },
+      { text: "矮", hint: "同音" },
+      { text: "挨", hint: "同音" },
+    ],
+    xiexie: [
+      { text: "谢谢", hint: "常用词" },
+      { text: "写写", hint: "同音" },
+      { text: "谢", hint: "单字" },
+    ],
+    zaoshanghao: [
+      { text: "早上好", hint: "常用短语" },
+      { text: "早上", hint: "2字" },
+    ],
+    wanshanghao: [
+      { text: "晚上好", hint: "常用短语" },
+      { text: "晚上", hint: "2字" },
+    ],
+    mingtianjian: [
+      { text: "明天见", hint: "常用短语" },
+      { text: "明天", hint: "2字" },
+    ],
+    womenyiqi: [
+      { text: "我们一起", hint: "常用短语" },
+      { text: "我们", hint: "2字" },
+    ],
+    women: [
+      { text: "我们", hint: "常用词" },
+      { text: "我", hint: "单字" },
+    ],
+    zhongguo: [
+      { text: "中国", hint: "常用词" },
+      { text: "忠国", hint: "同音" },
+      { text: "中", hint: "单字" },
+    ],
+    beijing: [
+      { text: "北京", hint: "城市" },
+      { text: "背景", hint: "同音" },
+      { text: "北", hint: "单字" },
+    ],
+    shanghai: [
+      { text: "上海", hint: "城市" },
+      { text: "伤害", hint: "同音" },
+      { text: "商海", hint: "同音" },
+    ],
+    shenzhen: [
+      { text: "深圳", hint: "城市" },
+      { text: "深", hint: "单字" },
+    ],
+    gongzuo: [
+      { text: "工作", hint: "常用词" },
+      { text: "共做", hint: "同音" },
+    ],
+    xuexi: [
+      { text: "学习", hint: "常用词" },
+      { text: "学", hint: "单字" },
+    ],
+    kaifa: [
+      { text: "开发", hint: "常用词" },
+      { text: "开", hint: "单字" },
+    ],
+    chengxuyuan: [
+      { text: "程序员", hint: "常用词" },
+      { text: "程序", hint: "2字" },
+    ],
+    jianpan: [
+      { text: "键盘", hint: "常用词" },
+      { text: "简盘", hint: "同音" },
+    ],
+    shuangpin: [
+      { text: "双拼", hint: "输入法" },
+      { text: "双", hint: "单字" },
+    ],
+    pinyin: [
+      { text: "拼音", hint: "输入法" },
+      { text: "拼", hint: "单字" },
+    ],
+    cidian: [
+      { text: "词典", hint: "常用词" },
+      { text: "辞典", hint: "同音" },
+    ],
+    ciku: [
+      { text: "词库", hint: "常用词" },
+      { text: "此库", hint: "同音" },
+    ],
+    jietu: [
+      { text: "截图", hint: "常用词" },
+      { text: "解图", hint: "同音" },
+    ],
+    yinsi: [
+      { text: "隐私", hint: "常用词" },
+      { text: "因私", hint: "同音" },
+    ],
+    kuaisu: [
+      { text: "快速", hint: "常用词" },
+      { text: "快", hint: "单字" },
+    ],
+    chuncui: [
+      { text: "纯粹", hint: "常用词" },
+      { text: "纯", hint: "单字" },
+    ],
+    ganjing: [
+      { text: "干净", hint: "常用词" },
+      { text: "甘井", hint: "同音" },
+    ],
+    shunshou: [
+      { text: "顺手", hint: "常用词" },
+      { text: "顺", hint: "单字" },
+    ],
+    diannao: [
+      { text: "电脑", hint: "常用词" },
+      { text: "电", hint: "单字" },
+    ],
+    shouji: [
+      { text: "手机", hint: "常用词" },
+      { text: "收集", hint: "同音" },
+      { text: "手记", hint: "同音" },
+    ],
+    chifan: [
+      { text: "吃饭", hint: "常用词" },
+      { text: "吃", hint: "单字" },
+    ],
+    hecha: [
+      { text: "喝茶", hint: "常用词" },
+      { text: "核查", hint: "同音" },
     ],
     wind: [
       { text: "windows", hint: "英文联想" },
@@ -515,8 +719,8 @@
     return null;
   }
 
-  function getCandidates(raw) {
-    if (!raw) return [];
+  function getCandidateLookup(raw) {
+    if (!raw) return { items: [], isMiss: false };
     const lower = raw.toLowerCase();
 
     // Dynamic date/time macros
@@ -528,24 +732,33 @@
     const weekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
 
     if (lower === "rq") {
-      return [
-        { text: dateCn, hint: "日期宏" },
-        { text: dateDash, hint: "ISO 日期" },
-        { text: "日期", hint: "简拼" },
-      ];
+      return {
+        items: [
+          { text: dateCn, hint: "日期宏" },
+          { text: dateDash, hint: "ISO 日期" },
+          { text: "日期", hint: "简拼" },
+        ],
+        isMiss: false,
+      };
     }
     if (lower === "sj") {
-      return [
-        { text: timeStr, hint: "时间宏" },
-        { text: "时间", hint: "简拼" },
-        { text: "世界", hint: "简拼" },
-      ];
+      return {
+        items: [
+          { text: timeStr, hint: "时间宏" },
+          { text: "时间", hint: "简拼" },
+          { text: "世界", hint: "简拼" },
+        ],
+        isMiss: false,
+      };
     }
     if (lower === "xq") {
-      return [
-        { text: weekdays[now.getDay()], hint: "星期宏" },
-        { text: "星期", hint: "简拼" },
-      ];
+      return {
+        items: [
+          { text: weekdays[now.getDay()], hint: "星期宏" },
+          { text: "星期", hint: "简拼" },
+        ],
+        isMiss: false,
+      };
     }
 
     // v-mode
@@ -561,11 +774,14 @@
         list.push({ text: calc, hint: "v模式计算" });
       }
       list.push({ text: body, hint: "v模式直通" });
-      return list;
+      return { items: list, isMiss: false };
     }
 
     if (LEXICON[lower]) {
-      return [...LEXICON[lower], { text: raw, hint: "英文原词" }];
+      return {
+        items: [...LEXICON[lower], { text: raw, hint: "英文原词" }],
+        isMiss: false,
+      };
     }
 
     // Prefix matching fallback
@@ -576,29 +792,38 @@
       }
     }
     if (prefixHits.length > 0) {
-      return [...prefixHits.slice(0, 4), { text: raw, hint: "英文原词" }];
+      return {
+        items: [...prefixHits.slice(0, 9), { text: raw, hint: "英文原词" }],
+        isMiss: false,
+      };
     }
 
-    return [
-      { text: raw, hint: "英文原词" },
-      { text: `${raw} (卓解码)`, hint: "演示候选" },
-    ];
+    return {
+      items: [{ text: raw, hint: "英文原词" }],
+      isMiss: true,
+    };
   }
 
+  const PAGE_SIZE = 5;
   const sandboxEl = document.getElementById("sandbox-input");
   const committedEl = document.getElementById("committed-text");
   const preeditEl = document.getElementById("preedit-text");
   const panelEl = document.getElementById("candidate-panel");
   const candPreeditEl = document.getElementById("cand-preedit-display");
+  const candPageHintEl = document.getElementById("cand-page-hint");
   const candListEl = document.getElementById("cand-list");
+  const candMissHintEl = document.getElementById("cand-miss-hint");
+  const imeNoticeEl = document.getElementById("sandbox-ime-notice");
   const hudEl = document.getElementById("ime-mode-hud");
   const hudTextEl = document.getElementById("ime-mode-text");
 
   const imeState = {
     isEnglish: false,
+    isComposing: false,
     committed: "欢迎体验卓输入法，",
     preedit: "jintiantianqizhenbucuo",
     selectedIdx: 0,
+    page: 0,
     shiftAloneCandidate: false,
   };
 
@@ -606,17 +831,35 @@
     if (imeState.preedit) {
       imeState.committed += imeState.preedit;
       imeState.preedit = "";
+      imeState.page = 0;
+      imeState.selectedIdx = 0;
     }
     imeState.isEnglish = !imeState.isEnglish;
     renderSandbox();
   }
 
-  function commitCandidate(idx) {
-    const cands = getCandidates(imeState.preedit);
-    const chosen = cands[idx];
+  function getCurrentPageSlice() {
+    const { items, isMiss } = imeState.isEnglish
+      ? { items: [], isMiss: false }
+      : getCandidateLookup(imeState.preedit);
+    const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+    if (imeState.page >= totalPages) imeState.page = totalPages - 1;
+    if (imeState.page < 0) imeState.page = 0;
+    const start = imeState.page * PAGE_SIZE;
+    const pageItems = items.slice(start, start + PAGE_SIZE);
+    if (imeState.selectedIdx >= pageItems.length) {
+      imeState.selectedIdx = Math.max(0, pageItems.length - 1);
+    }
+    return { pageItems, totalPages, isMiss };
+  }
+
+  function commitCandidate(localIdx) {
+    const { pageItems } = getCurrentPageSlice();
+    const chosen = pageItems[localIdx];
     if (!chosen) return;
     imeState.committed += chosen.text;
     imeState.preedit = "";
+    imeState.page = 0;
     imeState.selectedIdx = 0;
     renderSandbox();
   }
@@ -626,24 +869,49 @@
     preeditEl.textContent = imeState.preedit;
     hudTextEl.textContent = imeState.isEnglish ? "英" : "中";
     hudEl.classList.toggle("is-en", imeState.isEnglish);
+    if (imeNoticeEl) {
+      imeNoticeEl.hidden = !imeState.isComposing;
+    }
 
-    if (sandboxEl && sandboxEl.value !== imeState.preedit) {
+    if (sandboxEl && !imeState.isComposing && sandboxEl.value !== imeState.preedit) {
       sandboxEl.value = imeState.preedit;
     }
 
-    const cands = imeState.isEnglish ? [] : getCandidates(imeState.preedit);
-    if (!imeState.preedit || imeState.isEnglish || cands.length === 0) {
+    const { pageItems, totalPages, isMiss } = getCurrentPageSlice();
+    if (!imeState.preedit || imeState.isEnglish || pageItems.length === 0) {
       panelEl.style.display = "none";
       return;
     }
 
     panelEl.style.display = "block";
     candPreeditEl.textContent = imeState.preedit;
-    candListEl.innerHTML = "";
-    cands.slice(0, 5).forEach((c, idx) => {
+    if (candPageHintEl) {
+      candPageHintEl.textContent =
+        totalPages > 1
+          ? `第 ${imeState.page + 1}/${totalPages} 页 · -/= 翻页 · Space / 1-5 选词`
+          : "Space / 1-5 选词";
+    }
+    if (candMissHintEl) {
+      candMissHintEl.hidden = !isMiss;
+    }
+
+    candListEl.replaceChildren();
+    pageItems.forEach((c, idx) => {
       const li = document.createElement("li");
       li.className = "cand-item" + (idx === imeState.selectedIdx ? " is-selected" : "");
-      li.innerHTML = `<span class="cand-index">${idx + 1}.</span><span>${c.text}</span><span class="cand-hint">${c.hint}</span>`;
+
+      const idxSpan = document.createElement("span");
+      idxSpan.className = "cand-index";
+      idxSpan.textContent = `${idx + 1}.`;
+
+      const textSpan = document.createElement("span");
+      textSpan.textContent = c.text;
+
+      const hintSpan = document.createElement("span");
+      hintSpan.className = "cand-hint";
+      hintSpan.textContent = c.hint;
+
+      li.append(idxSpan, textSpan, hintSpan);
       li.addEventListener("click", (e) => {
         e.stopPropagation();
         commitCandidate(idx);
@@ -662,7 +930,22 @@
     sandboxEl?.focus();
   });
 
+  sandboxEl?.addEventListener("compositionstart", () => {
+    imeState.isComposing = true;
+    renderSandbox();
+  });
+
+  sandboxEl?.addEventListener("compositionend", () => {
+    imeState.isComposing = false;
+    if (sandboxEl) {
+      sandboxEl.value = imeState.preedit;
+    }
+    renderSandbox();
+  });
+
   sandboxEl?.addEventListener("keydown", (ev) => {
+    if (ev.isComposing || imeState.isComposing) return;
+
     if (ev.key === "Shift") {
       imeState.shiftAloneCandidate = true;
       return;
@@ -671,6 +954,7 @@
 
     if (ev.key === "Escape") {
       imeState.preedit = "";
+      imeState.page = 0;
       imeState.selectedIdx = 0;
       renderSandbox();
       return;
@@ -690,11 +974,14 @@
     }
 
     if (imeState.preedit) {
+      const { pageItems, totalPages } = getCurrentPageSlice();
       if (ev.key === " " || ev.key === "Enter") {
         ev.preventDefault();
         if (ev.key === "Enter") {
           imeState.committed += imeState.preedit;
           imeState.preedit = "";
+          imeState.page = 0;
+          imeState.selectedIdx = 0;
           renderSandbox();
         } else {
           commitCandidate(imeState.selectedIdx);
@@ -706,16 +993,34 @@
         commitCandidate(Number(ev.key) - 1);
         return;
       }
+      if (ev.key === "=" && !imeState.preedit.startsWith("v")) {
+        ev.preventDefault();
+        if (imeState.page + 1 < totalPages) {
+          imeState.page += 1;
+          imeState.selectedIdx = 0;
+          renderSandbox();
+        }
+        return;
+      }
+      if (ev.key === "-" && !imeState.preedit.startsWith("v")) {
+        ev.preventDefault();
+        if (imeState.page > 0) {
+          imeState.page -= 1;
+          imeState.selectedIdx = 0;
+          renderSandbox();
+        }
+        return;
+      }
       if (ev.key === "ArrowDown" || ev.key === "ArrowRight") {
         ev.preventDefault();
-        const max = Math.min(5, getCandidates(imeState.preedit).length);
+        const max = Math.max(1, pageItems.length);
         imeState.selectedIdx = (imeState.selectedIdx + 1) % max;
         renderSandbox();
         return;
       }
       if (ev.key === "ArrowUp" || ev.key === "ArrowLeft") {
         ev.preventDefault();
-        const max = Math.min(5, getCandidates(imeState.preedit).length);
+        const max = Math.max(1, pageItems.length);
         imeState.selectedIdx = (imeState.selectedIdx - 1 + max) % max;
         renderSandbox();
         return;
@@ -741,13 +1046,15 @@
   });
 
   sandboxEl?.addEventListener("keyup", (ev) => {
+    if (ev.isComposing || imeState.isComposing) return;
     if (ev.key === "Shift" && imeState.shiftAloneCandidate) {
       imeState.shiftAloneCandidate = false;
       toggleImeMode();
     }
   });
 
-  sandboxEl?.addEventListener("input", () => {
+  sandboxEl?.addEventListener("input", (ev) => {
+    if (ev.isComposing || imeState.isComposing) return;
     if (imeState.isEnglish) {
       sandboxEl.value = "";
       return;
@@ -755,6 +1062,7 @@
     const raw = sandboxEl.value.trim();
     if (!raw) {
       imeState.preedit = "";
+      imeState.page = 0;
       imeState.selectedIdx = 0;
       renderSandbox();
       return;
@@ -762,11 +1070,13 @@
     if (/^[0-9]+(\.[0-9]*)?$/.test(raw)) {
       imeState.committed += raw;
       imeState.preedit = "";
+      imeState.page = 0;
       sandboxEl.value = "";
       renderSandbox();
       return;
     }
     imeState.preedit = raw;
+    imeState.page = 0;
     imeState.selectedIdx = 0;
     renderSandbox();
   });
@@ -775,11 +1085,13 @@
     btn.addEventListener("click", () => {
       const val = btn.dataset.preset;
       imeState.isEnglish = false;
+      imeState.isComposing = false;
       if (/^[0-9.]+$/.test(val)) {
         imeState.committed += val;
         imeState.preedit = "";
       } else {
         imeState.preedit = val;
+        imeState.page = 0;
         imeState.selectedIdx = 0;
       }
       renderSandbox();
@@ -790,6 +1102,7 @@
   document.getElementById("sandbox-clear")?.addEventListener("click", () => {
     imeState.committed = "";
     imeState.preedit = "";
+    imeState.page = 0;
     imeState.selectedIdx = 0;
     renderSandbox();
     sandboxEl?.focus();
@@ -854,7 +1167,7 @@
     const stage = document.getElementById("keyboard-stage");
     const map = SCHEMAS[schemaKey] || SCHEMAS.xiaohe;
     if (!stage) return;
-    stage.innerHTML = "";
+    stage.replaceChildren();
     KB_ROWS.forEach((row) => {
       const rowEl = document.createElement("div");
       rowEl.className = "kb-row";
@@ -862,11 +1175,20 @@
         const [initial, finals] = map[letter] || ["", ""];
         const keyEl = document.createElement("div");
         keyEl.className = "keycap";
-        keyEl.innerHTML = `
-          <span class="keycap-letter">${letter}</span>
-          <span class="keycap-initial">${initial || "&nbsp;"}</span>
-          <span class="keycap-finals">${finals}</span>
-        `;
+
+        const letterEl = document.createElement("span");
+        letterEl.className = "keycap-letter";
+        letterEl.textContent = letter;
+
+        const initEl = document.createElement("span");
+        initEl.className = "keycap-initial";
+        initEl.textContent = initial || "\u00a0";
+
+        const finalsEl = document.createElement("span");
+        finalsEl.className = "keycap-finals";
+        finalsEl.textContent = finals;
+
+        keyEl.append(letterEl, initEl, finalsEl);
         rowEl.appendChild(keyEl);
       });
       stage.appendChild(rowEl);

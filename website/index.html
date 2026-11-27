@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>卓输入法 ZhuoInput — 纯粹、极速、隐私优先的全平台本地拼音输入法</title>
-  <meta name="description" content="卓输入法 (ZhuoInput) 是一款由 Rust 内核驱动的零广告、零联网、零后台臃肿的全平台本地拼音输入法，支持 macOS、Windows、Android 直接下载及 iOS、HarmonyOS NEXT 应用商店获取。">
+  <meta name="description" content="卓输入法（ZhuoInput）是一款由 Rust 内核驱动的零广告、零联网、零推送的全平台本地拼音输入法，支持 macOS、Windows、Android 直接下载，iOS 与 HarmonyOS NEXT 即将上架。">
   <meta property="og:title" content="卓输入法 ZhuoInput v0.2.0 — 纯粹、极速、全平台本地拼音输入法">
-  <meta property="og:description" content="56.6 万本地 mmap 词库、亚毫秒级整句解码、5 种双拼、搜狗词库迁移与仿微信本地截图。支持 Windows / macOS / Android / iOS / HarmonyOS NEXT。">
+  <meta property="og:description" content="56.6 万本地词库、逐键解码 P99 < 0.84 ms、5 种双拼、搜狗词库迁移与仿微信本地截图。支持 Windows / macOS / Android（iOS / 鸿蒙即将上架）。">
   <meta property="og:type" content="website">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=0.2.0">
 </head>
 <body>
   <div class="page-grain" aria-hidden="true"></div>
@@ -25,7 +25,7 @@
       </a>
 
       <nav class="nav-links" aria-label="主导航">
-        <a href="#sandbox">实时体验</a>
+        <a href="#sandbox">交互演示</a>
         <a href="#download">全平台下载</a>
         <a href="#features">核心能力</a>
         <a href="#shuangpin">双拼键位</a>
@@ -43,13 +43,13 @@
   </header>
 
   <main>
-    <!-- Hero + Live IME Sandbox -->
+    <!-- Hero + Interactive IME Sandbox -->
     <section class="hero" id="sandbox">
       <div class="container hero-grid">
         <div class="hero-copy">
           <div class="eyebrow-row">
-            <span class="seal-tag">零广告 · 零联网 · 零后台</span>
-            <span class="meta-tag">Rust 内核 · <span data-version>v0.2.0</span> 正式发布</span>
+            <span class="seal-tag">零广告 · 零联网 · 零推送</span>
+            <span class="meta-tag">Rust 内核 · <span data-version>v0.2.0</span> 公开预览</span>
           </div>
 
           <h1 class="hero-title">
@@ -58,13 +58,13 @@
           </h1>
 
           <p class="hero-lead">
-            <strong>卓输入法（ZhuoInput）</strong> 用一套共享 Rust + 零拷贝 <code>mmap</code> 词库内核取代臃肿商业输入法。完整保留 <code>Shift</code> 切中英、全拼/五种双拼、渐进锁词与搜狗词库迁移，彻底移除弹窗、云端上报与后台守护进程。
+            <strong>卓输入法（ZhuoInput）</strong> 用一套共享本地引擎取代臃肿商业输入法。完整保留 <code>Shift</code> 切中英、全拼/五种双拼、渐进锁词与搜狗词库迁移，没有广告弹窗、云端上报、热词推送与后台广告进程。
           </p>
 
           <div class="hero-cta-group">
             <a class="btn btn-primary btn-lg" id="hero-primary-cta" href="#download">
               <span class="cta-main" id="hero-cta-label">下载最新版 v0.2.0</span>
-              <span class="cta-sub" id="hero-cta-sub">macOS · Windows · Android / iOS / 鸿蒙</span>
+              <span class="cta-sub" id="hero-cta-sub">macOS (Apple Silicon) · Windows · Android</span>
             </a>
             <a class="btn btn-secondary btn-lg" href="#download">
               查看全部 5 大平台 ↓
@@ -81,23 +81,30 @@
               <dd>0.248 <small>ms</small></dd>
             </div>
             <div class="metric-item">
-              <dt>黄金整句 Top-1</dt>
-              <dd>99.06<small>%</small></dd>
+              <dt>逐键解码 P99</dt>
+              <dd>&lt; 0.84 <small>ms</small></dd>
             </div>
             <div class="metric-item">
               <dt>macOS 运行内存</dt>
               <dd>39.7 <small>MB</small></dd>
             </div>
           </dl>
+
+          <details class="metrics-details">
+            <summary>实测环境与指标口径说明（Apple Silicon · 本地离线基准）</summary>
+            <p>
+              系统词库含 566,119 词条与 950,090 条 Bigram（<code>system.zdict</code> 42 MB）；逐键延迟由 <code>zhuo-cli eval</code> 按逐字母前缀实测：<code>dev.tsv</code>（302 句 / 8,218 键）P50 0.248 ms / P99 0.716 ms，<code>test.tsv</code>（503 句 / 14,890 键）P50 0.261 ms / P99 0.834 ms；macOS 内存为空闲态 <code>vmmap --summary</code> 物理内存足迹 39.7 MB（峰值 48.1 MB，词库只读 <code>mmap</code> 43.7 MB）。
+            </p>
+          </details>
         </div>
 
         <!-- Interactive IME Playground -->
-        <div class="sandbox-shell" aria-label="卓输入法实时交互沙盒">
+        <div class="sandbox-shell" aria-label="卓输入法交互演示区">
           <div class="sandbox-chrome">
             <div class="window-dots" aria-hidden="true">
               <span></span><span></span><span></span>
             </div>
-            <div class="chrome-title">ZhuoInput 实时解码演练（可直接在下方输入拼音）</div>
+            <div class="chrome-title">交互演示（内置示例词，完整词库请下载体验）</div>
             <div class="chrome-controls">
               <button class="chip-btn is-active" type="button" data-orientation="horizontal">横排</button>
               <button class="chip-btn" type="button" data-orientation="vertical">竖排</button>
@@ -129,9 +136,12 @@
               autocomplete="off"
               autocapitalize="off"
               spellcheck="false"
-              aria-label="在卓输入法沙盒中输入拼音测试"
-              placeholder="点击这里直接敲拼音，如 jintiantianqizhenbucuo..."
+              aria-label="在卓输入法交互演示框中输入拼音测试"
+              placeholder="点击这里直接敲拼音，如 jintiantianqizhenbucuo、woaini..."
             >
+            <div class="sandbox-ime-notice" id="sandbox-ime-notice" hidden>
+              检测到系统输入法正在组字，请先切到英文状态再体验
+            </div>
 
             <!-- Floating Candidate Bar -->
             <div class="candidate-panel is-glass is-horizontal" id="candidate-panel" aria-live="polite">
@@ -140,6 +150,7 @@
                 <span class="cand-page-hint" id="cand-page-hint">Space / 1-5 选词 · -/= 翻页</span>
               </div>
               <ol class="cand-list" id="cand-list"></ol>
+              <p class="cand-miss-hint" id="cand-miss-hint" hidden>示例词库未收录，试试下方快捷示例</p>
             </div>
           </div>
 
@@ -164,20 +175,23 @@
         <div class="section-head">
           <div>
             <span class="section-kicker">ALL PLATFORMS · RELEASE <span data-version>v0.2.0</span></span>
-            <h2 class="section-title">全平台下载与商店入口</h2>
+            <h2 class="section-title">全平台下载与发行状态</h2>
             <p class="section-desc">
-              Windows 与 macOS 提供最新签名/打包直装包，Android 提供 16KB 页对齐 Release APK；iOS 与 HarmonyOS NEXT 提供缺省应用商店入口（可在 <code>website/releases.json</code> 随时替换）。
+              macOS（仅 Apple Silicon）、Windows 与 Android 提供直装包；iOS 与 HarmonyOS NEXT 正在筹备应用商店上架，上架后将在此开放入口。
             </p>
+            <div class="trust-notice">
+              <strong>安装信任提示：</strong>当前公开预览版尚未经过 Apple 公证或 Windows 代码签名，首次打开需要手动放行（详见下方指引）；下载后建议校验 SHA-256 确保包体完整。
+            </div>
           </div>
           <div class="release-meta-box">
             <div>当前版本：<strong data-version>v0.2.0</strong></div>
-            <div>构建时间：<span id="release-built-at">2026-11-27</span></div>
+            <div>构建时间：<span id="release-built-at" data-release="builtAt">2026-11-27 01:22:21 UTC</span></div>
             <a class="inline-link" href="./downloads/SHA256SUMS.txt" download>下载 SHA256SUMS.txt ↓</a>
           </div>
         </div>
 
         <!-- Desktop Platforms -->
-        <div class="platform-group-label">桌面端安装包（最新版直链下载）</div>
+        <div class="platform-group-label">桌面端安装包（直链下载）</div>
         <div class="download-grid-desktop">
           <!-- macOS Card -->
           <article class="download-card is-desktop" data-platform="macos">
@@ -186,7 +200,7 @@
                 <span class="os-glyph" aria-hidden="true">⌘</span>
                 <div>
                   <h3>macOS</h3>
-                  <p class="os-req" id="mac-meta">macOS 14.0+ · Apple Silicon (arm64)</p>
+                  <p class="os-req" id="mac-meta">仅支持 Apple Silicon（M1 及更新）· macOS 14.0+</p>
                 </div>
               </div>
               <span class="status-pill status-ready">直装可用</span>
@@ -197,18 +211,18 @@
             </p>
 
             <div class="download-actions">
-              <a class="btn btn-primary btn-block" id="dl-macos-dmg" href="./downloads/ZhuoInput-0.2.0-macOS.dmg" download>
+              <a class="btn btn-primary btn-block" id="dl-macos-dmg" data-release-href="./downloads/ZhuoInput-0.2.0-macOS.dmg" href="./downloads/ZhuoInput-0.2.0-macOS.dmg" download>
                 <span>下载 macOS 磁盘映像 (.dmg)</span>
-                <span class="btn-meta" id="dl-macos-dmg-size">26.6 MB</span>
+                <span class="btn-meta" id="dl-macos-dmg-size" data-release="platforms.macos.primary.sizeLabel">44.0 MB</span>
               </a>
-              <a class="btn btn-outline btn-block" id="dl-macos-pkg" href="./downloads/ZhuoInput-0.2.0-macOS.pkg" download>
+              <a class="btn btn-outline btn-block" id="dl-macos-pkg" data-release-href="./downloads/ZhuoInput-0.2.0-macOS.pkg" href="./downloads/ZhuoInput-0.2.0-macOS.pkg" download>
                 <span>下载用户空间安装器 (.pkg)</span>
-                <span class="btn-meta" id="dl-macos-pkg-size">26.6 MB</span>
+                <span class="btn-meta" id="dl-macos-pkg-size" data-release="platforms.macos.secondary.sizeLabel">21.5 MB</span>
               </a>
             </div>
 
             <div class="card-footer">
-              <code class="hash-preview" id="hash-macos-dmg">SHA256: 计算中...</code>
+              <code class="hash-preview" id="hash-macos-dmg" data-release-hash="platforms.macos.primary.sha256">SHA256: b8d00d599cfa48f4…</code>
               <button class="copy-mini-btn" type="button" data-copy-target="hash-macos-dmg-full">复制校验码</button>
             </div>
           </article>
@@ -227,29 +241,29 @@
             </div>
 
             <p class="card-summary">
-              微软推荐双进程 TSF 隔离架构（<code>zhuo_tip*.dll</code> + <code>ZhuoBroker.exe</code>），原生兼容 Edge / UWP / AppContainer 沙箱；Direct2D/DirectWrite 4 套皮肤渲染、托盘与 7 页偏好设置。
+              双进程 TSF 隔离架构，原生兼容 Edge / UWP / AppContainer 沙箱，支持 4 套皮肤渲染与 7 页偏好设置。Windows 需要一个本地渲染宿主 <code>ZhuoBroker</code> 在沙箱应用中显示候选窗；打字内容与词库完全离线不上传，支持按需检查更新（可在设置中关闭），可随时在托盘退出。
             </p>
 
             <div class="download-actions">
-              <a class="btn btn-primary btn-block" id="dl-win-x64" href="./downloads/ZhuoInputSetup-0.2.0-x64.exe" download>
+              <a class="btn btn-primary btn-block" id="dl-win-x64" data-release-href="./downloads/ZhuoInputSetup-0.2.0-x64.exe" href="./downloads/ZhuoInputSetup-0.2.0-x64.exe" download>
                 <span>下载 Windows 64 位安装包 (.exe)</span>
-                <span class="btn-meta" id="dl-win-x64-size">20.7 MB</span>
+                <span class="btn-meta" id="dl-win-x64-size" data-release="platforms.windows.primary.sizeLabel">20.7 MB</span>
               </a>
-              <a class="btn btn-outline btn-block" id="dl-win-arm64" href="./downloads/ZhuoInputSetup-0.2.0-arm64.exe" download>
+              <a class="btn btn-outline btn-block" id="dl-win-arm64" data-release-href="./downloads/ZhuoInputSetup-0.2.0-arm64.exe" href="./downloads/ZhuoInputSetup-0.2.0-arm64.exe" download>
                 <span>下载 Windows ARM64 安装包 (.exe)</span>
-                <span class="btn-meta" id="dl-win-arm64-size">20.5 MB</span>
+                <span class="btn-meta" id="dl-win-arm64-size" data-release="platforms.windows.secondary.sizeLabel">20.6 MB</span>
               </a>
             </div>
 
             <div class="card-footer">
-              <code class="hash-preview" id="hash-win-x64">SHA256: 计算中...</code>
+              <code class="hash-preview" id="hash-win-x64" data-release-hash="platforms.windows.primary.sha256">SHA256: 11d995e7449ad36b…</code>
               <button class="copy-mini-btn" type="button" data-copy-target="hash-win-x64-full">复制校验码</button>
             </div>
           </article>
         </div>
 
         <!-- Mobile Platforms -->
-        <div class="platform-group-label">移动端（Android 直装包 &amp; iOS / HarmonyOS 缺省应用商店入口）</div>
+        <div class="platform-group-label">移动端（Android 直装包 &amp; iOS / HarmonyOS 商店上架筹备中）</div>
         <div class="download-grid-mobile">
           <!-- Android Card -->
           <article class="download-card is-mobile" data-platform="android">
@@ -269,14 +283,14 @@
             </p>
 
             <div class="download-actions">
-              <a class="btn btn-primary btn-block" id="dl-android-apk" href="./downloads/ZhuoInput-0.2.0-Android.apk" download>
+              <a class="btn btn-primary btn-block" id="dl-android-apk" data-release-href="./downloads/ZhuoInput-0.2.0-Android.apk" href="./downloads/ZhuoInput-0.2.0-Android.apk" download>
                 <span>下载 Android 安装包 (.apk)</span>
-                <span class="btn-meta" id="dl-android-apk-size">92.0 MB</span>
+                <span class="btn-meta" id="dl-android-apk-size" data-release="platforms.android.primary.sizeLabel">56.2 MB</span>
               </a>
             </div>
 
             <div class="card-footer">
-              <code class="hash-preview" id="hash-android-apk">SHA256: 计算中...</code>
+              <code class="hash-preview" id="hash-android-apk" data-release-hash="platforms.android.primary.sha256">SHA256: 7ce3b74987e736cf…</code>
               <button class="copy-mini-btn" type="button" data-copy-target="hash-android-apk-full">复制校验码</button>
             </div>
           </article>
@@ -291,23 +305,22 @@
                   <p class="os-req">iOS 15.0+ · iPhone &amp; iPad</p>
                 </div>
               </div>
-              <span class="status-pill status-store">缺省商店地址</span>
+              <span class="status-pill status-soon" id="status-ios">即将上架</span>
             </div>
 
             <p class="card-summary">
               原生 <code>ZhuoKeyboardExtension</code> 系统键盘扩展，声明 <code>RequestsOpenAccess = false</code> 零网络权限，通过 App Group 本地共享 56.6 万词库与自学习日志。
             </p>
 
-            <div class="download-actions">
-              <a class="btn btn-store btn-block" id="dl-ios-store" href="https://apps.apple.com/cn/app/zhuoinput/id6740000000" target="_blank" rel="noopener noreferrer">
-                <span>前往 App Store 下载 ↗</span>
-                <span class="btn-meta">缺省商店链接</span>
-              </a>
+            <div class="download-actions" id="actions-ios">
+              <button class="btn btn-disabled btn-block" id="dl-ios-store" type="button" disabled>
+                <span>App Store 即将上架</span>
+                <span class="btn-meta">审核筹备中</span>
+              </button>
             </div>
 
-            <div class="card-footer">
-              <code class="hash-preview">apps.apple.com/cn/app/zhuoinput/id6740000000</code>
-              <button class="copy-mini-btn" type="button" data-copy-text="https://apps.apple.com/cn/app/zhuoinput/id6740000000">复制链接</button>
+            <div class="card-footer" id="footer-ios">
+              <span class="hash-preview">上架后将在此提供商店入口</span>
             </div>
           </article>
 
@@ -321,25 +334,38 @@
                   <p class="os-req">API 12+ · 手机 / 平板 / 2-in-1</p>
                 </div>
               </div>
-              <span class="status-pill status-store">缺省商店地址</span>
+              <span class="status-pill status-soon" id="status-harmonyos">即将上架</span>
             </div>
 
             <p class="card-summary">
               Stage 模型 <code>@kit.IMEKit</code> 原生实现，通过 N-API 零拷贝桥接 Rust 引擎，同步支持 2-in-1 桌面物理键盘候选悬浮窗与触控软键盘。
             </p>
 
-            <div class="download-actions">
-              <a class="btn btn-store btn-block" id="dl-harmony-store" href="https://appgallery.huawei.com/app/detail?id=com.youdroid.inputmethod.zhuo" target="_blank" rel="noopener noreferrer">
-                <span>前往华为应用市场下载 ↗</span>
-                <span class="btn-meta">缺省商店链接</span>
-              </a>
+            <div class="download-actions" id="actions-harmonyos">
+              <button class="btn btn-disabled btn-block" id="dl-harmony-store" type="button" disabled>
+                <span>华为应用市场即将上架</span>
+                <span class="btn-meta">审核筹备中</span>
+              </button>
             </div>
 
-            <div class="card-footer">
-              <code class="hash-preview">appgallery.huawei.com/.../com.youdroid.inputmethod.zhuo</code>
-              <button class="copy-mini-btn" type="button" data-copy-text="https://appgallery.huawei.com/app/detail?id=com.youdroid.inputmethod.zhuo">复制链接</button>
+            <div class="card-footer" id="footer-harmonyos">
+              <span class="hash-preview">上架后将在此提供商店入口</span>
             </div>
           </article>
+        </div>
+
+        <!-- How to Verify Checksum -->
+        <div class="verify-box">
+          <h3>如何验证安装包（SHA-256）</h3>
+          <p>下载完成后，对比终端计算出的 SHA-256 与下方清单或 <a class="inline-link" href="./downloads/SHA256SUMS.txt" download>SHA256SUMS.txt</a> 是否完全一致：</p>
+          <div class="code-box">
+            <pre id="verify-sha-code"># macOS
+shasum -a 256 ~/Downloads/ZhuoInput-0.2.0-macOS.dmg
+
+# Windows (CMD / PowerShell)
+certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA256</pre>
+            <button class="copy-mini-btn" type="button" data-copy-target="verify-sha-code">复制命令</button>
+          </div>
         </div>
 
         <!-- Checksum & Package Manifest -->
@@ -359,7 +385,45 @@
                   <th>操作</th>
                 </tr>
               </thead>
-              <tbody id="checksum-tbody"></tbody>
+              <tbody id="checksum-tbody">
+                <!-- RELEASE_CHECKSUMS_START -->
+                <tr>
+                  <td><a class="inline-link" href="./downloads/ZhuoInput-0.2.0-macOS.dmg" download>ZhuoInput-0.2.0-macOS.dmg</a></td>
+                  <td>macOS (arm64)</td>
+                  <td><code>44.0 MB</code></td>
+                  <td class="checksum-hash" title="b8d00d599cfa48f4e3d5f6171bb9e6b4048d9eddb763ac2c28884d739ae4bd07">b8d00d599cfa48…9ae4bd07</td>
+                  <td><button class="copy-mini-btn" type="button" data-copy-text="b8d00d599cfa48f4e3d5f6171bb9e6b4048d9eddb763ac2c28884d739ae4bd07">复制 SHA256</button></td>
+                </tr>
+                <tr>
+                  <td><a class="inline-link" href="./downloads/ZhuoInput-0.2.0-macOS.pkg" download>ZhuoInput-0.2.0-macOS.pkg</a></td>
+                  <td>macOS (arm64)</td>
+                  <td><code>21.5 MB</code></td>
+                  <td class="checksum-hash" title="e69bf00a60aca9b1978d9d5d1476fe72db969e178f5c8d829a73f3132e277b65">e69bf00a60aca9…2e277b65</td>
+                  <td><button class="copy-mini-btn" type="button" data-copy-text="e69bf00a60aca9b1978d9d5d1476fe72db969e178f5c8d829a73f3132e277b65">复制 SHA256</button></td>
+                </tr>
+                <tr>
+                  <td><a class="inline-link" href="./downloads/ZhuoInputSetup-0.2.0-x64.exe" download>ZhuoInputSetup-0.2.0-x64.exe</a></td>
+                  <td>x64 (含 x86 WoW64)</td>
+                  <td><code>20.7 MB</code></td>
+                  <td class="checksum-hash" title="11d995e7449ad36b22073a3d56d3cbf7f7f323a618c3de349c800c573457c611">11d995e7449ad3…3457c611</td>
+                  <td><button class="copy-mini-btn" type="button" data-copy-text="11d995e7449ad36b22073a3d56d3cbf7f7f323a618c3de349c800c573457c611">复制 SHA256</button></td>
+                </tr>
+                <tr>
+                  <td><a class="inline-link" href="./downloads/ZhuoInputSetup-0.2.0-arm64.exe" download>ZhuoInputSetup-0.2.0-arm64.exe</a></td>
+                  <td>ARM64 (含 x86 WoW64)</td>
+                  <td><code>20.6 MB</code></td>
+                  <td class="checksum-hash" title="7ceea63c65e2e2a73d63cd696c3d9209ed710ba69a51b81d64c9dd16029c13e6">7ceea63c65e2e2…029c13e6</td>
+                  <td><button class="copy-mini-btn" type="button" data-copy-text="7ceea63c65e2e2a73d63cd696c3d9209ed710ba69a51b81d64c9dd16029c13e6">复制 SHA256</button></td>
+                </tr>
+                <tr>
+                  <td><a class="inline-link" href="./downloads/ZhuoInput-0.2.0-Android.apk" download>ZhuoInput-0.2.0-Android.apk</a></td>
+                  <td>arm64-v8a + x86_64 (16KB 页对齐)</td>
+                  <td><code>56.2 MB</code></td>
+                  <td class="checksum-hash" title="7ce3b74987e736cfd5b0c3e75de591e9af86c6f1054eb7e4d19075845023dd6a">7ce3b74987e736…5023dd6a</td>
+                  <td><button class="copy-mini-btn" type="button" data-copy-text="7ce3b74987e736cfd5b0c3e75de591e9af86c6f1054eb7e4d19075845023dd6a">复制 SHA256</button></td>
+                </tr>
+                <!-- RELEASE_CHECKSUMS_END -->
+              </tbody>
             </table>
           </div>
         </div>
@@ -404,7 +468,7 @@
           </article>
           <article class="feature-card">
             <span class="feature-index">06</span>
-            <h3>四端同源，极低内存足迹</h3>
+            <h3>5 大平台同源，极低内存足迹</h3>
             <p>共享 C-ABI（<code>zhuo_ffi.h</code>）消除跨端维护分叉：macOS 实测物理足迹仅 <code>39.7 MB</code>，Windows 通过命名管道隔离 AppContainer 沙箱，移动端直连 <code>dart:ffi</code>。</p>
           </article>
         </div>
@@ -428,13 +492,13 @@
                 </tr>
                 <tr>
                   <td>网络权限与按键遥测</td>
-                  <td class="col-zhuo"><strong>100% 本地离线，iOS 零联网权限</strong></td>
-                  <td>需联网同步、云联想与行为埋点</td>
+                  <td class="col-zhuo"><strong>打字与词库 100% 本地离线，iOS 零联网权限</strong></td>
+                  <td>常含云同步、云联想与行为统计</td>
                 </tr>
                 <tr>
                   <td>系统权限与后台驻留</td>
-                  <td class="col-zhuo"><strong>无需辅助功能权限，无独立守护广告进程</strong></td>
-                  <td>常驻 TaskManager / 后台更新服务</td>
+                  <td class="col-zhuo"><strong>无广告推送进程；macOS 无需辅助功能，Windows 仅保留离线沙箱渲染宿主（可托盘退出）</strong></td>
+                  <td>常见常驻后台更新或推送服务</td>
                 </tr>
                 <tr>
                   <td>逐键解码响应延迟</td>
@@ -444,7 +508,7 @@
                 <tr>
                   <td>词库迁移与数据主权</td>
                   <td class="col-zhuo"><strong>开放 TSV / .scel / SGPU 导入与纯汉字导出</strong></td>
-                  <td>私有加密云端账号绑定</td>
+                  <td>常绑定私有云端账号</td>
                 </tr>
               </tbody>
             </table>
@@ -471,7 +535,7 @@
           </div>
         </div>
 
-        <div class="keyboard-stage" id="keyboard-stage" aria-live="polite"></div>
+        <div class="keyboard-stage" id="keyboard-stage"></div>
       </div>
     </section>
 
@@ -493,26 +557,31 @@
 
         <div class="guide-panel is-active" data-guide-panel="macos">
           <ol class="guide-steps">
-            <li>下载 <code>ZhuoInput-0.2.0-macOS.dmg</code> 或 <code>ZhuoInput-0.2.0-macOS.pkg</code>。</li>
+            <li>下载 <code data-release="platforms.macos.primary.filename">ZhuoInput-0.2.0-macOS.dmg</code> 或 <code data-release="platforms.macos.secondary.filename">ZhuoInput-0.2.0-macOS.pkg</code>（仅支持 Apple Silicon，macOS 14+）。</li>
             <li>双击 <code>.pkg</code> 安装到当前用户目录 <code>~/Library/Input Methods/ZhuoInput.app</code>（或打开 <code>.dmg</code> 运行「一键安装或更新.command」）。</li>
-            <li>若遇到未公证提示，右键安装包 → 选择「打开」，或在「系统设置 → 隐私与安全性」点击「仍要打开」。</li>
+            <li>由于当前预览版尚未经过 Apple 公证，若首次打开被系统拦截：先点击「完成/取消」，再前往「<strong>系统设置 → 隐私与安全性</strong>」底部点击「<strong>仍要打开</strong>」确认（macOS 15 Sequoia 起右键「打开」已不再绕过拦截）。</li>
             <li>打开「系统设置 → 键盘 → 输入法 → 编辑 → +」，在「简体中文」下添加 <strong>卓输入法</strong>，绝不影响其他已装输入法。</li>
           </ol>
+          <details class="guide-details">
+            <summary>高级用户：终端一键移除隔离属性后打开（可选）</summary>
+            <pre>xattr -dr com.apple.quarantine ~/Downloads/ZhuoInput-0.2.0-macOS.dmg</pre>
+          </details>
         </div>
 
         <div class="guide-panel" data-guide-panel="windows">
           <ol class="guide-steps">
-            <li>根据系统架构下载 <code>ZhuoInputSetup-0.2.0-x64.exe</code>（主流 PC）或 <code>ZhuoInputSetup-0.2.0-arm64.exe</code>（骁龙笔记本）。</li>
-            <li>运行安装向导，自动注册 64 位与 32 位 WoW64 TSF 组件并启动 <code>ZhuoBroker.exe</code> 守护渲染服务。</li>
+            <li>根据系统架构下载 <code data-release="platforms.windows.primary.filename">ZhuoInputSetup-0.2.0-x64.exe</code>（主流 PC）或 <code data-release="platforms.windows.secondary.filename">ZhuoInputSetup-0.2.0-arm64.exe</code>（骁龙笔记本）。</li>
+            <li>由于当前预览版尚未购买商业代码签名，若弹出 Windows SmartScreen 提示，点击「<strong>更多信息</strong>」→「<strong>仍要运行</strong>」。</li>
+            <li>运行安装向导，自动注册 TSF 组件并启动本地渲染宿主 <code>ZhuoBroker.exe</code>（用于在 Edge / UWP 沙箱中显示候选窗，支持按需检查更新，可随时在托盘退出）。</li>
             <li>通过 <code>Win + Space</code> 切换至「卓输入法」，托盘图标右键可随时打开 7 页偏好设置或导入词库。</li>
           </ol>
         </div>
 
         <div class="guide-panel" data-guide-panel="mobile">
           <ol class="guide-steps">
-            <li><strong>Android</strong>：安装 <code>ZhuoInput-0.2.0-Android.apk</code>，在 App 首页点击「系统设置启用卓输入法」，勾选「卓输入法」并切换即可。</li>
-            <li><strong>iOS / iPadOS</strong>：通过 App Store 缺省入口安装后，前往「设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → 卓输入法」（无需开启“允许完全访问”）。</li>
-            <li><strong>HarmonyOS NEXT</strong>：通过华为应用市场缺省入口安装后，在「设置 → 系统和更新 → 语言和输入法」中启用卓输入法。</li>
+            <li><strong>Android</strong>：下载 <code data-release="platforms.android.primary.filename">ZhuoInput-0.2.0-Android.apk</code>，安装时按系统提示允许浏览器或文件管理器「<strong>安装未知应用</strong>」；安装后在 App 首页点击「系统设置启用卓输入法」，勾选并切换即可。</li>
+            <li><strong>iOS / iPadOS</strong>：App Store 版本正在审核筹备中，上架后将在「设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → 卓输入法」启用（无需开启“允许完全访问”）。</li>
+            <li><strong>HarmonyOS NEXT</strong>：华为应用市场版本正在上架筹备中，上架后可在「设置 → 系统和更新 → 语言和输入法」中启用卓输入法。</li>
           </ol>
         </div>
 
@@ -536,7 +605,7 @@
     <div class="container footer-inner">
       <div class="footer-brand">
         <img src="./assets/logo.svg" alt="卓输入法" width="24" height="24">
-        <span><strong>卓输入法 (ZhuoInput)</strong> · <code>com.youdroid.inputmethod.zhuo</code></span>
+        <span><strong>卓输入法（ZhuoInput）</strong> · <code>com.youdroid.inputmethod.zhuo</code></span>
       </div>
       <div class="footer-links">
         <a href="#download">全平台下载</a>
@@ -549,7 +618,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="./releases-data.js"></script>
-  <script src="./app.js"></script>
+  <script src="./app.js?v=0.2.0"></script>
 </body>
 </html>
