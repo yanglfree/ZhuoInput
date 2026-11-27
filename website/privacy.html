@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>隐私政策 — 卓输入法（ZhuoInput）</title>
+  <meta name="description" content="卓输入法（ZhuoInput）隐私政策：打字内容、候选预测与个人自学习词库完全在本地处理与存储，不联网、不上报、不收集用户数据。">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./styles.css?v=0.2.0">
+</head>
+<body>
+  <div class="page-grain" aria-hidden="true"></div>
+
+  <header class="site-header" id="top">
+    <div class="container header-inner">
+      <a class="brand" href="./" aria-label="返回卓输入法首页">
+        <img class="brand-logo" src="./assets/logo.svg" alt="卓输入法图标" width="32" height="32">
+        <span class="brand-text">
+          <span class="brand-name">卓输入法</span>
+          <span class="brand-sub">ZhuoInput <em class="version-pill" data-version>v0.2.0</em></span>
+        </span>
+      </a>
+      <nav class="nav-links" aria-label="子页面导航">
+        <a href="./">首页</a>
+        <a href="./#download">下载</a>
+        <a href="./changelog">更新日志</a>
+        <a href="./privacy" aria-current="page">隐私政策</a>
+      </nav>
+      <div class="header-actions">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换浅色或深色主题" title="切换深浅主题">
+          <span class="theme-icon-light" aria-hidden="true">☀</span>
+          <span class="theme-icon-dark" aria-hidden="true">☾</span>
+        </button>
+        <a class="btn btn-primary btn-sm" href="./#download">返回下载</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="subpage-main">
+    <div class="container subpage-container">
+      <span class="section-kicker">PRIVACY POLICY · ZERO TELEMETRY</span>
+      <h1 class="section-title">卓输入法（ZhuoInput）隐私政策</h1>
+      <p class="section-desc">生效日期：2026-11-27 · 适用版本：<span data-version>v0.2.0</span> 及后续版本 · Bundle ID：<code>com.youdroid.inputmethod.zhuo</code></p>
+
+      <article class="prose-card">
+        <h2>1. 核心承诺：不收集、不上传任何打字内容</h2>
+        <p>卓输入法（ZhuoInput）是一款本地优先的拼音输入法。你的每一次击键、组词拼音、候选选择、上屏汉字、自定义短语、自学习词库以及你导入的第三方词库，均<strong>仅在你的设备本地处理与存储</strong>，不会上传至任何服务器，也不包含任何广告 SDK、行为统计埋点或账号体系。</p>
+
+        <h2>2. 各平台权限与网络行为说明</h2>
+        <ul>
+          <li><strong>iOS / iPadOS</strong>：系统键盘扩展显式声明 <code>RequestsOpenAccess = false</code>（不请求“允许完全访问”权限），在系统沙箱层即不具备任何网络访问能力；主 App 与键盘扩展仅通过本地 App Group 共享词库与偏好设置。</li>
+          <li><strong>macOS</strong>：输入法主体不请求网络权限，也不请求“辅助功能（Accessibility）”权限。仅当你主动触发仿微信本地截图（默认 <code>⌃⌥A</code>）或进入截图设置页时，才会按需向系统申请“屏幕录制”权限；截图图像仅保存在本地剪贴板或你指定的 PNG 文件中，永不上传。</li>
+          <li><strong>Windows</strong>：<code>ZhuoBroker.exe</code> 为本地离线渲染宿主，用于在 Edge / UWP 等沙箱应用中显示候选窗，不上传任何用户输入内容。默认开启的「检查更新」功能仅按需向官网请求静态清单 <code>releases.json</code> 以比对版本号与校验码，不包含任何设备标识或输入数据，你也可以随时在偏好设置中关闭自动检查更新。</li>
+          <li><strong>Android / HarmonyOS NEXT</strong>：输入法服务与本地词库均在设备端离线运行，不申请无关网络上报权限。</li>
+        </ul>
+
+        <h2>3. 本地数据存储与删除</h2>
+        <p>你可以随时在偏好设置中导出用户词库（TSV 纯文本格式），或一键清空个人自学习记录；卸载应用或运行卸载脚本即可清除程序本体，用户数据目录位于：</p>
+        <ul>
+          <li>macOS：<code>~/Library/Application Support/ZhuoInput</code></li>
+          <li>Windows：<code>%APPDATA%\ZhuoInput</code></li>
+        </ul>
+
+        <h2>4. 官网访问日志说明</h2>
+        <p>本官方网站（<code>zhuoinput.youdroid.top</code>）托管于 Cloudflare Workers 与 Static Assets，不使用 Cookie、不使用第三方分析脚本，也不记录下载统计画像。为了保障基础运维与防止滥用，Cloudflare 基础设施会在服务端保留标准的 HTTP 请求日志与追踪（Workers Observability），仅用于故障排查与站点可用性维护。</p>
+
+        <h2>5. 联系方式</h2>
+        <p>如对隐私政策或本地权限边界有任何疑问，请通过邮件联系开发者：<a class="inline-link" href="mailto:yangliangsky@gmail.com">yangliangsky@gmail.com</a>。</p>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="./assets/logo.svg" alt="卓输入法" width="24" height="24">
+        <span>© 2026 youdroid · <strong>卓输入法（ZhuoInput）</strong> · 核心引擎以 MIT 协议发布（开源仓库整理中）</span>
+      </div>
+      <div class="footer-links">
+        <a href="./">返回首页</a>
+        <a href="./changelog">更新日志</a>
+        <a href="./downloads/SHA256SUMS.txt" download>SHA-256 校验表</a>
+        <a href="mailto:yangliangsky@gmail.com">反馈与联系</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js?v=0.2.0"></script>
+</body>
+</html>

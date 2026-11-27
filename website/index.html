@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>卓输入法 ZhuoInput — 纯粹、极速、隐私优先的全平台本地拼音输入法</title>
-  <meta name="description" content="卓输入法（ZhuoInput）是一款由 Rust 内核驱动的零广告、零联网、零推送的全平台本地拼音输入法，支持 macOS、Windows、Android 直接下载，iOS 与 HarmonyOS NEXT 即将上架。">
-  <meta property="og:title" content="卓输入法 ZhuoInput v0.2.0 — 纯粹、极速、全平台本地拼音输入法">
-  <meta property="og:description" content="56.6 万本地词库、逐键解码 P99 < 0.84 ms、5 种双拼、搜狗词库迁移与仿微信本地截图。支持 Windows / macOS / Android（iOS / 鸿蒙即将上架）。">
+  <title>卓输入法（ZhuoInput）— 纯粹、极速、隐私优先的本地拼音输入法</title>
+  <meta name="description" content="卓输入法（ZhuoInput）是一款零广告、零联网、零推送的全平台本地拼音输入法：完整承接搜狗打字肌肉记忆，支持 macOS、Windows、Android 直接下载，iOS 与 HarmonyOS NEXT 即将上架。">
+  <meta property="og:title" content="卓输入法（ZhuoInput）v0.2.0 — 纯粹、极速、隐私优先的本地拼音输入法">
+  <meta property="og:description" content="56.6 万本地词库、逐键响应低于 1 ms、5 种双拼、搜狗词库迁移与仿微信本地截图。支持 macOS / Windows / Android（iOS / 鸿蒙即将上架）。">
   <meta property="og:type" content="website">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="stylesheet" href="./styles.css?v=0.2.0">
@@ -26,10 +26,12 @@
 
       <nav class="nav-links" aria-label="主导航">
         <a href="#sandbox">交互演示</a>
+        <a href="#features">核心优势</a>
+        <a href="#gallery">界面实拍</a>
         <a href="#download">全平台下载</a>
-        <a href="#features">核心能力</a>
         <a href="#shuangpin">双拼键位</a>
         <a href="#guide">安装与迁移</a>
+        <a href="#faq">常见问题</a>
       </nav>
 
       <div class="header-actions">
@@ -43,13 +45,13 @@
   </header>
 
   <main>
-    <!-- Hero + Interactive IME Sandbox -->
+    <!-- 1. Hero + Interactive Sandbox -->
     <section class="hero" id="sandbox">
       <div class="container hero-grid">
         <div class="hero-copy">
           <div class="eyebrow-row">
             <span class="seal-tag">零广告 · 零联网 · 零推送</span>
-            <span class="meta-tag">Rust 内核 · <span data-version>v0.2.0</span> 公开预览</span>
+            <span class="meta-tag"><span data-version>v0.2.0</span> 公开预览</span>
           </div>
 
           <h1 class="hero-title">
@@ -58,7 +60,7 @@
           </h1>
 
           <p class="hero-lead">
-            <strong>卓输入法（ZhuoInput）</strong> 用一套共享本地引擎取代臃肿商业输入法。完整保留 <code>Shift</code> 切中英、全拼/五种双拼、渐进锁词与搜狗词库迁移，没有广告弹窗、云端上报、热词推送与后台广告进程。
+            <strong>卓输入法（ZhuoInput）</strong> 是专为想告别商业输入法弹窗与隐私顾虑的用户打造的本地拼音输入法。完整承接 <code>Shift</code> 切中英、全拼/五种双拼、词库迁移与日常快捷工具，没有广告弹窗、云端上报、热词推送与后台广告进程。
           </p>
 
           <div class="hero-cta-group">
@@ -73,15 +75,15 @@
 
           <dl class="hero-metrics" aria-label="实测性能指标">
             <div class="metric-item">
-              <dt>系统词库规模</dt>
+              <dt>本地词库规模</dt>
               <dd>566,119 <small>词条</small></dd>
             </div>
             <div class="metric-item">
-              <dt>逐键解码 P50</dt>
+              <dt>逐键响应 P50</dt>
               <dd>0.248 <small>ms</small></dd>
             </div>
             <div class="metric-item">
-              <dt>逐键解码 P99</dt>
+              <dt>逐键响应 P99</dt>
               <dd>&lt; 0.84 <small>ms</small></dd>
             </div>
             <div class="metric-item">
@@ -93,7 +95,7 @@
           <details class="metrics-details">
             <summary>实测环境与指标口径说明（Apple Silicon · 本地离线基准）</summary>
             <p>
-              系统词库含 566,119 词条与 950,090 条 Bigram（<code>system.zdict</code> 42 MB）；逐键延迟由 <code>zhuo-cli eval</code> 按逐字母前缀实测：<code>dev.tsv</code>（302 句 / 8,218 键）P50 0.248 ms / P99 0.716 ms，<code>test.tsv</code>（503 句 / 14,890 键）P50 0.261 ms / P99 0.834 ms；macOS 内存为空闲态 <code>vmmap --summary</code> 物理内存足迹 39.7 MB（峰值 48.1 MB，词库只读 <code>mmap</code> 43.7 MB）。
+              系统词库含 566,119 词条与 950,090 条双词搭配（42 MB）；逐键延迟由离线评测工具按逐字母前缀实测：开发集（302 句 / 8,218 键）P50 0.248 ms / P99 0.716 ms，盲测集（503 句 / 14,890 键）P50 0.261 ms / P99 0.834 ms；macOS 内存为空闲态 <code>vmmap</code> 物理足迹 39.7 MB（峰值 48.1 MB）。
             </p>
           </details>
         </div>
@@ -116,7 +118,7 @@
               <button class="theme-pill is-active" type="button" data-cand-theme="glass">清透毛玻璃</button>
               <button class="theme-pill" type="button" data-cand-theme="dark">深邃暗夜</button>
               <button class="theme-pill" type="button" data-cand-theme="paper">温润宣纸</button>
-              <button class="theme-pill" type="button" data-cand-theme="cobalt">极客蓝调</button>
+              <button class="theme-pill" type="button" data-cand-theme="cobalt">经典蓝白</button>
             </div>
             <div class="hud-badge" id="ime-mode-hud" title="点击或裸按 Shift 切换中/英文">
               <span class="hud-dot"></span>
@@ -169,7 +171,166 @@
       </div>
     </section>
 
-    <!-- Download Center -->
+    <!-- 2. Three Core Pillars (with Real Screenshots) -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="section-kicker">WHY ZHUOINPUT</span>
+            <h2 class="section-title">为什么换掉商业输入法</h2>
+            <p class="section-desc">把注意力还给文字本身：没有广告打扰，保留顺手的打字习惯，同时保持毫秒级响应。</p>
+          </div>
+        </div>
+
+        <div class="pillars-grid">
+          <article class="pillar-card">
+            <div class="pillar-copy">
+              <span class="feature-index">01 · 干净</span>
+              <h3>无弹窗、无热词、打字永不联网</h3>
+              <p>彻底移除皮肤商城、新闻推送、AI 侧边栏与键盘行为统计。每一次输入和个人词频学习都在本地完成，iOS 扩展甚至不申请联网权限，Mac 端也无需开启辅助功能权限。</p>
+            </div>
+            <figure class="pillar-figure">
+              <img src="./assets/screens/macos-cand-glass.webp" alt="卓输入法 macOS 清透毛玻璃候选条实拍" width="1120" height="300" loading="lazy">
+              <figcaption>macOS 原生清透毛玻璃候选条</figcaption>
+            </figure>
+          </article>
+
+          <article class="pillar-card">
+            <div class="pillar-copy">
+              <span class="feature-index">02 · 顺手</span>
+              <h3>搜狗肌肉记忆无缝衔接</h3>
+              <p>裸按 <code>Shift</code> 切换中英文、终端与编辑器自动切英文、<code>3.14</code> 与 <code>14:30</code> 智能识别、<code>v</code> 模式算术与大写金额、<code>rq</code> 日期宏、仿微信截图（<code>⌃⌥A</code>），还可在图形设置里直接导入搜狗细胞词库。</p>
+            </div>
+            <figure class="pillar-figure">
+              <img src="./assets/screens/macos-prefs.webp" alt="卓输入法 macOS 偏好设置词库与迁移界面实拍" width="1560" height="1144" loading="lazy">
+              <figcaption>macOS 偏好设置 · 一键导入与导出词库</figcaption>
+            </figure>
+          </article>
+
+          <article class="pillar-card">
+            <div class="pillar-copy">
+              <span class="feature-index">03 · 快</span>
+              <h3>低于 1 毫秒响应，轻若无物</h3>
+              <p>56.6 万词条与 95 万双词搭配在启动瞬间即可就绪，日常打字 P99 延迟低于 0.84 毫秒，macOS 空闲占用仅约 40 MB 内存；无论桌面还是手机，连打长句依然跟手。</p>
+            </div>
+            <figure class="pillar-figure pillar-figure-mobile">
+              <img src="./assets/screens/mobile-26.webp" alt="卓输入法移动端 26 键全拼候选界面实拍" width="600" height="1304" loading="lazy">
+              <figcaption>移动端 26 键全拼与音节分词实拍</figcaption>
+            </figure>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Real Screenshots Gallery -->
+    <section class="section gallery-section" id="gallery">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="section-kicker">REAL SCREENSHOTS · 5 PLATFORMS</span>
+            <h2 class="section-title">真实界面实拍</h2>
+            <p class="section-desc">以下均为桌面端与移动端真实界面实拍：四套候选皮肤与沙盒演示一一对应，移动端覆盖 26 键、九宫格与词库迁移中心（Android 与 iOS 共用同一套界面设计；Windows 与鸿蒙真机实拍将在对应硬件验收后补充）。</p>
+          </div>
+        </div>
+
+        <div class="skins-strip">
+          <figure class="skin-shot">
+            <img src="./assets/screens/macos-cand-glass.webp" alt="候选窗皮肤实拍：清透毛玻璃" width="1120" height="300" loading="lazy">
+            <figcaption>清透毛玻璃（macOS）</figcaption>
+          </figure>
+          <figure class="skin-shot">
+            <img src="./assets/screens/macos-cand-blue.webp" alt="候选窗皮肤实拍：经典蓝白" width="1120" height="300" loading="lazy">
+            <figcaption>经典蓝白（macOS）</figcaption>
+          </figure>
+          <figure class="skin-shot">
+            <img src="./assets/screens/macos-cand-dark.webp" alt="候选窗皮肤实拍：深邃暗夜" width="1120" height="300" loading="lazy">
+            <figcaption>深邃暗夜（macOS）</figcaption>
+          </figure>
+          <figure class="skin-shot">
+            <img src="./assets/screens/macos-cand-paper.webp" alt="候选窗皮肤实拍：温润宣纸" width="1120" height="300" loading="lazy">
+            <figcaption>温润宣纸（macOS）</figcaption>
+          </figure>
+        </div>
+
+        <div class="mobile-gallery">
+          <figure class="mobile-shot">
+            <img src="./assets/screens/mobile-26.webp" alt="移动端 26 键全拼与候选栏实拍" width="600" height="1304" loading="lazy">
+            <figcaption>移动端 26 键全拼</figcaption>
+          </figure>
+          <figure class="mobile-shot">
+            <img src="./assets/screens/mobile-t9.webp" alt="移动端九宫格 T9 与左侧音节筛选实拍" width="600" height="1304" loading="lazy">
+            <figcaption>九宫格 T9 音节筛选</figcaption>
+          </figure>
+          <figure class="mobile-shot">
+            <img src="./assets/screens/mobile-lexicon.webp" alt="移动端词库统计与一键迁移中心实拍" width="600" height="1304" loading="lazy">
+            <figcaption>本地词库与迁移中心</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Comparison & Technical Details -->
+    <section class="section" id="compare">
+      <div class="container">
+        <div class="compare-card">
+          <h3>与传统商业输入法的差异</h3>
+          <div class="table-scroll">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th>对比维度</th>
+                  <th class="col-zhuo">卓输入法（ZhuoInput）</th>
+                  <th>传统商业拼音输入法</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td data-label="对比维度">广告弹窗 / 侧边栏 / 热词推送</td>
+                  <td data-label="卓输入法（ZhuoInput）" class="col-zhuo"><strong>无弹窗、无广告推送</strong></td>
+                  <td data-label="传统商业拼音输入法">通常包含皮肤推荐、新闻资讯或 AI 悬浮入口</td>
+                </tr>
+                <tr>
+                  <td data-label="对比维度">网络权限与输入隐私</td>
+                  <td data-label="卓输入法（ZhuoInput）" class="col-zhuo"><strong>打字与词库 100% 本地离线，iOS 零联网权限</strong></td>
+                  <td data-label="传统商业拼音输入法">多启用云联想、词库云同步与使用统计</td>
+                </tr>
+                <tr>
+                  <td data-label="对比维度">系统权限与后台进程</td>
+                  <td data-label="卓输入法（ZhuoInput）" class="col-zhuo"><strong>无广告推送进程；macOS 无需辅助功能，Windows 仅保留离线沙箱渲染宿主（可托盘退出）</strong></td>
+                  <td data-label="传统商业拼音输入法">常见常驻后台进程、更新服务或托盘推广模块</td>
+                </tr>
+                <tr>
+                  <td data-label="对比维度">逐键解码响应延迟</td>
+                  <td data-label="卓输入法（ZhuoInput）" class="col-zhuo"><strong>P50 0.248 ms · P99 &lt; 0.84 ms</strong></td>
+                  <td data-label="传统商业拼音输入法">受网络联想与界面动效影响较大</td>
+                </tr>
+                <tr>
+                  <td data-label="对比维度">词库迁移与数据控制权</td>
+                  <td data-label="卓输入法（ZhuoInput）" class="col-zhuo"><strong>支持搜狗 .scel / SGPU、Rime 与纯文本 TSV 导入导出</strong></td>
+                  <td data-label="传统商业拼音输入法">多绑定各自云账号体系</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <details class="tech-details">
+          <summary>技术细节 · 给开发者（内核架构、内存与 5 大平台绑定）</summary>
+          <div class="tech-grid">
+            <div>
+              <h4>共享 Rust 引擎与零拷贝词库</h4>
+              <p>核心解码器以 Rust 实现：字符偏移拼音 DAG + Beam-Search Viterbi 整句解码、渐进式锁词、5 种双拼查表、12 组模糊音及英文前缀联想。566,119 词条与 950,090 Bigram 编译为 <code>.zdict</code> v1 二进制文件并通过只读 <code>mmap</code> 映射，macOS 实测 <code>vmmap</code> 物理足迹 39.7 MB（Peak 48.1 MB）。</p>
+            </div>
+            <div>
+              <h4>崩溃安全自学习与跨端适配</h4>
+              <p>用户自学习词频、近因（MRU）与二元搭配写入预写日志 <code>user_lexicon.wal</code>。统一通过 C-ABI（<code>zhuo_ffi.h</code>）驱动 5 大平台：macOS <code>InputMethodKit</code>、Windows 双进程 TSF（<code>zhuo_tip*.dll</code> + <code>ZhuoBroker.exe</code> 命名管道隔离 AppContainer 沙箱）、Android JNI 16KB 页对齐、iOS 无网络键盘扩展与 HarmonyOS NEXT <code>@kit.IMEKit</code> N-API 桥接。</p>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- 5. Download Center -->
     <section class="section download-section" id="download">
       <div class="container">
         <div class="section-head">
@@ -177,14 +338,14 @@
             <span class="section-kicker">ALL PLATFORMS · RELEASE <span data-version>v0.2.0</span></span>
             <h2 class="section-title">全平台下载与发行状态</h2>
             <p class="section-desc">
-              macOS（仅 Apple Silicon）、Windows 与 Android 提供直装包；iOS 与 HarmonyOS NEXT 正在筹备应用商店上架，上架后将在此开放入口。
+              macOS（仅 Apple Silicon）、Windows 与 Android 提供直装包；iOS 与 HarmonyOS NEXT 正在筹备应用商店上架。
             </p>
             <div class="trust-notice">
               <strong>安装信任提示：</strong>当前公开预览版尚未经过 Apple 公证或 Windows 代码签名，首次打开需要手动放行（详见下方指引）；下载后建议校验 SHA-256 确保包体完整。
             </div>
           </div>
           <div class="release-meta-box">
-            <div>当前版本：<strong data-version>v0.2.0</strong></div>
+            <div>当前版本：<strong data-version>v0.2.0</strong>（公开预览）</div>
             <div>构建时间：<span id="release-built-at" data-release="builtAt">2026-11-27 01:22:21 UTC</span></div>
             <a class="inline-link" href="./downloads/SHA256SUMS.txt" download>下载 SHA256SUMS.txt ↓</a>
           </div>
@@ -207,7 +368,7 @@
             </div>
 
             <p class="card-summary">
-              原生 Swift 6 <code>InputMethodKit</code> 客户端，毛玻璃候选条与 SwiftUI 偏好设置，内置仿微信本地截图（<code>⌃⌥A</code>）。仅安装至当前用户目录 <code>~/Library/Input Methods/</code>，绝不触碰第三方输入法。
+              原生输入法客户端，支持毛玻璃等四套皮肤、分应用自动切换英文与仿微信本地截图（<code>⌃⌥A</code>）。仅安装到当前用户目录，绝不修改任何其他已装输入法。
             </p>
 
             <div class="download-actions">
@@ -234,14 +395,14 @@
                 <span class="os-glyph" aria-hidden="true">⊞</span>
                 <div>
                   <h3>Windows 10 / 11</h3>
-                  <p class="os-req" id="win-meta">x64 / ARM64 + x86 WoW64 · 静态 CRT 零依赖</p>
+                  <p class="os-req" id="win-meta">x64 / ARM64（兼容 32 位应用）· 免额外运行库</p>
                 </div>
               </div>
               <span class="status-pill status-ready">直装可用</span>
             </div>
 
             <p class="card-summary">
-              双进程 TSF 隔离架构，原生兼容 Edge / UWP / AppContainer 沙箱，支持 4 套皮肤渲染与 7 页偏好设置。Windows 需要一个本地渲染宿主 <code>ZhuoBroker</code> 在沙箱应用中显示候选窗；打字内容与词库完全离线不上传，支持按需检查更新（可在设置中关闭），可随时在托盘退出。
+              原生适配 Edge、系统搜索与应用沙箱，提供四套皮肤与 7 页偏好设置。Windows 需要一个本地渲染宿主 <code>ZhuoBroker</code> 在沙箱应用中显示候选窗；打字与词库完全离线不上传，支持按需检查更新（可在设置中关闭），可随时在托盘退出。
             </p>
 
             <div class="download-actions">
@@ -272,14 +433,14 @@
                 <span class="os-glyph" aria-hidden="true">◈</span>
                 <div>
                   <h3>Android</h3>
-                  <p class="os-req">Android 7.0+ · arm64-v8a / x86_64</p>
+                  <p class="os-req">Android 7.0+ · 兼容主流 64 位机型</p>
                 </div>
               </div>
               <span class="status-pill status-ready">APK 直装</span>
             </div>
 
             <p class="card-summary">
-              原生 <code>ZhuoInputMethodService</code> + JNI 16KB 页对齐 Rust 内核，集成 26 键全拼/双拼、九宫格 T9 音节筛选、空格滑动光标与词库迁移中心。
+              集成 26 键全拼/双拼、九宫格 T9 音节筛选、空格滑动移动光标与图形化词库迁移中心，全部候选计算均在手机本地完成。
             </p>
 
             <div class="download-actions">
@@ -309,7 +470,7 @@
             </div>
 
             <p class="card-summary">
-              原生 <code>ZhuoKeyboardExtension</code> 系统键盘扩展，声明 <code>RequestsOpenAccess = false</code> 零网络权限，通过 App Group 本地共享 56.6 万词库与自学习日志。
+              原生系统键盘扩展，不请求“允许完全访问”网络权限，在本地沙箱共享 56.6 万词库与个人自学习记录，安心输入每一句话。
             </p>
 
             <div class="download-actions" id="actions-ios">
@@ -338,7 +499,7 @@
             </div>
 
             <p class="card-summary">
-              Stage 模型 <code>@kit.IMEKit</code> 原生实现，通过 N-API 零拷贝桥接 Rust 引擎，同步支持 2-in-1 桌面物理键盘候选悬浮窗与触控软键盘。
+              基于鸿蒙系统输入法框架原生打造，同步支持 2-in-1 电脑外接物理键盘的候选悬浮窗与手机平板触控软键盘。
             </p>
 
             <div class="download-actions" id="actions-harmonyos">
@@ -354,39 +515,41 @@
           </article>
         </div>
 
-        <!-- How to Verify Checksum -->
-        <div class="verify-box">
-          <h3>如何验证安装包（SHA-256）</h3>
-          <p>下载完成后，对比终端计算出的 SHA-256 与下方清单或 <a class="inline-link" href="./downloads/SHA256SUMS.txt" download>SHA256SUMS.txt</a> 是否完全一致：</p>
-          <div class="code-box">
-            <pre id="verify-sha-code"># macOS
+        <!-- Collapsible Checksum & Verification -->
+        <details class="checksum-details" id="checksums">
+          <summary>校验与安装包信息（SHA-256 校验表 &amp; 验证命令）</summary>
+          <div class="checksum-details-body">
+            <div class="verify-box">
+              <h3>如何验证安装包（SHA-256）</h3>
+              <p>下载完成后，对比终端计算出的 SHA-256 与下方清单或 <a class="inline-link" href="./downloads/SHA256SUMS.txt" download>SHA256SUMS.txt</a> 是否一致：</p>
+              <div class="code-box">
+                <pre id="verify-sha-code"># macOS
 shasum -a 256 ~/Downloads/ZhuoInput-0.2.0-macOS.dmg
 
 # Windows (CMD / PowerShell)
 certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA256</pre>
-            <button class="copy-mini-btn" type="button" data-copy-target="verify-sha-code">复制命令</button>
-          </div>
-        </div>
+                <button class="copy-mini-btn" type="button" data-copy-target="verify-sha-code">复制命令</button>
+              </div>
+            </div>
 
-        <!-- Checksum & Package Manifest -->
-        <div class="checksum-panel" id="checksums">
-          <div class="checksum-head">
-            <h3>安装包校验清单（SHA-256）</h3>
-            <span class="checksum-tip">所有二进制产物均在本地离线构建并生成确定性校验码</span>
-          </div>
-          <div class="table-scroll">
-            <table class="checksum-table">
-              <thead>
-                <tr>
-                  <th>文件名</th>
-                  <th>适用平台与架构</th>
-                  <th>体积</th>
-                  <th>SHA-256 校验码</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody id="checksum-tbody">
-                <!-- RELEASE_CHECKSUMS_START -->
+            <div class="checksum-panel">
+              <div class="checksum-head">
+                <h3>安装包校验清单（SHA-256）</h3>
+                <span class="checksum-tip">所有安装包均在本地离线构建并生成确定性校验码</span>
+              </div>
+              <div class="table-scroll">
+                <table class="checksum-table">
+                  <thead>
+                    <tr>
+                      <th>文件名</th>
+                      <th>适用平台与架构</th>
+                      <th>体积</th>
+                      <th>SHA-256 校验码</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="checksum-tbody">
+                    <!-- RELEASE_CHECKSUMS_START -->
                 <tr>
                   <td><a class="inline-link" href="./downloads/ZhuoInput-0.2.0-macOS.dmg" download>ZhuoInput-0.2.0-macOS.dmg</a></td>
                   <td>macOS (arm64)</td>
@@ -423,107 +586,22 @@ certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA
                   <td><button class="copy-mini-btn" type="button" data-copy-text="7ce3b74987e736cfd5b0c3e75de591e9af86c6f1054eb7e4d19075845023dd6a">复制 SHA256</button></td>
                 </tr>
                 <!-- RELEASE_CHECKSUMS_END -->
-              </tbody>
-            </table>
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
-        </div>
+        </details>
       </div>
     </section>
 
-    <!-- Features & Comparison -->
-    <section class="section" id="features">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="section-kicker">RUST ENGINE &amp; CRAFT</span>
-            <h2 class="section-title">保留每一处高效肌肉记忆，剔除每一分商业臃肿</h2>
-          </div>
-        </div>
-
-        <div class="bento-grid">
-          <article class="feature-card">
-            <span class="feature-index">01</span>
-            <h3>DAG + Beam-Search 整句引擎</h3>
-            <p>566,119 词条与 95 万+ Bigram 编译为紧凑 <code>.zdict</code> 二进制词库，启动瞬间通过 <code>mmap</code> 零拷贝映射到只读页。支持 <code>'</code> 分词、超级简拼（<code>zhrmghg</code>）与渐进式锁词。</p>
-          </article>
-          <article class="feature-card">
-            <span class="feature-index">02</span>
-            <h3>本地 WAL 自学习与搜狗迁移</h3>
-            <p>采用崩溃安全的预写日志（<code>user_lexicon.wal</code>）记录词频、近因（MRU）与上下文二元关系。支持一键导入搜狗 <code>.scel</code> 细胞词库、<code>sgim_gd_usr.bin</code> 个人词库及 Rime 词表。</p>
-          </article>
-          <article class="feature-card">
-            <span class="feature-index">03</span>
-            <h3>开发者效率工具箱</h3>
-            <p>裸按 <code>Shift</code> 毫秒级切中英、分应用自动切换英文（Terminal / iTerm2 / VS Code）、数字小数点与时间防误转（<code>3.14</code> / <code>14:30</code>）、<code>v</code> 模式计算器与人民币大写。</p>
-          </article>
-          <article class="feature-card">
-            <span class="feature-index">04</span>
-            <h3>仿微信本地截图（⌃⌥A）</h3>
-            <p>内置轻量本地截图工具，支持智能高亮窗口、八向微调、矩形/椭圆/箭头/画笔/马赛克/文字标注与 <code>⌘Z</code> 撤销。仅在首次触发时按需申请屏幕录制权限，图像永不联网。</p>
-          </article>
-          <article class="feature-card">
-            <span class="feature-index">05</span>
-            <h3>组词内光标微调与英文联想</h3>
-            <p>支持 <code>Option+←/→</code> 或可切换普通方向键在音节边界步进修改拼音；输入的英文原词自动进候选，选中一次即可记住并在下次提供前缀联想（<code>wind</code> → <code>windows</code>）。</p>
-          </article>
-          <article class="feature-card">
-            <span class="feature-index">06</span>
-            <h3>5 大平台同源，极低内存足迹</h3>
-            <p>共享 C-ABI（<code>zhuo_ffi.h</code>）消除跨端维护分叉：macOS 实测物理足迹仅 <code>39.7 MB</code>，Windows 通过命名管道隔离 AppContainer 沙箱，移动端直连 <code>dart:ffi</code>。</p>
-          </article>
-        </div>
-
-        <div class="compare-card">
-          <h3>与传统商业输入法的本质差异</h3>
-          <div class="table-scroll">
-            <table class="compare-table">
-              <thead>
-                <tr>
-                  <th>维度</th>
-                  <th class="col-zhuo">卓输入法 (ZhuoInput)</th>
-                  <th>传统商业拼音输入法</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>广告弹窗 / AI 侧边栏 / 热词推送</td>
-                  <td class="col-zhuo"><strong>彻底移除（0 弹窗）</strong></td>
-                  <td>频繁弹出皮肤、新闻、AI 悬浮球</td>
-                </tr>
-                <tr>
-                  <td>网络权限与按键遥测</td>
-                  <td class="col-zhuo"><strong>打字与词库 100% 本地离线，iOS 零联网权限</strong></td>
-                  <td>常含云同步、云联想与行为统计</td>
-                </tr>
-                <tr>
-                  <td>系统权限与后台驻留</td>
-                  <td class="col-zhuo"><strong>无广告推送进程；macOS 无需辅助功能，Windows 仅保留离线沙箱渲染宿主（可托盘退出）</strong></td>
-                  <td>常见常驻后台更新或推送服务</td>
-                </tr>
-                <tr>
-                  <td>逐键解码响应延迟</td>
-                  <td class="col-zhuo"><strong>P50 0.248 ms · P99 &lt; 0.84 ms</strong></td>
-                  <td>受云请求与 UI 动画拖累</td>
-                </tr>
-                <tr>
-                  <td>词库迁移与数据主权</td>
-                  <td class="col-zhuo"><strong>开放 TSV / .scel / SGPU 导入与纯汉字导出</strong></td>
-                  <td>常绑定私有云端账号</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Shuangpin Interactive Keymap -->
+    <!-- 6. Shuangpin Interactive Keymap -->
     <section class="section shuangpin-section" id="shuangpin">
       <div class="container">
         <div class="section-head">
           <div>
             <span class="section-kicker">5 SHUANGPIN SCHEMAS + 12 FUZZY PAIRS</span>
-            <h2 class="section-title">五种双拼方案，内核查表零开销</h2>
+            <h2 class="section-title">五种双拼方案，内置查表即时生效</h2>
             <p class="section-desc">内置小鹤、自然码、搜狗、微软、智能 ABC 五套双拼与 12 组声/韵母模糊音，点击切换实时查看各键位声韵母映射。</p>
           </div>
           <div class="schema-tabs" role="tablist" aria-label="双拼方案切换">
@@ -539,19 +617,20 @@ certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA
       </div>
     </section>
 
-    <!-- Setup & Migration Guide -->
+    <!-- 7. Setup, Migration & Uninstall Guide -->
     <section class="section guide-section" id="guide">
       <div class="container">
         <div class="section-head">
           <div>
-            <span class="section-kicker">QUICK START &amp; MIGRATION</span>
-            <h2 class="section-title">三分钟启用与搜狗词库迁移</h2>
+            <span class="section-kicker">QUICK START · MIGRATION · UNINSTALL</span>
+            <h2 class="section-title">三分钟启用、词库迁移与卸载</h2>
           </div>
-          <div class="guide-tabs" role="tablist" aria-label="平台安装指引">
+          <div class="guide-tabs" role="tablist" aria-label="平台安装与迁移指引">
             <button class="guide-tab is-active" type="button" data-guide="macos">macOS 启用</button>
             <button class="guide-tab" type="button" data-guide="windows">Windows 启用</button>
             <button class="guide-tab" type="button" data-guide="mobile">移动端启用</button>
             <button class="guide-tab" type="button" data-guide="migrate">搜狗词库迁移</button>
+            <button class="guide-tab" type="button" data-guide="uninstall">卸载方式</button>
           </div>
         </div>
 
@@ -586,16 +665,96 @@ certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA
         </div>
 
         <div class="guide-panel" data-guide-panel="migrate">
-          <p class="guide-note">退出运行中的卓输入法后，使用随安装包/源码附带的 <code>zhuo-cli</code> 一键导入搜狗个人词库与细胞词库（纯汉字提取并回填拼音，本地完成）：</p>
-          <div class="code-box">
-            <pre id="migrate-cli-code">./target/release/zhuo-cli import-sogou-udict ~/sgim_gd_usr.bin \
-  --dict data/compiled/system.zdict \
+          <p class="guide-note">
+            <strong>无需终端，图形界面即可一键导入：</strong>在搜狗官网下载 <code>.scel</code> 细胞词库，或在搜狗输入法设置中将个人词库导出为纯文本 <code>.txt</code> / <code>.tsv</code>（Rime 用户可直接用 <code>.dict.yaml</code>），随后按平台直接导入：
+          </p>
+          <ol class="guide-steps">
+            <li><strong>macOS</strong>：在菜单栏输入法菜单点击「导入搜狗细胞词库 (.scel) / Rime 词库…」，或打开「偏好设置 → 词库与迁移 → 导入搜狗 .scel / Rime .yaml / .tsv 词库…」。</li>
+            <li><strong>Windows</strong>：右键任务栏托盘图标点击「导入搜狗细胞词库 (.scel) / Rime 词库…」，或打开「偏好设置 → 词库与迁移」选择 <code>.scel</code> / <code>.yaml</code> / <code>.tsv</code> / <code>.txt</code> 文件。</li>
+            <li><strong>Android / iOS</strong>：打开卓输入法 App，切到「词库」页签点击「导入 .scel / .yaml / .tsv」。</li>
+          </ol>
+          <p class="guide-note guide-note-spaced">
+            <strong>说明：</strong>图形界面暂不直接解析搜狗私有二进制文件 <code>sgim_gd_usr.bin</code>（常见于 macOS 搜狗本地目录 <code>~/Library/Application Support/Sogou/</code> 或 iCloud 同步目录）；如需导入该文件，请先在搜狗设置导出文本词库，或展开下方命令行工具导入。
+          </p>
+
+          <details class="guide-details">
+            <summary>高级用法：使用 zhuo-cli 命令行导入（支持 sgim_gd_usr.bin 与批量 .scel）</summary>
+            <p class="guide-note guide-note-spaced">退出运行中的卓输入法后执行。Windows 安装包已在安装目录内置 <code>zhuo-cli.exe</code> 与 <code>system.zdict</code>；macOS 安装包不含命令行工具，需从源码编译 <code>cargo build --release -p zhuo-cli</code>。</p>
+            <div class="code-box">
+              <pre id="migrate-cli-code"># Windows (PowerShell，默认安装路径下开箱即用)
+&amp; "C:\Program Files\ZhuoInput\zhuo-cli.exe" import-scel .\我的词库.scel `
+  --user-lexicon "$env:APPDATA\ZhuoInput"
+
+&amp; "C:\Program Files\ZhuoInput\zhuo-cli.exe" import-sogou-udict .\sgim_gd_usr.bin `
+  --dict "C:\Program Files\ZhuoInput\system.zdict" `
+  --user-lexicon "$env:APPDATA\ZhuoInput"
+
+# macOS (需先从源码编译 target/release/zhuo-cli)
+./target/release/zhuo-cli import-scel ~/Downloads/我的词库.scel \
   --user-lexicon "$HOME/Library/Application Support/ZhuoInput"
 
-./target/release/zhuo-cli import-scel 我的词库.scel \
+./target/release/zhuo-cli import-sogou-udict ~/sgim_gd_usr.bin \
+  --dict data/compiled/system.zdict \
   --user-lexicon "$HOME/Library/Application Support/ZhuoInput"</pre>
-            <button class="copy-mini-btn" type="button" data-copy-target="migrate-cli-code">复制命令</button>
+              <button class="copy-mini-btn" type="button" data-copy-target="migrate-cli-code">复制命令</button>
+            </div>
+          </details>
+        </div>
+
+        <div class="guide-panel" data-guide-panel="uninstall">
+          <ol class="guide-steps">
+            <li><strong>macOS</strong>：打开下载的 <code>.dmg</code> 磁盘映像，双击运行其中的「<code>卸载卓输入法.command</code>」即可移除 <code>~/Library/Input Methods/ZhuoInput.app</code> 并刷新输入法列表，绝不影响系统其他输入法。</li>
+            <li><strong>Windows</strong>：打开 Windows「设置 → 应用 → 已安装的应用」，找到「卓输入法 (ZhuoInput)」点击卸载即可完整清理组件与开机启动项。</li>
+            <li><strong>Android / iOS</strong>：直接在系统桌面长按「卓输入法」图标选择卸载或移除 App 即可。</li>
+          </ol>
+          <p class="guide-note guide-note-spaced">如需连同个人自学习词库与配置一起清除，可一并删除用户数据目录：macOS <code>~/Library/Application Support/ZhuoInput</code>，Windows <code>%APPDATA%\ZhuoInput</code>。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. FAQ -->
+    <section class="section faq-section" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="section-kicker">FAQ</span>
+            <h2 class="section-title">常见问题</h2>
           </div>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary>安全吗？会上传我的打字内容或密码吗？</summary>
+            <p>不会。卓输入法的拼音解码、词频学习与词库导入都在本地离线执行，不包含任何广告、行为统计或云端同步；iOS 扩展甚至在系统层关闭了网络访问（<code>RequestsOpenAccess = false</code>）。详情见 <a class="inline-link" href="./privacy">隐私政策</a>。</p>
+          </details>
+          <details class="faq-item">
+            <summary>可以和搜狗输入法或系统自带输入法共存吗？</summary>
+            <p>可以。macOS 版只安装到当前用户目录 <code>~/Library/Input Methods/ZhuoInput.app</code>，安装、更新与卸载脚本均不会触碰 <code>/Library/Input Methods/</code> 下的搜狗或系统输入法；Windows 与移动端也支持多输入法并存并随时切换。</p>
+          </details>
+          <details class="faq-item">
+            <summary>如何卸载卓输入法？</summary>
+            <p>macOS 可直接运行 <code>.dmg</code> 里的「卸载卓输入法.command」；Windows 在「设置 → 应用」中卸载；Android 与 iOS 直接按系统方式卸载 App 即可。</p>
+          </details>
+          <details class="faq-item">
+            <summary>我的个人自学习词库存在哪里？怎么备份或迁移？</summary>
+            <p>macOS 存储在 <code>~/Library/Application Support/ZhuoInput</code>，Windows 存储在 <code>%APPDATA%\ZhuoInput</code>。你也可以直接在各平台「偏好设置 → 词库与迁移」点击导出 <code>.tsv</code> 纯文本词库进行备份。</p>
+          </details>
+          <details class="faq-item">
+            <summary>Intel 芯片的 Mac 可以用吗？</summary>
+            <p>当前公开预览版仅提供 Apple Silicon（M1 及更新芯片，<code>arm64</code>）与 macOS 14.0+ 构建，暂不提供 Intel（<code>x86_64</code>）Mac 安装包。</p>
+          </details>
+          <details class="faq-item">
+            <summary>支持繁体中文和五笔吗？</summary>
+            <p><strong>支持繁体输出，暂不支持五笔。</strong>内核内置 OpenCC 简繁词组级转换（macOS 可用 <code>Ctrl+Shift+F</code> 切换），但目前专注全拼与 5 种双拼方案，暂不包含五笔等形码方案。</p>
+          </details>
+          <details class="faq-item">
+            <summary>为什么首次安装会提示“未验证开发者”或 SmartScreen 警告？</summary>
+            <p>因为当前为公开预览版，尚未购买 Apple 公证证书或 Windows 商业代码签名证书。请务必核对官网给出的 SHA-256 校验码，并按「安装与迁移」页签中的指引手动放行。</p>
+          </details>
+          <details class="faq-item">
+            <summary>macOS 版为什么会有截图权限选项？</summary>
+            <p>为了减少多装一款截图工具的负担，macOS 版内置了纯本地仿微信截图（默认 <code>⌃⌥A</code>）。未使用截图前输入法不会触发系统屏幕录制权限弹窗；仅当你首次按下截图快捷键或打开截图设置页时才会按需申请，且截图仅保存在本地。</p>
+          </details>
         </div>
       </div>
     </section>
@@ -605,12 +764,14 @@ certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA
     <div class="container footer-inner">
       <div class="footer-brand">
         <img src="./assets/logo.svg" alt="卓输入法" width="24" height="24">
-        <span><strong>卓输入法（ZhuoInput）</strong> · <code>com.youdroid.inputmethod.zhuo</code></span>
+        <span>© 2026 youdroid · <strong>卓输入法（ZhuoInput）</strong> · 核心引擎以 MIT 协议发布（开源仓库整理中）</span>
       </div>
       <div class="footer-links">
         <a href="#download">全平台下载</a>
+        <a href="./changelog">更新日志</a>
+        <a href="./privacy">隐私政策</a>
         <a href="./downloads/SHA256SUMS.txt" download>SHA-256 校验表</a>
-        <a href="./releases.json" target="_blank" rel="noopener noreferrer">releases.json</a>
+        <a href="mailto:yangliangsky@gmail.com">反馈与联系</a>
         <a href="#top">返回顶部 ↑</a>
       </div>
     </div>

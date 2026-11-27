@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>更新日志 — 卓输入法（ZhuoInput）</title>
+  <meta name="description" content="卓输入法（ZhuoInput）版本发布记录与变更说明。">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./styles.css?v=0.2.0">
+</head>
+<body>
+  <div class="page-grain" aria-hidden="true"></div>
+
+  <header class="site-header" id="top">
+    <div class="container header-inner">
+      <a class="brand" href="./" aria-label="返回卓输入法首页">
+        <img class="brand-logo" src="./assets/logo.svg" alt="卓输入法图标" width="32" height="32">
+        <span class="brand-text">
+          <span class="brand-name">卓输入法</span>
+          <span class="brand-sub">ZhuoInput <em class="version-pill" data-version>v0.2.0</em></span>
+        </span>
+      </a>
+      <nav class="nav-links" aria-label="子页面导航">
+        <a href="./">首页</a>
+        <a href="./#download">下载</a>
+        <a href="./changelog" aria-current="page">更新日志</a>
+        <a href="./privacy">隐私政策</a>
+      </nav>
+      <div class="header-actions">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换浅色或深色主题" title="切换深浅主题">
+          <span class="theme-icon-light" aria-hidden="true">☀</span>
+          <span class="theme-icon-dark" aria-hidden="true">☾</span>
+        </button>
+        <a class="btn btn-primary btn-sm" href="./#download">下载当前版</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="subpage-main">
+    <div class="container subpage-container">
+      <span class="section-kicker">CHANGELOG · RELEASE HISTORY</span>
+      <h1 class="section-title">更新日志</h1>
+      <p class="section-desc">记录卓输入法（ZhuoInput）各平台公开预览版的核心特性、性能基准与修复进展。</p>
+
+      <article class="prose-card">
+        <div class="changelog-head">
+          <h2>v0.2.0（公开预览）</h2>
+          <span class="meta-tag">2026-11-27</span>
+        </div>
+        <p>首个覆盖桌面端与移动端的公开预览发行版，由统一 Rust 本地引擎驱动。</p>
+        <h3>核心引擎与词库</h3>
+        <ul>
+          <li>内置 566,119 词条与 950,090 条 Bigram 本地词库（42 MB），支持全拼整句解码、超级简拼、渐进式锁词与英文前缀联想。</li>
+          <li>支持 5 种双拼方案（小鹤、自然码、搜狗、微软、智能 ABC）与 12 组模糊音。</li>
+          <li>支持 <code>v</code> 模式计算器/人民币大写、<code>rq</code>/<code>sj</code>/<code>xq</code> 动态宏、数字小数点与时间防误转。</li>
+          <li>支持搜狗 <code>.scel</code> 细胞词库、<code>sgim_gd_usr.bin</code> 个人词库、Rime <code>.yaml</code> 与 TSV 词表导入（导入词条作为词典先验而非强行覆盖已学高频词）。</li>
+        </ul>
+        <h3>平台客户端</h3>
+        <ul>
+          <li><strong>macOS（Apple Silicon，macOS 14+）</strong>：原生 <code>InputMethodKit</code> 客户端、4 套候选皮肤、SwiftUI 7 页偏好设置，以及按需申请权限的仿微信本地截图（<code>⌃⌥A</code>）；空闲物理内存约 39.7 MB。</li>
+          <li><strong>Windows 10 / 11（x64 + ARM64）</strong>：双进程 TSF 隔离架构与 <code>ZhuoBroker</code> 渲染宿主，兼容 Edge / UWP 沙箱，新增独立浮动状态栏与无缝自更新器，自带 <code>zhuo-cli.exe</code>。</li>
+          <li><strong>Android（7.0+，16KB 页对齐）</strong>：原生系统输入法服务、26 键与九宫格 T9 音节筛选、空格滑动光标与图形化词库迁移中心。</li>
+          <li><strong>iOS / HarmonyOS NEXT</strong>：已完成键盘扩展与 Stage <code>IMEKit</code> 核心实现，正在筹备应用商店上架。</li>
+        </ul>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="./assets/logo.svg" alt="卓输入法" width="24" height="24">
+        <span>© 2026 youdroid · <strong>卓输入法（ZhuoInput）</strong> · 核心引擎以 MIT 协议发布（开源仓库整理中）</span>
+      </div>
+      <div class="footer-links">
+        <a href="./">返回首页</a>
+        <a href="./privacy">隐私政策</a>
+        <a href="./downloads/SHA256SUMS.txt" download>SHA-256 校验表</a>
+        <a href="mailto:yangliangsky@gmail.com">反馈与联系</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js?v=0.2.0"></script>
+</body>
+</html>
