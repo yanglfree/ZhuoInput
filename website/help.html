@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>使用帮助 — 卓输入法（ZhuoInput）</title>
+  <meta name="description" content="卓输入法帮助：各平台安装与首次放行、系统启用步骤、常用操作、五种双拼键位、搜狗词库迁移、卸载方式与常见问题。">
+  <link rel="canonical" href="https://zhuoinput.youdroid.top/help">
+  <meta name="theme-color" content="#fafaf7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
+  <meta property="og:site_name" content="卓输入法 ZhuoInput">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://zhuoinput.youdroid.top/help">
+  <meta property="og:title" content="使用帮助 — 卓输入法（ZhuoInput）">
+  <meta property="og:description" content="安装、启用、双拼键位、词库迁移、卸载与常见问题。">
+  <meta property="og:image" content="https://zhuoinput.youdroid.top/assets/og.png">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png">
+  <script src="./theme-init.js?v=0.2.0"></script>
+  <link rel="stylesheet" href="./styles.css?v=0.2.0">
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  </svg>
+
+  <a class="skip" href="#main-content">跳到主要内容</a>
+
+  <header class="site-head" id="top">
+    <div class="wrap head-inner">
+      <a class="brand" href="./">
+        <img src="./assets/logo.svg" alt="" width="24" height="24">
+        <span>卓输入法</span>
+      </a>
+      <nav class="nav" id="site-nav" aria-label="主导航">
+        <a href="./#features">特性</a>
+        <a href="./#download">下载</a>
+        <a href="./help" aria-current="page">帮助</a>
+        <a href="./changelog">更新日志</a>
+      </nav>
+      <div class="head-actions">
+        <a class="btn btn-sm" href="./#download">下载</a>
+        <button class="menu-btn" id="nav-toggle" type="button" aria-label="打开菜单" aria-expanded="false" aria-controls="site-nav">
+          <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
+          <svg class="icon" aria-hidden="true" hidden><use href="#i-x"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <div class="wrap doc">
+      <nav class="doc-toc" aria-label="本页目录">
+        <span class="doc-toc-label">目录</span>
+        <a href="#install">下载与安装</a>
+        <a href="#first-launch">首次打开与放行</a>
+        <a href="#enable">在系统里启用</a>
+        <a href="#shortcuts">常用操作</a>
+        <a href="#shuangpin">双拼键位</a>
+        <a href="#migrate">词库迁移</a>
+        <a href="#uninstall">卸载</a>
+        <a href="#tech">技术细节</a>
+        <a href="#faq">常见问题</a>
+      </nav>
+
+      <article class="doc-body">
+        <p class="doc-kicker">帮助</p>
+        <h1>使用帮助</h1>
+        <p class="doc-lede">安装、启用、双拼键位、词库迁移和卸载，都在这页。</p>
+        <p class="doc-meta">适用版本 <span data-version>v0.2.0</span> · 最后更新 2026-11-27</p>
+
+        <section class="doc-section" id="install">
+          <h2>下载与安装</h2>
+          <p>安装包都放在首页的<a href="./#download">下载区</a>，每个包都附有 SHA-256 校验值。</p>
+          <ul>
+            <li><strong>macOS</strong>：下载 .dmg 或 .pkg，仅支持 Apple Silicon 与 macOS 14.0+。.pkg 会把应用装到当前用户目录下的「输入法」文件夹；.dmg 打开后运行里面的安装脚本。安装过程不会修改任何其他输入法。</li>
+            <li><strong>Windows</strong>：按系统架构选择 x64 或 ARM64 安装包。安装完成后托盘会出现卓输入法图标，右键可以打开偏好设置。</li>
+            <li><strong>Android</strong>：下载 .apk 后按系统提示允许浏览器或文件管理器「安装未知应用」。</li>
+            <li><strong>iOS 与 HarmonyOS NEXT</strong>：应用商店版本正在筹备上架，上架后会在这里补充入口。</li>
+          </ul>
+        </section>
+
+        <section class="doc-section" id="first-launch">
+          <h2>首次打开与放行</h2>
+          <p>当前公开预览版尚未购买 Apple 公证与 Windows 代码签名，所以系统会拦一次。放行步骤只做一次。</p>
+          <ul>
+            <li><strong>macOS 15 及以上</strong>：双击被拦截时先点「完成」，再打开「系统设置 → 隐私与安全性」，在底部点「仍要打开」并确认。右键「打开」在新系统上已经不能绕过。</li>
+            <li><strong>Windows</strong>：SmartScreen 提示时点「更多信息」→「仍要运行」。</li>
+          </ul>
+          <p>也可以在终端里先移除隔离属性，再打开磁盘映像：</p>
+          <div class="code-block">
+            <pre id="quarantine-code">xattr -dr com.apple.quarantine ~/Downloads/ZhuoInput-0.2.0-macOS.dmg</pre>
+            <button class="copy-btn" type="button" data-copy-target="quarantine-code">复制命令</button>
+          </div>
+          <p>下载后建议核对 SHA-256：<a href="./#checksums">校验表与验证命令</a>。</p>
+        </section>
+
+        <section class="doc-section" id="enable">
+          <h2>在系统里启用</h2>
+          <h3>macOS</h3>
+          <p>打开「系统设置 → 键盘 → 输入法 → 编辑」，点「+」，在「简体中文」下选择「卓输入法」并添加。之后用菜单栏的输入法菜单（或 Control + 空格）切换。</p>
+          <h3>Windows</h3>
+          <p>用 Win + Space 切换到卓输入法；托盘图标右键可以打开偏好设置、导入词库或退出渲染宿主。</p>
+          <h3>Android</h3>
+          <p>打开卓输入法 App 首页，点「系统设置启用卓输入法」，在系统列表里勾选并切换。</p>
+          <figure class="flat-figure help-figure">
+            <img src="./assets/screens/mobile-keyboard.webp" width="780" height="569" loading="lazy" alt="移动端 26 键键盘、拼音串与候选栏">
+            <figcaption>移动端 26 键全拼，候选与桌面端同一套逻辑</figcaption>
+          </figure>
+          <h3>iOS / iPadOS</h3>
+          <p>「设置 → 通用 → 键盘 → 键盘 → 添加新键盘」选择卓输入法。它不需要「允许完全访问」，也不具备网络能力。</p>
+          <h3>HarmonyOS NEXT</h3>
+          <p>「设置 → 系统和更新 → 语言和输入法」中启用卓输入法，2-in-1 设备会同时启用物理键盘候选窗。</p>
+        </section>
+
+        <section class="doc-section" id="shortcuts">
+          <h2>常用操作</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>操作</th><th>按键</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>切换中英文</td><td>裸按 <kbd>Shift</kbd></td></tr>
+                <tr><td>选词 / 翻页</td><td><kbd>空格</kbd> 或 <kbd>1</kbd>–<kbd>5</kbd> 选词，<kbd>-</kbd> 与 <kbd>=</kbd> 翻页</td></tr>
+                <tr><td>v 模式计算</td><td>输入 v 后接算式，例如 v(12+34)*5</td></tr>
+                <tr><td>人民币大写</td><td>v 后接数字，例如 v1234.56</td></tr>
+                <tr><td>日期 / 时间 / 星期</td><td><kbd>rq</kbd>、<kbd>sj</kbd>、<kbd>xq</kbd></td></tr>
+                <tr><td>智能标点</td><td>3.14、14:30 这类数字保持半角，其余自动切换全角</td></tr>
+                <tr><td>简繁切换（macOS）</td><td><kbd>Control</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd></td></tr>
+                <tr><td>截图（macOS）</td><td><kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>A</kbd>，可自定义</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="lead-hint">截图只在第一次按下快捷键时才向系统申请屏幕录制权限，图像只留在本机的剪贴板或你指定的 PNG 文件里。</p>
+        </section>
+
+        <section class="doc-section" id="shuangpin">
+          <h2>双拼键位</h2>
+          <p>五套双拼方案共用同一套解码器，切换即时生效。键帽左上角是字母键，中间是它对应的韵母；只有 zh、ch、sh 三个声母需要额外标注，其余键的字母本身就是声母。</p>
+
+          <div class="kb-schemas" role="tablist" aria-label="双拼方案">
+            <button class="seg-btn schema-tab is-active" id="tab-schema-xiaohe" type="button" role="tab" aria-selected="true" aria-controls="keyboard-stage" tabindex="0" data-schema="xiaohe">小鹤双拼</button>
+            <button class="seg-btn schema-tab" id="tab-schema-ziranma" type="button" role="tab" aria-selected="false" aria-controls="keyboard-stage" tabindex="-1" data-schema="ziranma">自然码</button>
+            <button class="seg-btn schema-tab" id="tab-schema-sogou" type="button" role="tab" aria-selected="false" aria-controls="keyboard-stage" tabindex="-1" data-schema="sogou">搜狗双拼</button>
+            <button class="seg-btn schema-tab" id="tab-schema-microsoft" type="button" role="tab" aria-selected="false" aria-controls="keyboard-stage" tabindex="-1" data-schema="microsoft">微软双拼</button>
+            <button class="seg-btn schema-tab" id="tab-schema-zhinengabc" type="button" role="tab" aria-selected="false" aria-controls="keyboard-stage" tabindex="-1" data-schema="zhinengabc">智能 ABC</button>
+          </div>
+
+          <div class="kb-wrap">
+            <div class="kb" id="keyboard-stage" role="tabpanel" aria-labelledby="tab-schema-xiaohe"></div>
+          </div>
+          <p class="t-caption kb-hint">左右滑动可查看全部键位</p>
+
+          <h3>零声母</h3>
+          <div id="shuangpin-zero-rule" class="kb-zero"></div>
+        </section>
+
+        <section class="doc-section" id="migrate">
+          <h2>词库迁移</h2>
+          <p>不用终端也能完成迁移：在搜狗官网下载 .scel 细胞词库，或从搜狗设置里把个人词库导出为纯文本，然后在图形界面里导入。</p>
+          <ul>
+            <li><strong>macOS</strong>：菜单栏输入法菜单或「偏好设置 → 词库与迁移 → 导入搜狗 .scel / Rime .yaml / .tsv」。</li>
+            <li><strong>Windows</strong>：托盘图标右键「导入搜狗细胞词库 / Rime 词库」，或在偏好设置的「词库与迁移」页选择文件。</li>
+            <li><strong>Android / iOS</strong>：打开 App 的「词库」页签，点「导入 .scel / .yaml / .tsv」或「导出用户词库」。</li>
+          </ul>
+          <p class="lead-hint">图形界面不直接解析搜狗私有的二进制文件（常见于 macOS 搜狗目录的 sgim_gd_usr.bin）。需要导入这种文件时，先在搜狗里导出文本，或使用下面的命令行工具。</p>
+
+          <details class="help-details">
+            <summary><svg class="icon icon-16" aria-hidden="true"><use href="#i-plus"/></svg>命令行导入（支持 sgim_gd_usr.bin 与批量 .scel）</summary>
+            <p>先退出正在运行的卓输入法。Windows 安装包在安装目录里自带命令行工具与系统词库；macOS 安装包不含命令行工具，需要从源码编译。</p>
+            <div class="code-block">
+              <pre id="migrate-cli-code"># Windows (PowerShell)
+&amp; "C:\Program Files\ZhuoInput\zhuo-cli.exe" import-scel .\我的词库.scel `
+  --user-lexicon "$env:APPDATA\ZhuoInput"
+
+&amp; "C:\Program Files\ZhuoInput\zhuo-cli.exe" import-sogou-udict .\sgim_gd_usr.bin `
+  --dict "C:\Program Files\ZhuoInput\system.zdict" `
+  --user-lexicon "$env:APPDATA\ZhuoInput"
+
+# macOS (需先从源码编译 cargo build --release -p zhuo-cli)
+./target/release/zhuo-cli import-scel ~/Downloads/我的词库.scel \
+  --user-lexicon "$HOME/Library/Application Support/ZhuoInput"</pre>
+              <button class="copy-btn" type="button" data-copy-target="migrate-cli-code">复制命令</button>
+            </div>
+          </details>
+        </section>
+
+        <section class="doc-section" id="uninstall">
+          <h2>卸载</h2>
+          <ul>
+            <li><strong>macOS</strong>：打开下载的磁盘映像，运行里面的卸载脚本，它会移除应用并刷新输入法列表。</li>
+            <li><strong>Windows</strong>：在「设置 → 应用 → 已安装的应用」中找到卓输入法卸载。</li>
+            <li><strong>Android / iOS</strong>：按系统方式删除 App 即可。</li>
+          </ul>
+          <p>如需连同个人自学习词库一起清除，可删除用户数据目录：macOS 为 ~/Library/Application Support/ZhuoInput，Windows 为 %APPDATA%\ZhuoInput。</p>
+        </section>
+
+        <section class="doc-section" id="tech">
+          <h2>技术细节</h2>
+          <h3>共享引擎与只读词库</h3>
+          <p>解码器用 Rust 实现：字符偏移的拼音 DAG 加 Beam-Search Viterbi 整句解码、渐进锁词、五套双拼查表、12 组模糊音与英文前缀联想。56.6 万词条与 95 万双字搭配被编译成单一二进制词库文件，通过只读 mmap 映射，多个进程共享同一份物理内存。</p>
+          <h3>本地自学习</h3>
+          <p>用户词频、最近使用与二元搭配写入带预写日志的用户词库，进程崩溃后可以恢复。所有数据都在本机，不产生任何网络请求。</p>
+          <h3>五个平台</h3>
+          <p>各平台通过统一的 C 接口驱动同一个内核：macOS 用 InputMethodKit；Windows 用两个进程的 TSF 客户端与本地渲染宿主，以便在 AppContainer 沙箱应用里显示候选窗；Android 走 JNI；iOS 是无网络权限的键盘扩展；HarmonyOS NEXT 通过 N-API 接入输入法框架。</p>
+        </section>
+
+        <section class="doc-section" id="faq">
+          <h2>常见问题</h2>
+
+          <div class="faq">
+            <details>
+              <summary>安全吗？会上传我的打字内容或密码吗？<svg class="icon icon-16" aria-hidden="true"><use href="#i-plus"/></svg></summary>
+              <p>不会。拼音解码、词频学习与词库导入都在本地离线执行，不包含广告、行为统计或云端同步；iOS 键盘扩展在系统层关闭了网络访问。详情见<a href="./privacy">隐私政策</a>。</p>
+            </details>
+            <details>
+              <summary>可以和搜狗输入法或系统输入法共存吗？<svg class="icon icon-16" aria-hidden="true"><use href="#i-plus"/></svg></summary>
+              <p>可以。macOS 版只安装到当前用户目录，安装、更新与卸载脚本都不会触碰系统目录下的其他输入法；Windows 与移动端同样支持多输入法并存。</p>
+            </details>
+            <details>
+              <summary>如何卸载卓输入法？<svg class="icon icon-16" aria-hidden="true"><use href="#i-plus"/></svg></summary>
+              <p>macOS 运行磁盘映像里的卸载脚本；Windows 在「设置 → 应用」中卸载；Android 与 iOS 直接删除 App。详见<a href="#uninstall">卸载</a>。</p>
+            </details>
+            <details>
+              <summary>我的个人自学习词库存在哪里？怎么备份？<svg class="icon icon-16" aria-hidden="true"><use href="#i-plus"/></svg></summary>
+              <p>macOS 存在 ~/Library/Application Support/ZhuoInput，Windows 存在 %APPDATA%\ZhuoInput。也可以在各平台「词库与迁移」里导出纯文本词库来备份。</p>
+            </details>
+            <details>
+              <summary>Intel 芯片的 Mac 可以用吗？<svg class="icon icon-16" aria-hidden="true"><use href="#i-plus"/></svg></summary>
+              <p>当前公开预览版只提供 Apple Silicon 与 macOS 14.0+ 构建，暂不提供 Intel 版本。</p>
+            </details>
+            <details>
+              <summary>支持繁体中文和五笔吗？<svg class="icon icon-16" aria-hidden="true"><use href="#i-plus"/></svg></summary>
+              <p>支持繁体输出，内核内置词组级的简繁转换（macOS 用 Control + Shift + F 切换）；暂不支持五笔等形码方案。</p>
+            </details>
+            <details>
+              <summary>为什么首次安装会提示「未验证开发者」或 SmartScreen 警告？<svg class="icon icon-16" aria-hidden="true"><use href="#i-plus"/></svg></summary>
+              <p>因为预览版尚未购买 Apple 公证证书或 Windows 代码签名证书。请核对官网给出的 SHA-256 校验码，并按<a href="#first-launch">首次打开与放行</a>手动放行。</p>
+            </details>
+            <details>
+              <summary>macOS 版为什么会有屏幕录制权限？<svg class="icon icon-16" aria-hidden="true"><use href="#i-plus"/></svg></summary>
+              <p>为了内置的纯本地截图功能。不按截图快捷键就不会触发权限弹窗；首次使用或打开截图设置页时才会按需申请，截图只保存在本地。</p>
+            </details>
+          </div>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-foot">
+    <div class="wrap foot-inner">
+      <div class="foot-brand">
+        <img src="./assets/logo.svg" alt="" width="18" height="18">
+        <span>© 2026 youdroid · 卓输入法（ZhuoInput）· 核心引擎以 MIT 协议发布（开源仓库整理中）</span>
+      </div>
+      <div class="foot-links">
+        <a href="./">首页</a>
+        <a href="./#download">下载</a>
+        <a href="./changelog">更新日志</a>
+        <a href="./privacy">隐私政策</a>
+        <a href="mailto:yangliangsky@gmail.com">反馈与联系</a>
+        <button class="theme-btn" id="theme-toggle" type="button" aria-label="切换浅色或深色主题" aria-pressed="false" title="切换深浅主题">
+          <svg class="icon icon-16 icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+          <svg class="icon icon-16 icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+          <span>主题</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script defer src="./app.js?v=0.2.0"></script>
+</body>
+</html>
