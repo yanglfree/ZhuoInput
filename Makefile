@@ -1,4 +1,4 @@
-.PHONY: dict test lint eval macos macos-test install-macos package-macos package-releases website-serve deploy-cloudflare flutter-ffi flutter-test flutter clean
+.PHONY: dict test lint eval macos macos-test install-macos run-release package-macos package-releases website-serve deploy-cloudflare flutter-ffi flutter-test flutter clean
 
 dict:
 	./scripts/fetch_and_build_dict.sh
@@ -20,6 +20,11 @@ macos-test:
 
 install-macos:
 	./scripts/install_macos.sh
+
+# make run-release            -> auto-pick the only target
+# make run-release ARGS=macos -> explicit target
+run-release:
+	./run_release.sh $(ARGS)
 
 package-macos:
 	./scripts/package_macos.sh

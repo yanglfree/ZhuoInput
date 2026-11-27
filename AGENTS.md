@@ -23,6 +23,7 @@ ZhuoInput is a fast, local-first, cross-platform Chinese Pinyin Input Method Eng
 - `platforms/flutter`: Cross-platform Flutter mobile host app (`dart:ffi` zero-copy bindings, 26-key Full/Shuangpin & 9-key T9 touch keyboard, 4-tab settings/sandbox UI) + native iOS `ZhuoKeyboardExtension` (`UIInputViewController`, `RequestsOpenAccess = false`) + native Android `ZhuoInputMethodService` (JNI C++ bridge + Canvas keyboard view).
 - `data/seed`: Tracked seed lexicon, bigrams, OpenCC phrase disambiguations, default custom phrases, and golden evaluation corpus.
 - `scripts`: Asset generation, upstream dictionary fetch/build, macOS build/test, and safe user-local installation.
+- `run_release.sh` (+ `run_release` symlink): Root release runner modelled on ZhuoBrowser's — picks a device, builds the target shell, installs it, and enables/switches the IME (`macos` / `ohos` / `ios`); run `./run_release.sh --help`.
 - `docs`: PRD, core architecture, and per-platform design specs.
 
 ## 3. Build, Toolchain & Verification Rules
@@ -34,6 +35,7 @@ ZhuoInput is a fast, local-first, cross-platform Chinese Pinyin Input Method Eng
 3. **macOS Build & Safe Installation**:
    - `./scripts/build_macos.sh --test` (runs `cargo build --release -p zhuo-ffi`, generates `.xcodeproj` via `xcodegen`, runs `ZhuoInputTests`, builds Release `ZhuoInput.app`, verifies `plutil -lint` and `codesign --verify --deep --strict`).
    - `./scripts/install_macos.sh` installs ONLY to `~/Library/Input Methods/ZhuoInput.app` and registers via `TISRegisterInputSource`.
+   - `./run_release.sh macos` is the one-command local run (build + install + register + switch input source); `--no-launch` stops at install.
    - **CRITICAL SAFETY RULE**: NEVER modify, move, or delete `/Library/Input Methods/SogouInput.app`.
 4. **Windows Build & Verification**:
    - `./scripts/build_windows.sh --test` (runs `zhuo_win_host_tests` against `libzhuo_ffi.a` + `system.zdict`, cross-compiles `x64`/`x86`/`arm64` via `clang-cl` + `lld-link` + `xwin`, verifies PE machine/static-CRT/undecorated COM exports, and builds `ZhuoInputSetup-x64.exe` via `makensis`).

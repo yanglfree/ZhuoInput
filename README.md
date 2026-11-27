@@ -36,6 +36,25 @@
 
 ## 构建、测试与 run / 发布打包
 
+### 一键运行到设备（run_release）
+
+`run_release.sh` 沿用 ZhuoBrowser 本地运行器的约定（zsh、快速失败、`--dry-run`、多设备编号选择）：
+编译 Release 产物 → 安装到目标设备 → 完成输入法启用/切换。
+
+```bash
+./run_release.sh                  # 仅一个目标时直接使用，多个目标时提示选择
+./run_release.sh macos            # Release .app → ~/Library/Input Methods → 注册并切换到卓输入法
+./run_release.sh ohos             # 交叉编译 arm64 FFI → HAP → hdc 安装
+./run_release.sh ios              # Flutter Runner + 键盘扩展 → 真机安装并启动
+./run_release.sh ios -s -d <udid> # 指定 iOS 模拟器（-s 才会扫描模拟器）
+./run_release.sh --dry-run        # 只校验工具链与目标设备
+```
+
+- **macOS**：调用 `scripts/build_macos.sh` 与 `scripts/install_macos.sh`，只写 `~/Library/Input Methods`，**绝不触碰** `/Library/Input Methods/SogouInput.app`；完成后通过 TIS 切换到卓输入法（`--no-launch` 可跳过）。
+- **HarmonyOS**：`scripts/build_harmony_ffi.sh` + `hvigorw assembleHap --no-daemon`；未配置签名时会明确报错并提示在 DevEco Studio 生成签名，输入法需在 **设置 → 系统 → 语言和输入法** 中启用。
+- **iOS**：`scripts/build_flutter_ffi.sh --ios-only` + `flutter build ios`，真机用 `devicectl` 安装启动，键盘需在 **设置 → 通用 → 键盘 → 键盘** 中添加。
+- **Android 不在此脚本内**：本仓库只在本机编译验证 iOS 与 HarmonyOS；Windows 端请在 Windows 主机使用 `scripts/build_windows.ps1` 与 `scripts/install_windows.ps1`。
+
 ### 官网落地页与全平台正式打包（v0.2.0）
 
 ```bash
