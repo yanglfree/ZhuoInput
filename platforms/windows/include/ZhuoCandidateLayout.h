@@ -120,4 +120,60 @@ PixelRect ClampHudToWorkArea(
     float dpi_scale
 );
 
+enum class StatusBarButtonId : uint8_t {
+    None = 0,
+    BrandGrip = 1,
+    InputMode = 2,
+    Charset = 3,
+    Punctuation = 4,
+    Screenshot = 5,
+    Preferences = 6,
+    UpdateAction = 7,
+};
+
+struct StatusBarVisualState {
+    bool is_chinese = true;
+    bool is_traditional = false;
+    bool is_chinese_punct = true;
+    bool screenshot_enabled = true;
+    bool show_update_pill = false;
+    bool update_ready = false;
+    int32_t update_progress_pct = -1;
+    std::string update_label;
+};
+
+struct StatusBarButtonLayout {
+    StatusBarButtonId id = StatusBarButtonId::None;
+    RectF rect{};
+    std::string label;
+    bool accent = false;
+};
+
+struct StatusBarLayoutResult {
+    float width = 0.0f;
+    float height = 34.0f;
+    float corner_radius = 10.0f;
+    std::vector<StatusBarButtonLayout> buttons;
+};
+
+StatusBarLayoutResult ComputeStatusBarLayout(
+    const StatusBarVisualState& state,
+    const TextWidthMeasureFn& measure = nullptr
+);
+
+StatusBarButtonId HitTestStatusBarLayout(
+    const StatusBarLayoutResult& layout,
+    float dip_x,
+    float dip_y
+);
+
+PixelRect ClampStatusBarToWorkArea(
+    int32_t bar_width_px,
+    int32_t bar_height_px,
+    int32_t saved_x,
+    int32_t saved_y,
+    const PixelRect& work_area,
+    float dpi_scale
+);
+
 } // namespace zhuo::win

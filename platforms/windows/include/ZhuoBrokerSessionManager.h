@@ -23,6 +23,9 @@ struct UiEffects {
     std::string hud_badge;
 
     uint64_t notify_hwnd = 0;
+    bool refresh_status_bar = false;
+    bool activate_ime = false;
+    bool trigger_update_check = false;
     bool open_preferences = false;
     bool start_screenshot = false;
     bool quit_broker = false;
@@ -80,6 +83,8 @@ public:
     DictionaryStatsDto GetStats() const;
 
     ActiveSessionSnapshot GetActiveSnapshot() const;
+    bool IsImeSelected() const;
+    void SetImeSelected(bool selected);
     void RemoveSessionsForPid(uint32_t pid, UiEffects& out_effects);
 
 private:
@@ -113,6 +118,7 @@ private:
     std::unordered_map<uint64_t, SessionEntry> sessions_{};
     uint64_t next_session_id_ = 1;
     uint64_t active_session_id_ = 0;
+    bool ime_selected_ = false;
 };
 
 } // namespace zhuo::win

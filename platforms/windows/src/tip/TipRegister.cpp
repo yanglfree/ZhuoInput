@@ -102,30 +102,36 @@ HRESULT RegisterTipServer() {
     }
 
     HRESULT hr = S_OK;
-    ITfInputProcessorProfileMgr* profile_mgr = nullptr;
-    hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER, IID_ITfInputProcessorProfileMgr, reinterpret_cast<void**>(&profile_mgr));
-    if (SUCCEEDED(hr) && profile_mgr) {
-        hr = profile_mgr->RegisterProfile(
-            CLSID_ZhuoTextService,
-            ZHUO_LANGID_ZH_CN,
-            GUID_ZhuoChineseProfile,
-            ZHUO_IME_DISPLAY_NAME,
-            static_cast<ULONG>(wcslen(ZHUO_IME_DISPLAY_NAME)),
-            icon_path.c_str(),
-            static_cast<ULONG>(icon_path.size()),
-            0,
-            nullptr,
-            0,
-            TRUE,
-            0
-        );
-        profile_mgr->Release();
-    } else {
-        ITfInputProcessorProfiles* profiles = nullptr;
-        hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER, IID_ITfInputProcessorProfiles, reinterpret_cast<void**>(&profiles));
-        if (SUCCEEDED(hr) && profiles) {
-            hr = profiles->Register(CLSID_ZhuoTextService);
-            if (SUCCEEDED(hr)) {
+    ITfInputProcessorProfiles* profiles = nullptr;
+    hr = CoCreateInstance(
+        CLSID_TF_InputProcessorProfiles,
+        nullptr,
+        CLSCTX_INPROC_SERVER,
+        IID_ITfInputProcessorProfiles,
+        reinterpret_cast<void**>(&profiles)
+    );
+    if (SUCCEEDED(hr) && profiles) {
+        hr = profiles->Register(CLSID_ZhuoTextService);
+
+        if (SUCCEEDED(hr)) {
+            ITfInputProcessorProfileMgr* profile_mgr = nullptr;
+            if (SUCCEEDED(profiles->QueryInterface(IID_ITfInputProcessorProfileMgr, reinterpret_cast<void**>(&profile_mgr))) && profile_mgr) {
+                hr = profile_mgr->RegisterProfile(
+                    CLSID_ZhuoTextService,
+                    ZHUO_LANGID_ZH_CN,
+                    GUID_ZhuoChineseProfile,
+                    ZHUO_IME_DISPLAY_NAME,
+                    static_cast<ULONG>(wcslen(ZHUO_IME_DISPLAY_NAME)),
+                    icon_path.c_str(),
+                    static_cast<ULONG>(icon_path.size()),
+                    0,
+                    nullptr,
+                    0,
+                    TRUE,
+                    0
+                );
+                profile_mgr->Release();
+            } else {
                 hr = profiles->AddLanguageProfile(
                     CLSID_ZhuoTextService,
                     ZHUO_LANGID_ZH_CN,
@@ -137,8 +143,13 @@ HRESULT RegisterTipServer() {
                     0
                 );
             }
-            profiles->Release();
         }
+
+        if (SUCCEEDED(hr)) {
+            profiles->EnableLanguageProfile(CLSID_ZhuoTextService, ZHUO_LANGID_ZH_CN, GUID_ZhuoChineseProfile, TRUE);
+            profiles->EnableLanguageProfileByDefault(CLSID_ZhuoTextService, ZHUO_LANGID_ZH_CN, GUID_ZhuoChineseProfile, TRUE);
+        }
+        profiles->Release();
     }
 
     if (SUCCEEDED(hr)) {
@@ -176,16 +187,15 @@ HRESULT UnregisterTipServer() {
         cat_mgr->Release();
     }
 
-    ITfInputProcessorProfileMgr* profile_mgr = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER, IID_ITfInputProcessorProfileMgr, reinterpret_cast<void**>(&profile_mgr))) && profile_mgr) {
-        profile_mgr->UnregisterProfile(CLSID_ZhuoTextService, ZHUO_LANGID_ZH_CN, GUID_ZhuoChineseProfile, 0);
-        profile_mgr->Release();
-    } else {
-        ITfInputProcessorProfiles* profiles = nullptr;
-        if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER, IID_ITfInputProcessorProfiles, reinterpret_cast<void**>(&profiles))) && profiles) {
-            profiles->Unregister(CLSID_ZhuoTextService);
-            profiles->Release();
+    ITfInputProcessorProfiles* profiles = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER, IID_ITfInputProcessorProfiles, reinterpret_cast<void**>(&profiles))) && profiles) {
+        ITfInputProcessorProfileMgr* profile_mgr = nullptr;
+        if (SUCCEEDED(profiles->QueryInterface(IID_ITfInputProcessorProfileMgr, reinterpret_cast<void**>(&profile_mgr))) && profile_mgr) {
+            profile_mgr->UnregisterProfile(CLSID_ZhuoTextService, ZHUO_LANGID_ZH_CN, GUID_ZhuoChineseProfile, 0);
+            profile_mgr->Release();
         }
+        profiles->Unregister(CLSID_ZhuoTextService);
+        profiles->Release();
     }
 
     if (com_init) {

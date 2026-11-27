@@ -45,8 +45,15 @@ uint32_t ExtractUnicodeFromKey(WPARAM wParam, LPARAM lParam, const BYTE key_stat
     wchar_t chars[8]{};
     // Flag bit 2 (0x4): do not modify dead-key keyboard state (Win10 1607+)
     int n = ToUnicodeEx(vk, scan, key_state, chars, 8, 0x4, hkl);
-    if ((n <= 0 || chars[0] < 0x20) &&
-        ((key_state[VK_CONTROL] & 0x80) != 0 || (key_state[VK_MENU] & 0x80) != 0)) {
+    const bool ctrl_or_alt = (key_state[VK_CONTROL] & 0x80) != 0 || (key_state[VK_MENU] & 0x80) != 0;
+    if (n == 0 && !ctrl_or_alt) {
+        // Older Windows 10 builds (<1607) may reject flag 0x4; fall back for non-dead keys.
+        const UINT mapped = MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, hkl);
+        if ((mapped & 0x80000000u) == 0) {
+            n = ToUnicodeEx(vk, scan, key_state, chars, 8, 0, hkl);
+        }
+    }
+    if ((n <= 0 || chars[0] < 0x20) && ctrl_or_alt) {
         BYTE clean_state[256]{};
         for (int i = 0; i < 256; ++i) clean_state[i] = key_state[i];
         clean_state[VK_CONTROL] = 0;
@@ -56,7 +63,10 @@ uint32_t ExtractUnicodeFromKey(WPARAM wParam, LPARAM lParam, const BYTE key_stat
         clean_state[VK_LMENU] = 0;
         clean_state[VK_RMENU] = 0;
         wchar_t clean_chars[8]{};
-        const int clean_n = ToUnicodeEx(vk, scan, clean_state, clean_chars, 8, 0x4, hkl);
+        int clean_n = ToUnicodeEx(vk, scan, clean_state, clean_chars, 8, 0x4, hkl);
+        if (clean_n == 0 && (MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, hkl) & 0x80000000u) == 0) {
+            clean_n = ToUnicodeEx(vk, scan, clean_state, clean_chars, 8, 0, hkl);
+        }
         if (clean_n > 0 && clean_chars[0] >= 0x20) {
             return static_cast<uint32_t>(clean_chars[0]);
         }
@@ -101,6 +111,10 @@ HRESULT STDMETHODCALLTYPE ZhuoTextService::QueryInterface(REFIID riid, void** pp
         *ppvObj = static_cast<ITfDisplayAttributeProvider*>(this);
     } else if (IsEqualIID(riid, IID_ITfLangBarItem) || IsEqualIID(riid, IID_ITfLangBarItemButton)) {
         *ppvObj = static_cast<ITfLangBarItemButton*>(this);
+    } else if (IsEqualIID(riid, IID_ITfSource)) {
+        *ppvObj = static_cast<ITfSource*>(this);
+    } else if (IsEqualIID(riid, IID_ITfCompartmentEventSink)) {
+        *ppvObj = static_cast<ITfCompartmentEventSink*>(this);
     }
 
     if (*ppvObj) {
@@ -148,6 +162,13 @@ HRESULT STDMETHODCALLTYPE ZhuoTextService::ActivateEx(ITfThreadMgr* ptim, TfClie
     InitCallbackWindow();
     InitLangBarItem();
     EnsureSessionOpened();
+    InitOpenCloseCompartment();
+
+    ITfDocumentMgr* focus_doc = nullptr;
+    if (SUCCEEDED(thread_mgr_->GetFocus(&focus_doc)) && focus_doc) {
+        OnSetFocus(focus_doc, nullptr);
+        focus_doc->Release();
+    }
     return S_OK;
 }
 
@@ -162,6 +183,7 @@ HRESULT STDMETHODCALLTYPE ZhuoTextService::Deactivate() {
 
     key_cache_.Clear();
     ClearCompositionRef();
+    UninitOpenCloseCompartment();
     UninitLangBarItem();
     DestroyCallbackWindow();
 
@@ -202,15 +224,97 @@ void ZhuoTextService::ClearCompositionRef() {
 }
 
 void ZhuoTextService::UpdateModeStateFromResult(const KeyResultPayload& res) {
-    const bool changed = (input_mode_ != res.input_mode) ||
+    const bool input_changed = (input_mode_ != res.input_mode);
+    const bool changed = input_changed ||
                          (punctuation_mode_ != res.punctuation_mode) ||
                          (charset_mode_ != res.charset_mode);
     input_mode_ = res.input_mode;
     punctuation_mode_ = res.punctuation_mode;
     charset_mode_ = res.charset_mode;
+    if (input_changed) {
+        SyncOpenCloseCompartment();
+    }
     if (changed) {
         NotifyLangBarUpdate();
     }
+}
+
+void ZhuoTextService::InitOpenCloseCompartment() {
+    if (!thread_mgr_ || openclose_compartment_) return;
+    ITfCompartmentMgr* comp_mgr = nullptr;
+    if (FAILED(thread_mgr_->QueryInterface(IID_ITfCompartmentMgr, reinterpret_cast<void**>(&comp_mgr))) || !comp_mgr) {
+        return;
+    }
+    ITfCompartment* comp = nullptr;
+    if (SUCCEEDED(comp_mgr->GetCompartment(ZHUO_GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &comp)) && comp) {
+        openclose_compartment_ = comp;
+        ITfSource* source = nullptr;
+        if (SUCCEEDED(openclose_compartment_->QueryInterface(IID_ITfSource, reinterpret_cast<void**>(&source))) && source) {
+            source->AdviseSink(IID_ITfCompartmentEventSink, static_cast<ITfCompartmentEventSink*>(this), &openclose_cookie_);
+            source->Release();
+        }
+        SyncOpenCloseCompartment();
+    }
+    comp_mgr->Release();
+}
+
+void ZhuoTextService::UninitOpenCloseCompartment() {
+    if (openclose_compartment_) {
+        if (openclose_cookie_ != TF_INVALID_COOKIE) {
+            ITfSource* source = nullptr;
+            if (SUCCEEDED(openclose_compartment_->QueryInterface(IID_ITfSource, reinterpret_cast<void**>(&source))) && source) {
+                source->UnadviseSink(openclose_cookie_);
+                source->Release();
+            }
+            openclose_cookie_ = TF_INVALID_COOKIE;
+        }
+        openclose_compartment_->Release();
+        openclose_compartment_ = nullptr;
+    }
+}
+
+void ZhuoTextService::SyncOpenCloseCompartment() {
+    if (!openclose_compartment_) return;
+    VARIANT var;
+    VariantInit(&var);
+    var.vt = VT_I4;
+    var.lVal = (input_mode_ == 0) ? 1 : 0;
+    updating_compartment_ = true;
+    openclose_compartment_->SetValue(client_id_, &var);
+    updating_compartment_ = false;
+    VariantClear(&var);
+}
+
+HRESULT STDMETHODCALLTYPE ZhuoTextService::OnChange(REFGUID rguid) {
+    if (!IsEqualGUID(rguid, ZHUO_GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) || updating_compartment_ || !openclose_compartment_) {
+        return S_OK;
+    }
+    VARIANT var;
+    VariantInit(&var);
+    const HRESULT hr = openclose_compartment_->GetValue(&var);
+    const bool want_chinese = SUCCEEDED(hr) && var.vt == VT_I4 && (var.lVal != 0);
+    VariantClear(&var);
+    if (FAILED(hr)) return S_OK;
+
+    const bool currently_chinese = (input_mode_ == 0);
+    if (want_chinese != currently_chinese && broker_ && EnsureSessionOpened()) {
+        KeyResultPayload res{};
+        if (broker_->ToggleMode(session_id_, ToggleCommandKind::InputMode, res)) {
+            UpdateModeStateFromResult(res);
+            if (thread_mgr_ && (res.has_commit || !res.preedit_text.empty() || composition_ != nullptr)) {
+                ITfDocumentMgr* doc = nullptr;
+                if (SUCCEEDED(thread_mgr_->GetFocus(&doc)) && doc) {
+                    ITfContext* ctx = nullptr;
+                    if (SUCCEEDED(doc->GetTop(&ctx)) && ctx) {
+                        ApplyResultAsync(ctx, res);
+                        ctx->Release();
+                    }
+                    doc->Release();
+                }
+            }
+        }
+    }
+    return S_OK;
 }
 
 void ZhuoTextService::ReportCaretRectToBroker(const CaretRectDto& rect) {
@@ -289,6 +393,7 @@ bool ZhuoTextService::EnsureSessionOpened() {
     input_mode_ = rep.input_mode;
     punctuation_mode_ = rep.punctuation_mode;
     charset_mode_ = rep.charset_mode;
+    SyncOpenCloseCompartment();
     NotifyLangBarUpdate();
     return session_id_ != 0;
 }
@@ -374,14 +479,29 @@ HRESULT STDMETHODCALLTYPE ZhuoTextService::OnUninitDocumentMgr(ITfDocumentMgr* /
     return S_OK;
 }
 
-HRESULT STDMETHODCALLTYPE ZhuoTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumentMgr* /*pdimPrevFocus*/) {
+HRESULT STDMETHODCALLTYPE ZhuoTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumentMgr* pdimPrevFocus) {
     key_cache_.Clear();
     if (!broker_) return S_OK;
 
     if (!pdimFocus) {
         if (session_id_ != 0) {
             DeactivateSessionReply drep{};
-            broker_->DeactivateSession(session_id_, drep);
+            if (broker_->DeactivateSession(session_id_, drep) &&
+                drep.has_flushed && !drep.flushed_text.empty() && pdimPrevFocus) {
+                ITfContext* prev_ctx = nullptr;
+                if (SUCCEEDED(pdimPrevFocus->GetTop(&prev_ctx)) && prev_ctx) {
+                    KeyResultPayload flush_res{};
+                    flush_res.has_commit = true;
+                    flush_res.commit_text = drep.flushed_text;
+                    auto* es = new (std::nothrow) TipEditSession(this, prev_ctx, flush_res, true);
+                    if (es) {
+                        HRESULT hr_sess = S_OK;
+                        prev_ctx->RequestEditSession(client_id_, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr_sess);
+                        es->Release();
+                    }
+                    prev_ctx->Release();
+                }
+            }
         }
         ClearCompositionRef();
         return S_OK;
@@ -399,6 +519,7 @@ HRESULT STDMETHODCALLTYPE ZhuoTextService::OnSetFocus(ITfDocumentMgr* pdimFocus,
     KeyResultPayload res{};
     if (broker_->ActivateSession(session_id_, rect, app_id_, res)) {
         UpdateModeStateFromResult(res);
+        SyncOpenCloseCompartment();
     }
     return S_OK;
 }
@@ -452,7 +573,7 @@ HRESULT ZhuoTextService::HandleKeyPhase(
             auto* es = new (std::nothrow) TipEditSession(this, pic, *cached, false);
             if (es) {
                 HRESULT hr_sess = S_OK;
-                pic->RequestEditSession(client_id_, es, TF_ES_SYNC | TF_ES_READWRITE, &hr_sess);
+                pic->RequestEditSession(client_id_, es, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr_sess);
                 es->Release();
             }
         }
@@ -466,11 +587,29 @@ HRESULT ZhuoTextService::HandleKeyPhase(
 
     BYTE key_state[256]{};
     GetKeyboardState(key_state);
-    const bool shift_down = (key_state[VK_SHIFT] & 0x80) != 0;
-    const bool ctrl_down = (key_state[VK_CONTROL] & 0x80) != 0;
-    const bool alt_down = (key_state[VK_MENU] & 0x80) != 0;
+    auto sync_key_bit = [&](int vkey, bool toggle_only) {
+        const SHORT st = GetKeyState(vkey);
+        if ((st & 0x8000) != 0) key_state[vkey] |= 0x80;
+        if (toggle_only && (st & 0x0001) != 0) key_state[vkey] |= 0x01;
+    };
+    sync_key_bit(VK_SHIFT, false);
+    sync_key_bit(VK_LSHIFT, false);
+    sync_key_bit(VK_RSHIFT, false);
+    sync_key_bit(VK_CONTROL, false);
+    sync_key_bit(VK_LCONTROL, false);
+    sync_key_bit(VK_RCONTROL, false);
+    sync_key_bit(VK_MENU, false);
+    sync_key_bit(VK_LMENU, false);
+    sync_key_bit(VK_RMENU, false);
+    sync_key_bit(VK_LWIN, false);
+    sync_key_bit(VK_RWIN, false);
+    sync_key_bit(VK_CAPITAL, true);
+
+    const bool shift_down = ((key_state[VK_SHIFT] & 0x80) != 0) || ((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+    const bool ctrl_down = ((key_state[VK_CONTROL] & 0x80) != 0) || ((GetKeyState(VK_CONTROL) & 0x8000) != 0);
+    const bool alt_down = ((key_state[VK_MENU] & 0x80) != 0) || ((GetKeyState(VK_MENU) & 0x8000) != 0);
     const bool win_down = ((key_state[VK_LWIN] & 0x80) != 0) || ((key_state[VK_RWIN] & 0x80) != 0);
-    const bool caps_lock = (key_state[VK_CAPITAL] & 0x01) != 0;
+    const bool caps_lock = ((key_state[VK_CAPITAL] & 0x01) != 0) || ((GetKeyState(VK_CAPITAL) & 0x0001) != 0);
 
     const uint32_t unicode = (kind == ZHUO_KEY_DOWN && !IsShiftVirtualKey(vk) && !IsCapsLockVirtualKey(vk))
         ? ExtractUnicodeFromKey(wParam, lParam, key_state)

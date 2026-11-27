@@ -27,6 +27,9 @@ enum PrefControlId : WORD {
     IDC_EDIT_APP = 1106,
     IDC_BTN_ADD_APP = 1107,
     IDC_BTN_DEL_APP = 1108,
+    IDC_CHK_STATUSBAR = 1109,
+    IDC_CHK_AUTOUPDATE = 1110,
+    IDC_BTN_UPDATE_ACTION = 1111,
 
     IDC_COMBO_SCHEMA = 1201,
     IDC_CHK_FUZZY_BASE = 1210, // 1210..1221
@@ -308,27 +311,32 @@ void PreferencesWindow::BuildControls() {
     {
         HWND p = page_panels_[0];
         mk_title(p, L"\u5E38\u89C4\u8BBE\u7F6E");
-        mk_label(p, L"\u6309 Shift \u5207\u6362\u4E2D\u82F1\u6587\u65F6\uFF1A", 0, 44, 175, 24);
-        combo_shift_ = mk_combo(p, 180, 40, 260, IDC_COMBO_SHIFT);
+        mk_label(p, L"\u6309 Shift \u5207\u6362\u4E2D\u82F1\u6587\u65F6\uFF1A", 0, 42, 175, 24);
+        combo_shift_ = mk_combo(p, 180, 38, 260, IDC_COMBO_SHIFT);
         SendMessageW(combo_shift_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u4E0A\u5C4F\u5DF2\u8F93\u5165\u82F1\u6587\u5E76\u5207\u6362"));
         SendMessageW(combo_shift_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u4E0A\u5C4F\u9996\u5019\u9009\u4E2D\u6587\u5E76\u5207\u6362"));
         SendMessageW(combo_shift_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u6E05\u7A7A\u672A\u4E0A\u5C4F\u5B57\u6BCD\u5E76\u5207\u6362"));
 
-        mk_label(p, L"\u6BCF\u9875\u5019\u9009\u8BCD\u4E2A\u6570\uFF1A", 0, 78, 175, 24);
-        combo_page_size_ = mk_combo(p, 180, 74, 80, IDC_COMBO_PAGESIZE);
+        mk_label(p, L"\u6BCF\u9875\u5019\u9009\u8BCD\u4E2A\u6570\uFF1A", 0, 74, 175, 24);
+        combo_page_size_ = mk_combo(p, 180, 70, 80, IDC_COMBO_PAGESIZE);
         for (int n = 5; n <= 9; ++n) {
             const std::wstring ns = std::to_wstring(n);
             SendMessageW(combo_page_size_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ns.c_str()));
         }
 
-        chk_hud_ = mk_check(p, L"\u5207\u6362\u4E2D/\u82F1\u6216\u7B80/\u7E41\u65F6\u663E\u793A\u6D6E\u52A8\u63D0\u793A\u5FBD\u6807", 0, 112, 420, IDC_CHK_HUD);
-        chk_autostart_ = mk_check(p, L"\u767B\u5F55 Windows \u65F6\u81EA\u52A8\u542F\u52A8 ZhuoBroker \u540E\u53F0\u670D\u52A1", 0, 142, 420, IDC_CHK_AUTOSTART);
+        chk_hud_ = mk_check(p, L"\u5207\u6362\u4E2D/\u82F1\u6216\u7B80/\u7E41\u65F6\u663E\u793A\u6D6E\u52A8\u63D0\u793A\u5FBD\u6807", 0, 102, 460, IDC_CHK_HUD);
+        chk_statusbar_ = mk_check(p, L"\u663E\u793A\u684C\u9762\u6D6E\u52A8\u72B6\u6001\u680F\uFF08\u5207\u6362\u5230\u5353\u8F93\u5165\u6CD5\u65F6\u5F39\u51FA\u5FEB\u6377\u5DE5\u5177\u6761\uFF09", 0, 128, 490, IDC_CHK_STATUSBAR);
+        chk_autostart_ = mk_check(p, L"\u767B\u5F55 Windows \u65F6\u81EA\u52A8\u542F\u52A8 ZhuoBroker \u540E\u53F0\u670D\u52A1", 0, 154, 460, IDC_CHK_AUTOSTART);
+        chk_autoupdate_ = mk_check(p, L"\u81EA\u52A8\u68C0\u6D4B\u65B0\u7248\u672C\uFF08\u53D1\u73B0\u65B0\u7248\u65F6\u5728\u72B6\u6001\u680F\u63D0\u793A\u5E76\u652F\u6301\u65E0\u611F\u5347\u7EA7\uFF09", 0, 180, 500, IDC_CHK_AUTOUPDATE);
 
-        mk_label(p, L"\u5206\u5E94\u7528\u81EA\u52A8\u5207\u6362\u82F1\u6587\u6A21\u5F0F\uFF08\u8FDB\u7A0B\u540D\uFF0C\u5982 WindowsTerminal.exe / Code.exe\uFF09\uFF1A", 0, 182, 540, 24);
-        list_apps_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0, s(210), s(400), s(190), p, reinterpret_cast<HMENU>(IDC_LIST_APPS), hinstance_, nullptr);
-        edit_app_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, s(410), s(280), s(26), p, reinterpret_cast<HMENU>(IDC_EDIT_APP), hinstance_, nullptr);
-        mk_btn(p, L"\u6DFB\u52A0", 290, 410, 80, 26, IDC_BTN_ADD_APP);
-        mk_btn(p, L"\u79FB\u9664\u9009\u4E2D", 412, 210, 96, 28, IDC_BTN_DEL_APP);
+        lbl_update_status_ = mk_label(p, L"\u5F53\u524D\u7248\u672C v0.2.0", 0, 212, 390, 22);
+        btn_update_action_ = mk_btn(p, L"\u68C0\u67E5\u66F4\u65B0", 398, 208, 120, 26, IDC_BTN_UPDATE_ACTION);
+
+        mk_label(p, L"\u5206\u5E94\u7528\u81EA\u52A8\u5207\u6362\u82F1\u6587\u6A21\u5F0F\uFF08\u8FDB\u7A0B\u540D\uFF0C\u5982 WindowsTerminal.exe / Code.exe\uFF09\uFF1A", 0, 246, 540, 22);
+        list_apps_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0, s(272), s(400), s(142), p, reinterpret_cast<HMENU>(IDC_LIST_APPS), hinstance_, nullptr);
+        edit_app_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, s(422), s(280), s(26), p, reinterpret_cast<HMENU>(IDC_EDIT_APP), hinstance_, nullptr);
+        mk_btn(p, L"\u6DFB\u52A0", 290, 422, 80, 26, IDC_BTN_ADD_APP);
+        mk_btn(p, L"\u79FB\u9664\u9009\u4E2D", 412, 272, 96, 28, IDC_BTN_DEL_APP);
     }
 
     // Page 1: Pinyin & Fuzzy
@@ -504,7 +512,9 @@ void PreferencesWindow::LoadFromManager() {
 
     SendMessageW(combo_page_size_, CB_SETCURSEL, std::clamp(config_.page_size, 5, 9) - 5, 0);
     SendMessageW(chk_hud_, BM_SETCHECK, config_.show_hud_badge ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(chk_statusbar_, BM_SETCHECK, config_.show_status_bar ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(chk_autostart_, BM_SETCHECK, QueryAutoStartRegistry() ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(chk_autoupdate_, BM_SETCHECK, config_.auto_check_updates ? BST_CHECKED : BST_UNCHECKED, 0);
 
     SendMessageW(list_apps_, LB_RESETCONTENT, 0, 0);
     for (const auto& app : config_.ascii_default_apps) {
@@ -575,7 +585,9 @@ void PreferencesWindow::SaveToManager() {
     if (ps_sel >= 0 && ps_sel <= 4) config_.page_size = static_cast<int32_t>(5 + ps_sel);
 
     config_.show_hud_badge = SendMessageW(chk_hud_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    config_.show_status_bar = SendMessageW(chk_statusbar_, BM_GETCHECK, 0, 0) == BST_CHECKED;
     config_.auto_start_broker = SendMessageW(chk_autostart_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    config_.auto_check_updates = SendMessageW(chk_autoupdate_, BM_GETCHECK, 0, 0) == BST_CHECKED;
     SyncAutoStartRegistry(config_.auto_start_broker);
 
     const char* schemas[] = {"full_pinyin", "xiaohe", "ziranma", "sogou", "microsoft", "zhineng_abc"};
@@ -648,6 +660,22 @@ void PreferencesWindow::RefreshStatsAndStatus() {
             msg = "\u70B9\u51FB\u8F93\u5165\u6846\u540E\u6309\u4E0B\u7EC4\u5408\u952E\uFF08\u9700\u81F3\u5C11\u4E24\u4E2A\u4FEE\u9970\u952E\uFF09";
         }
         SetWindowTextW(lbl_shot_status_, Utf8ToWide(msg).c_str());
+    }
+
+    if (callbacks_.query_update_state) {
+        RefreshUpdateUi(callbacks_.query_update_state());
+    }
+}
+
+void PreferencesWindow::RefreshUpdateUi(const UpdateStateSnapshot& snap) {
+    if (!hwnd_) return;
+    if (lbl_update_status_) {
+        SetWindowTextW(lbl_update_status_, Utf8ToWide(FormatUpdatePreferencesText(snap)).c_str());
+    }
+    if (btn_update_action_) {
+        SetWindowTextW(btn_update_action_, Utf8ToWide(FormatUpdateButtonLabel(snap)).c_str());
+        const bool busy = (snap.stage == UpdateStage::Checking || snap.stage == UpdateStage::Downloading || snap.stage == UpdateStage::Applying);
+        EnableWindow(btn_update_action_, busy ? FALSE : TRUE);
     }
 }
 
@@ -972,6 +1000,18 @@ LRESULT PreferencesWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             if (id == IDC_BTN_SHOT_NOW) {
                 if (callbacks_.on_begin_screenshot) {
                     callbacks_.on_begin_screenshot();
+                }
+                return 0;
+            }
+            if (id == IDC_BTN_UPDATE_ACTION) {
+                if (callbacks_.query_update_state) {
+                    const UpdateStateSnapshot snap = callbacks_.query_update_state();
+                    if ((snap.stage == UpdateStage::Available || snap.stage == UpdateStage::ReadyToUpgrade || snap.stage == UpdateStage::Error) &&
+                        !snap.target_version.empty() && !snap.download_url.empty()) {
+                        if (callbacks_.on_start_upgrade) callbacks_.on_start_upgrade();
+                    } else if (callbacks_.on_check_updates) {
+                        callbacks_.on_check_updates();
+                    }
                 }
                 return 0;
             }

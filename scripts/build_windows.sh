@@ -7,6 +7,7 @@ DICT_SRC="$ROOT_DIR/data/compiled/system.zdict"
 XWIN_DIR="${ZHUO_XWIN_DIR:-$ROOT_DIR/build/xwin-sdk}"
 BUILD_ROOT="$ROOT_DIR/build/windows"
 DIST_DIR="$BUILD_ROOT/dist"
+APP_VERSION="${ZHUO_VERSION:-0.2.0}"
 
 RUN_TESTS=0
 BUILD_ALL_ARCHS=1
@@ -37,6 +38,7 @@ if [[ "$RUN_TESTS" -eq 1 ]]; then
     -DZHUO_WIN_BUILD_HOST_TESTS=ON \
     -DZHUO_BUILD_TIP=OFF \
     -DZHUO_BUILD_BROKER=OFF \
+    -DZHUO_APP_VERSION="$APP_VERSION" \
     -DZHUO_FFI_LIB="$ROOT_DIR/target/release/libzhuo_ffi.a"
   cmake --build "$BUILD_ROOT/host-tests"
   "$BUILD_ROOT/host-tests/zhuo_win_host_tests" --dict "$DICT_SRC"
@@ -74,6 +76,7 @@ cmake -S "$WIN_DIR" -B "$BUILD_ROOT/x64" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$WIN_DIR/cmake/clang-cl-xwin.cmake" \
   -DCMAKE_BUILD_TYPE=Release \
   -DZHUO_WIN_ARCH=x64 \
+  -DZHUO_APP_VERSION="$APP_VERSION" \
   -DZHUO_XWIN_DIR="$XWIN_DIR" \
   -DZHUO_BUILD_TIP=ON \
   -DZHUO_BUILD_BROKER=ON \
@@ -100,6 +103,7 @@ if [[ "$BUILD_ALL_ARCHS" -eq 1 ]]; then
     -DCMAKE_TOOLCHAIN_FILE="$WIN_DIR/cmake/clang-cl-xwin.cmake" \
     -DCMAKE_BUILD_TYPE=Release \
     -DZHUO_WIN_ARCH=arm64 \
+    -DZHUO_APP_VERSION="$APP_VERSION" \
     -DZHUO_XWIN_DIR="$XWIN_DIR" \
     -DZHUO_BUILD_TIP=ON \
     -DZHUO_BUILD_BROKER=ON \
@@ -157,7 +161,6 @@ if [[ "$BUILD_ALL_ARCHS" -eq 1 ]]; then
   cp "$ROOT_DIR/target/aarch64-pc-windows-msvc/release/zhuo-cli.exe" "$DIST_DIR/zhuo-cli-arm64.exe"
 fi
 
-APP_VERSION="${ZHUO_VERSION:-0.2.0}"
 echo "[windows] packaging NSIS installer ZhuoInputSetup-x64.exe (v$APP_VERSION)..."
 makensis -DAPP_VERSION="$APP_VERSION" -DWIN_ARCH=x64 -DDIST_DIR="$DIST_DIR" -DOUT_FILE="$DIST_DIR/ZhuoInputSetup-x64.exe" "$WIN_DIR/installer/ZhuoInput.nsi"
 

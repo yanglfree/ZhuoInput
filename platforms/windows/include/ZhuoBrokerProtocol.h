@@ -39,6 +39,8 @@ enum class BrokerControlKind : uint8_t {
     BeginScreenshot = 2,
     ImportFile = 3,
     ShutdownBroker = 4,
+    ActivateIme = 5,
+    TriggerUpdateCheck = 6,
 };
 
 struct FrameHeader {

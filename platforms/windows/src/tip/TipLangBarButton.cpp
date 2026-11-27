@@ -2,6 +2,8 @@
 #include "ZhuoGuids.h"
 #include "ZhuoTextService.h"
 
+#include <olectl.h>
+
 namespace zhuo::win {
 
 namespace {
@@ -149,6 +151,33 @@ HRESULT STDMETHODCALLTYPE ZhuoTextService::GetText(BSTR* pbstrText) {
     if (!pbstrText) return E_INVALIDARG;
     *pbstrText = SysAllocString(input_mode_ == 0 ? L"\u4E2D" : L"\u82F1");
     return *pbstrText ? S_OK : E_OUTOFMEMORY;
+}
+
+HRESULT STDMETHODCALLTYPE ZhuoTextService::AdviseSink(REFIID riid, IUnknown* punk, DWORD* pdwCookie) {
+    if (!punk || !pdwCookie) return E_INVALIDARG;
+    *pdwCookie = TF_INVALID_COOKIE;
+    if (!IsEqualIID(riid, IID_ITfLangBarItemSink)) {
+        return CONNECT_E_CANNOTCONNECT;
+    }
+    if (langbar_sink_) {
+        return CONNECT_E_ADVISELIMIT;
+    }
+    ITfLangBarItemSink* sink = nullptr;
+    if (FAILED(punk->QueryInterface(IID_ITfLangBarItemSink, reinterpret_cast<void**>(&sink))) || !sink) {
+        return E_NOINTERFACE;
+    }
+    langbar_sink_ = sink;
+    *pdwCookie = 1;
+    return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE ZhuoTextService::UnadviseSink(DWORD dwCookie) {
+    if (dwCookie != 1 || !langbar_sink_) {
+        return CONNECT_E_NOCONNECTION;
+    }
+    langbar_sink_->Release();
+    langbar_sink_ = nullptr;
+    return S_OK;
 }
 
 } // namespace zhuo::win

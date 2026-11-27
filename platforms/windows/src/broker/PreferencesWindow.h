@@ -2,6 +2,7 @@
 
 #include "ZhuoBrokerSessionManager.h"
 #include "ZhuoScreenshotCore.h"
+#include "ZhuoUpdateCore.h"
 #include "ZhuoWinConfig.h"
 
 #ifndef NOMINMAX
@@ -42,6 +43,9 @@ public:
         std::function<void(const WinAppConfig&)> on_config_changed;
         std::function<void()> on_begin_screenshot;
         std::function<ScreenshotStatusInfo()> query_screenshot_status;
+        std::function<void()> on_check_updates;
+        std::function<void()> on_start_upgrade;
+        std::function<UpdateStateSnapshot()> query_update_state;
     };
 
     PreferencesWindow() = default;
@@ -55,6 +59,7 @@ public:
     void Show(PrefTab initial_tab = PrefTab::General);
     void ShowImportDialog();
     void RefreshStatsAndStatus();
+    void RefreshUpdateUi(const UpdateStateSnapshot& snap);
 
 private:
     void BuildControls();
@@ -96,7 +101,11 @@ private:
     HWND combo_shift_ = nullptr;
     HWND combo_page_size_ = nullptr;
     HWND chk_hud_ = nullptr;
+    HWND chk_statusbar_ = nullptr;
     HWND chk_autostart_ = nullptr;
+    HWND chk_autoupdate_ = nullptr;
+    HWND lbl_update_status_ = nullptr;
+    HWND btn_update_action_ = nullptr;
     HWND list_apps_ = nullptr;
     HWND edit_app_ = nullptr;
 

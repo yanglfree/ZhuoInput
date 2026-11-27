@@ -145,11 +145,15 @@ bool TipBrokerClient::EnsureConnected() {
     HANDLE h = try_open();
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD err = GetLastError();
-        if (err == ERROR_FILE_NOT_FOUND && TryAutoLaunchBroker()) {
-            for (int i = 0; i < 10; ++i) {
-                Sleep(20);
-                h = try_open();
-                if (h != INVALID_HANDLE_VALUE) break;
+        if (err == ERROR_FILE_NOT_FOUND) {
+            const uint64_t now = GetTickCount64();
+            const bool launch_in_progress = (last_launch_attempt_ms_ != 0 && (now - last_launch_attempt_ms_) < 3000);
+            if (TryAutoLaunchBroker() || launch_in_progress) {
+                for (int i = 0; i < 60; ++i) {
+                    Sleep(40);
+                    h = try_open();
+                    if (h != INVALID_HANDLE_VALUE) break;
+                }
             }
         }
     }

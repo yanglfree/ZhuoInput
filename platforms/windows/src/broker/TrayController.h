@@ -28,6 +28,8 @@ enum TrayMenuCommand : UINT {
     ID_TRAY_IMPORT_LEXICON = 40006,
     ID_TRAY_PREFERENCES = 40007,
     ID_TRAY_QUIT = 40008,
+    ID_TRAY_TOGGLE_STATUSBAR = 40009,
+    ID_TRAY_CHECK_UPDATE = 40010,
 };
 
 struct TrayState {
@@ -35,7 +37,11 @@ struct TrayState {
     bool is_traditional = false;
     bool is_chinese_punct = true;
     bool is_vertical = false;
+    bool show_status_bar = true;
     bool screenshot_enabled = true;
+    bool update_available = false;
+    bool update_ready = false;
+    std::string update_version;
     std::string screenshot_hotkey_text = "Ctrl+Alt+A";
 };
 
@@ -53,10 +59,10 @@ public:
     void Destroy();
     void UpdateState(const TrayState& state);
     void HandleTrayMessage(LPARAM lParam);
+    void ShowContextMenu();
 
 private:
     HICON CreateModeBadgeIcon(bool is_chinese);
-    void ShowContextMenu();
 
     HINSTANCE hinstance_ = nullptr;
     HWND host_hwnd_ = nullptr;

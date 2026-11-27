@@ -15,6 +15,7 @@ option(ZHUO_BUILD_TIP "Build COM TSF Text Input Processor DLL (zhuo_tip)" ON)
 option(ZHUO_BUILD_BROKER "Build out-of-process ZhuoBroker.exe and Windows test runner" ON)
 
 set(ZHUO_WIN_ARCH "x64" CACHE STRING "Target Windows architecture (x64, x86, arm64)")
+set(ZHUO_APP_VERSION "0.2.0" CACHE STRING "ZhuoInput Windows application SemVer")
 set(ZHUO_FFI_LIB "" CACHE FILEPATH "Path to zhuo_ffi static library (.lib on Windows or .a on macOS/Linux)")
 
 set(ZHUO_WIN_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -27,9 +28,11 @@ set(ZHUO_CORE_SOURCES
     src/core/ZhuoWinConfig.cpp
     src/core/ZhuoCandidateLayout.cpp
     src/core/ZhuoScreenshotCore.cpp
+    src/core/ZhuoUpdateCore.cpp
 )
 
 add_library(zhuo_win_core STATIC ${ZHUO_CORE_SOURCES})
+target_compile_definitions(zhuo_win_core PUBLIC "ZHUO_APP_VERSION_STR=\"${ZHUO_APP_VERSION}\"")
 target_include_directories(zhuo_win_core PUBLIC
     "${ZHUO_WIN_INCLUDE_DIR}"
     "${ZHUO_FFI_INCLUDE_DIR}"
@@ -108,9 +111,11 @@ if(WIN32)
             src/broker/BrokerPipeServer.cpp
             src/broker/CandidateWindow.cpp
             src/broker/StatusHudWindow.cpp
+            src/broker/FloatingStatusBarWindow.cpp
             src/broker/TrayController.cpp
             src/broker/PreferencesWindow.cpp
             src/broker/ScreenshotOverlay.cpp
+            src/broker/AutoUpdater.cpp
         )
         target_compile_definitions(zhuo_broker_lib PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
         target_include_directories(zhuo_broker_lib PUBLIC
@@ -125,6 +130,7 @@ if(WIN32)
             ntdll
             bcrypt
             userenv
+            winhttp
             ws2_32
             d2d1
             dwrite

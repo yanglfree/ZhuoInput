@@ -78,7 +78,14 @@ struct WinAppConfig {
     CandidateThemePref candidate_theme = CandidateThemePref::SystemVibrancy;
     double candidate_font_size = 15.0;
     bool show_hud_badge = true;
+    bool show_status_bar = true;
+    int32_t status_bar_x = -1;
+    int32_t status_bar_y = -1;
     bool auto_start_broker = true;
+
+    // Agent-style Auto Update preferences
+    bool auto_check_updates = true;
+    std::string update_manifest_url;
 
     // WeChat-style Screenshot preferences
     bool screenshot_enabled = true;

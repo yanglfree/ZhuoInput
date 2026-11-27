@@ -230,6 +230,7 @@ void BrokerPipeServer::ClientWorker(HANDLE pipe_handle) {
         }
 
         if (ui_callback_ && (effects.update_candidate || effects.hide_candidate || effects.show_hud ||
+                             effects.refresh_status_bar || effects.activate_ime || effects.trigger_update_check ||
                              effects.open_preferences || effects.start_screenshot || effects.quit_broker)) {
             ui_callback_(std::move(effects));
         }
@@ -261,7 +262,7 @@ void BrokerPipeServer::ClientWorker(HANDLE pipe_handle) {
     if (manager_ && client_pid != 0) {
         UiEffects cleanup_effects{};
         manager_->RemoveSessionsForPid(client_pid, cleanup_effects);
-        if (ui_callback_ && cleanup_effects.hide_candidate) {
+        if (ui_callback_ && (cleanup_effects.hide_candidate || cleanup_effects.refresh_status_bar)) {
             ui_callback_(std::move(cleanup_effects));
         }
     }

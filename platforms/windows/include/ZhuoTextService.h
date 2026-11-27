@@ -39,7 +39,9 @@ class ZhuoTextService final : public ITfTextInputProcessorEx,
                               public ITfKeyEventSink,
                               public ITfCompositionSink,
                               public ITfDisplayAttributeProvider,
-                              public ITfLangBarItemButton {
+                              public ITfLangBarItemButton,
+                              public ITfSource,
+                              public ITfCompartmentEventSink {
 public:
     ZhuoTextService();
     ~ZhuoTextService();
@@ -87,6 +89,13 @@ public:
     HRESULT STDMETHODCALLTYPE GetIcon(HICON* phIcon) override;
     HRESULT STDMETHODCALLTYPE GetText(BSTR* pbstrText) override;
 
+    // ITfSource (for ITfLangBarItemSink)
+    HRESULT STDMETHODCALLTYPE AdviseSink(REFIID riid, IUnknown* punk, DWORD* pdwCookie) override;
+    HRESULT STDMETHODCALLTYPE UnadviseSink(DWORD dwCookie) override;
+
+    // ITfCompartmentEventSink (for GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)
+    HRESULT STDMETHODCALLTYPE OnChange(REFGUID rguid) override;
+
     // Internal callbacks used by TipEditSession and STA message window
     TfClientId ClientId() const { return client_id_; }
     TfGuidAtom DisplayAttrAtom() const { return display_attr_atom_; }
@@ -103,6 +112,9 @@ private:
     void InitLangBarItem();
     void UninitLangBarItem();
     void NotifyLangBarUpdate();
+    void InitOpenCloseCompartment();
+    void UninitOpenCloseCompartment();
+    void SyncOpenCloseCompartment();
     bool EnsureSessionOpened();
     bool IsContextDisabled(ITfContext* pic) const;
     CaretRectDto QueryCaretRect(ITfContext* pic) const;
@@ -118,6 +130,9 @@ private:
     DWORD thread_mgr_cookie_ = TF_INVALID_COOKIE;
     ITfComposition* composition_ = nullptr;
     ITfLangBarItemSink* langbar_sink_ = nullptr;
+    ITfCompartment* openclose_compartment_ = nullptr;
+    DWORD openclose_cookie_ = TF_INVALID_COOKIE;
+    bool updating_compartment_ = false;
     TfGuidAtom display_attr_atom_ = TF_INVALID_GUIDATOM;
 
     HWND callback_hwnd_ = nullptr;

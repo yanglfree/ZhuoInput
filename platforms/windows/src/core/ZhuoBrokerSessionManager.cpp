@@ -167,6 +167,8 @@ bool BrokerSessionManager::HandleFrame(
             zhuo_session_activate(sess, entry.app_id.c_str(), &ffi_res);
             entry.last_result = ConvertFFIResult(ffi_res);
             active_session_id_ = sid;
+            ime_selected_ = true;
+            out_effects.refresh_status_bar = true;
 
             OpenSessionReply rep;
             rep.session_id = sid;
@@ -190,11 +192,13 @@ bool BrokerSessionManager::HandleFrame(
             else if (entry.app_id.empty() && !resolved_process_name.empty()) entry.app_id = resolved_process_name;
 
             active_session_id_ = entry.id;
+            ime_selected_ = true;
             ZhuoKeyResult ffi_res{};
             zhuo_session_activate(entry.session, entry.app_id.c_str(), &ffi_res);
             entry.last_result = ConvertFFIResult(ffi_res);
             entry.has_pending_async = false;
             out_effects.hide_candidate = true;
+            out_effects.refresh_status_bar = true;
             out_effects.target_session_id = entry.id;
             out_reply_bytes = EncodeKeyResultReply(BrokerMessageType::ActivateSession, entry.last_result, hdr.request_seq);
             return !out_reply_bytes.empty();
@@ -223,6 +227,7 @@ bool BrokerSessionManager::HandleFrame(
                 out_effects.hide_candidate = true;
                 out_effects.target_session_id = entry.id;
             }
+            out_effects.refresh_status_bar = true;
             out_reply_bytes = EncodeDeactivateSessionReply(rep, hdr.request_seq);
             return !out_reply_bytes.empty();
         }
@@ -232,13 +237,18 @@ bool BrokerSessionManager::HandleFrame(
             if (!DecodeCloseSessionRequest(request_bytes.data(), request_bytes.size(), req)) return false;
             auto it = sessions_.find(req.session_id);
             if (it != sessions_.end()) {
+                const bool was_active = (active_session_id_ == it->first);
                 if (it->second.session) zhuo_session_free(it->second.session);
-                if (active_session_id_ == it->first) {
+                if (was_active) {
                     active_session_id_ = 0;
                     out_effects.hide_candidate = true;
                 }
                 sessions_.erase(it);
+                if (sessions_.empty()) {
+                    ime_selected_ = false;
+                }
             }
+            out_effects.refresh_status_bar = true;
             out_reply_bytes = EncodeAckReply(BrokerMessageType::CloseSession, true, hdr.request_seq);
             return !out_reply_bytes.empty();
         }
@@ -250,6 +260,7 @@ bool BrokerSessionManager::HandleFrame(
             if (it == sessions_.end()) return false;
             SessionEntry& entry = it->second;
             active_session_id_ = entry.id;
+            ime_selected_ = true;
             if (req.caret_rect.valid) entry.caret_rect = req.caret_rect;
 
             ZhuoKeyEvent ev{};
@@ -268,6 +279,7 @@ bool BrokerSessionManager::HandleFrame(
             KeyResultPayload res = ConvertFFIResult(ffi_res);
             entry.last_result = res;
             UpdateUiEffectsFromResultLocked(entry, res, true, out_effects);
+            out_effects.refresh_status_bar = true;
             out_reply_bytes = EncodeKeyResultReply(BrokerMessageType::ProcessKey, res, hdr.request_seq);
             return !out_reply_bytes.empty();
         }
@@ -279,6 +291,7 @@ bool BrokerSessionManager::HandleFrame(
             if (it == sessions_.end()) return false;
             SessionEntry& entry = it->second;
             active_session_id_ = entry.id;
+            ime_selected_ = true;
 
             ZhuoKeyResult ffi_res{};
             if (!zhuo_session_select_candidate(entry.session, req.index_in_page, &ffi_res)) {
@@ -287,6 +300,7 @@ bool BrokerSessionManager::HandleFrame(
             KeyResultPayload res = ConvertFFIResult(ffi_res);
             entry.last_result = res;
             UpdateUiEffectsFromResultLocked(entry, res, true, out_effects);
+            out_effects.refresh_status_bar = true;
             out_reply_bytes = EncodeKeyResultReply(BrokerMessageType::SelectCandidate, res, hdr.request_seq);
             return !out_reply_bytes.empty();
         }
@@ -298,6 +312,7 @@ bool BrokerSessionManager::HandleFrame(
             if (it == sessions_.end()) return false;
             SessionEntry& entry = it->second;
             active_session_id_ = entry.id;
+            ime_selected_ = true;
 
             ZhuoKeyResult ffi_res{};
             if (!zhuo_session_step_page(entry.session, req.forward, &ffi_res)) {
@@ -306,6 +321,7 @@ bool BrokerSessionManager::HandleFrame(
             KeyResultPayload res = ConvertFFIResult(ffi_res);
             entry.last_result = res;
             UpdateUiEffectsFromResultLocked(entry, res, true, out_effects);
+            out_effects.refresh_status_bar = true;
             out_reply_bytes = EncodeKeyResultReply(BrokerMessageType::StepPage, res, hdr.request_seq);
             return !out_reply_bytes.empty();
         }
@@ -349,6 +365,7 @@ bool BrokerSessionManager::HandleFrame(
             if (it == sessions_.end()) return false;
             SessionEntry& entry = it->second;
             active_session_id_ = entry.id;
+            ime_selected_ = true;
 
             ZhuoKeyResult ffi_res{};
             bool ok = false;
@@ -373,6 +390,7 @@ bool BrokerSessionManager::HandleFrame(
                 SaveWinAppConfigToDir(user_data_dir_, config_);
                 KeyResultPayload res = entry.last_result;
                 UpdateUiEffectsFromResultLocked(entry, res, true, out_effects);
+                out_effects.refresh_status_bar = true;
                 out_reply_bytes = EncodeKeyResultReply(BrokerMessageType::ToggleModeCommand, res, hdr.request_seq);
                 return !out_reply_bytes.empty();
             }
@@ -380,6 +398,7 @@ bool BrokerSessionManager::HandleFrame(
             KeyResultPayload res = ConvertFFIResult(ffi_res);
             entry.last_result = res;
             UpdateUiEffectsFromResultLocked(entry, res, true, out_effects);
+            out_effects.refresh_status_bar = true;
             out_reply_bytes = EncodeKeyResultReply(BrokerMessageType::ToggleModeCommand, res, hdr.request_seq);
             return !out_reply_bytes.empty();
         }
@@ -397,6 +416,14 @@ bool BrokerSessionManager::HandleFrame(
                 rep.message = "ok";
             } else if (req.cmd == BrokerControlKind::ShutdownBroker) {
                 out_effects.quit_broker = true;
+                rep.message = "ok";
+            } else if (req.cmd == BrokerControlKind::ActivateIme) {
+                ime_selected_ = true;
+                out_effects.activate_ime = true;
+                out_effects.refresh_status_bar = true;
+                rep.message = "ok";
+            } else if (req.cmd == BrokerControlKind::TriggerUpdateCheck) {
+                out_effects.trigger_update_check = true;
                 rep.message = "ok";
             } else if (req.cmd == BrokerControlKind::ImportFile) {
                 char* res_ptr = zhuo_engine_import_file(engine_, req.arg_path.c_str(), 0);
@@ -436,6 +463,7 @@ bool BrokerSessionManager::OnCandidateClicked(uint32_t index_in_page, UiEffects&
     entry.has_pending_async = true;
     out_effects.notify_hwnd = entry.callback_hwnd;
     UpdateUiEffectsFromResultLocked(entry, res, true, out_effects);
+    out_effects.refresh_status_bar = true;
     return true;
 }
 
@@ -453,6 +481,7 @@ bool BrokerSessionManager::OnPageStep(bool forward, UiEffects& out_effects) {
     KeyResultPayload res = ConvertFFIResult(ffi_res);
     entry.last_result = res;
     UpdateUiEffectsFromResultLocked(entry, res, true, out_effects);
+    out_effects.refresh_status_bar = true;
     return true;
 }
 
@@ -469,6 +498,7 @@ bool BrokerSessionManager::ToggleActiveMode(ToggleCommandKind kind, UiEffects& o
         if (it != sessions_.end()) {
             UpdateUiEffectsFromResultLocked(it->second, it->second.last_result, true, out_effects);
         }
+        out_effects.refresh_status_bar = true;
         return true;
     }
 
@@ -482,6 +512,7 @@ bool BrokerSessionManager::ToggleActiveMode(ToggleCommandKind kind, UiEffects& o
                 out_effects.show_hud = true;
                 out_effects.hud_badge = (config_.charset == "traditional") ? "\xE7\xB9\x81" : "\xE7\xAE\x80";
             }
+            out_effects.refresh_status_bar = true;
             return true;
         }
         if (kind == ToggleCommandKind::Punctuation) {
@@ -494,6 +525,7 @@ bool BrokerSessionManager::ToggleActiveMode(ToggleCommandKind kind, UiEffects& o
                     ? "\xE8\x8B\xB1\xE6\xA0\x87\xE7\x82\xB9"
                     : "\xE4\xB8\xAD\xE6\xA0\x87\xE7\x82\xB9";
             }
+            out_effects.refresh_status_bar = true;
             return true;
         }
         return false;
@@ -528,6 +560,7 @@ bool BrokerSessionManager::ToggleActiveMode(ToggleCommandKind kind, UiEffects& o
         out_effects.notify_hwnd = entry.callback_hwnd;
     }
     UpdateUiEffectsFromResultLocked(entry, res, true, out_effects);
+    out_effects.refresh_status_bar = true;
     return true;
 }
 
@@ -626,6 +659,16 @@ ActiveSessionSnapshot BrokerSessionManager::GetActiveSnapshot() const {
     return snap;
 }
 
+bool BrokerSessionManager::IsImeSelected() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return ime_selected_;
+}
+
+void BrokerSessionManager::SetImeSelected(bool selected) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ime_selected_ = selected;
+}
+
 void BrokerSessionManager::RemoveSessionsForPid(uint32_t pid, UiEffects& out_effects) {
     out_effects = UiEffects{};
     if (pid == 0) return;
@@ -641,6 +684,10 @@ void BrokerSessionManager::RemoveSessionsForPid(uint32_t pid, UiEffects& out_eff
         } else {
             ++it;
         }
+    }
+    if (sessions_.empty()) {
+        ime_selected_ = false;
+        out_effects.refresh_status_bar = true;
     }
 }
 

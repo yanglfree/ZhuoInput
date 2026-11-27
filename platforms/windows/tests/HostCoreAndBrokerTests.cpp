@@ -3,6 +3,7 @@
 #include "ZhuoCandidateLayout.h"
 #include "ZhuoScreenshotCore.h"
 #include "ZhuoTwoPhaseKeyCache.h"
+#include "ZhuoUpdateCore.h"
 #include "ZhuoWinConfig.h"
 
 #include <cstdlib>
@@ -145,6 +146,11 @@ void TestConfigJsonAndCustomPhrases() {
     cfg.candidate_orientation = CandidateOrientationPref::Vertical;
     cfg.candidate_theme = CandidateThemePref::InkDark;
     cfg.candidate_font_size = 18.0;
+    cfg.show_status_bar = false;
+    cfg.status_bar_x = 1280;
+    cfg.status_bar_y = 920;
+    cfg.auto_check_updates = false;
+    cfg.update_manifest_url = "https://example.com/releases.json";
     cfg.screenshot_vk = 0x53;
     cfg.screenshot_modifiers = ZHUO_HOTKEY_MOD_CONTROL | ZHUO_HOTKEY_MOD_SHIFT;
 
@@ -157,12 +163,20 @@ void TestConfigJsonAndCustomPhrases() {
     CHECK_EQ(parsed.arrow_keys_mode, std::string("preedit_caret"));
     CHECK_EQ(static_cast<int>(parsed.candidate_orientation), static_cast<int>(CandidateOrientationPref::Vertical));
     CHECK_EQ(static_cast<int>(parsed.candidate_theme), static_cast<int>(CandidateThemePref::InkDark));
+    CHECK(!parsed.show_status_bar);
+    CHECK_EQ(parsed.status_bar_x, 1280);
+    CHECK_EQ(parsed.status_bar_y, 920);
+    CHECK(!parsed.auto_check_updates);
+    CHECK_EQ(parsed.update_manifest_url, std::string("https://example.com/releases.json"));
     CHECK_EQ(parsed.screenshot_vk, uint32_t(0x53));
 
     // Legacy partial JSON safely falls back to defaults
     const WinAppConfig legacy = ParseWinAppConfigJson("{\"pinyin_schema\":\"ziranma\"}");
     CHECK_EQ(legacy.pinyin_schema, std::string("ziranma"));
     CHECK_EQ(legacy.page_size, 7);
+    CHECK(legacy.show_status_bar);
+    CHECK_EQ(legacy.status_bar_x, -1);
+    CHECK(legacy.auto_check_updates);
     CHECK(legacy.screenshot_enabled);
 
     const std::string tsv = SerializeCustomPhrasesTsv({{"yx", "a@b.com", 1}, {"dz", "Beijing", 2}});
@@ -254,6 +268,102 @@ void TestScreenshotCoreModel() {
     CHECK(ValidateScreenshotHotkey({0x41, ZHUO_HOTKEY_MOD_CONTROL | ZHUO_HOTKEY_MOD_ALT}, &err));
     CHECK_EQ(FormatScreenshotHotkey({0x41, ZHUO_HOTKEY_MOD_CONTROL | ZHUO_HOTKEY_MOD_ALT}), std::string("Ctrl+Alt+A"));
     CHECK(GetDefaultScreenshotHotkeyFallbacks().size() >= 4);
+}
+
+void TestFloatingStatusBarLayoutAndClamping() {
+    std::cout << "  [test] FloatingStatusBar layout, hit-testing & screen edge clamping...\n";
+
+    StatusBarVisualState st;
+    st.is_chinese = true;
+    st.is_traditional = false;
+    st.is_chinese_punct = true;
+    st.screenshot_enabled = true;
+    const auto base = ComputeStatusBarLayout(st);
+    CHECK_EQ(base.buttons.size(), size_t(6));
+    CHECK(base.width > 160.0f);
+
+    const auto& mode_btn = base.buttons[1];
+    CHECK_EQ(static_cast<int>(mode_btn.id), static_cast<int>(StatusBarButtonId::InputMode));
+    CHECK_EQ(
+        static_cast<int>(HitTestStatusBarLayout(base, mode_btn.rect.x + 2.0f, mode_btn.rect.y + 2.0f)),
+        static_cast<int>(StatusBarButtonId::InputMode)
+    );
+
+    st.show_update_pill = true;
+    st.update_label = "\xE2\x86\x91 \xE5\x8D\x87\xE7\xBA\xA7 v0.3.0";
+    const auto with_upd = ComputeStatusBarLayout(st);
+    CHECK_EQ(with_upd.buttons.size(), size_t(7));
+    CHECK(with_upd.width > base.width);
+    const auto& upd_btn = with_upd.buttons.back();
+    CHECK_EQ(
+        static_cast<int>(HitTestStatusBarLayout(with_upd, upd_btn.rect.x + 4.0f, upd_btn.rect.y + 4.0f)),
+        static_cast<int>(StatusBarButtonId::UpdateAction)
+    );
+
+    const PixelRect work{0, 0, 1920, 1040};
+    const PixelRect def_pos = ClampStatusBarToWorkArea(240, 36, -1, -1, work, 1.0f);
+    CHECK(def_pos.right < work.right && def_pos.right > 1800);
+    CHECK(def_pos.bottom < work.bottom && def_pos.bottom > 980);
+
+    const PixelRect clamped = ClampStatusBarToWorkArea(240, 36, 1850, 1020, work, 1.0f);
+    CHECK(clamped.right <= work.right);
+    CHECK(clamped.bottom <= work.bottom);
+}
+
+void TestUpdateCoreSemVerAndManifest() {
+    std::cout << "  [test] ZhuoUpdateCore SemVer comparison, releases.json parsing & URL/SHA validation...\n";
+
+    CHECK(IsRemoteVersionNewer("0.2.0", "0.2.1"));
+    CHECK(IsRemoteVersionNewer("0.2.0", "v0.3.0"));
+    CHECK(IsRemoteVersionNewer("0.3.0-beta.1", "0.3.0"));
+    CHECK(!IsRemoteVersionNewer("0.2.0", "0.2.0"));
+    CHECK(!IsRemoteVersionNewer("0.3.0", "0.2.9"));
+
+    const std::string releases_json = R"JSON({
+      "version": "0.3.0",
+      "platforms": {
+        "windows": {
+          "primary": {
+            "filename": "ZhuoInputSetup-0.3.0-x64.exe",
+            "url": "./downloads/ZhuoInputSetup-0.3.0-x64.exe",
+            "sizeBytes": 22000000,
+            "sha256": "11D995E7449AD36B22073A3D56D3CBF7F7F323A618C3DE349C800C573457C611"
+          },
+          "secondary": {
+            "filename": "ZhuoInputSetup-0.3.0-arm64.exe",
+            "url": "./downloads/ZhuoInputSetup-0.3.0-arm64.exe",
+            "sizeBytes": 21500000,
+            "sha256": "7ceea63c65e2e2a73d63cd696c3d9209ed710ba69a51b81d64c9dd16029c13e6"
+          }
+        }
+      }
+    })JSON";
+
+    UpdateManifestAsset x64_asset{};
+    CHECK(ParseReleaseManifestJson(releases_json, "x64", "https://zhuoinput.youdroid.top/releases.json", x64_asset));
+    CHECK_EQ(x64_asset.version, std::string("0.3.0"));
+    CHECK_EQ(x64_asset.download_url, std::string("https://zhuoinput.youdroid.top/downloads/ZhuoInputSetup-0.3.0-x64.exe"));
+    CHECK_EQ(x64_asset.sha256, std::string("11d995e7449ad36b22073a3d56d3cbf7f7f323a618c3de349c800c573457c611"));
+
+    UpdateManifestAsset arm64_asset{};
+    CHECK(ParseReleaseManifestJson(releases_json, "arm64", "https://ime.youdroid.top/releases.json", arm64_asset));
+    CHECK_EQ(arm64_asset.download_url, std::string("https://ime.youdroid.top/downloads/ZhuoInputSetup-0.3.0-arm64.exe"));
+
+    // Reject insecure remote http:// while allowing loopback testing URL
+    const std::string bad_http = R"({"version":"0.3.0","url":"http://evil.example.com/setup.exe"})";
+    UpdateManifestAsset dummy{};
+    CHECK(!ParseReleaseManifestJson(bad_http, "x64", "", dummy));
+    const std::string local_http = R"({"version":"0.3.0","url":"http://127.0.0.1:8080/setup.exe"})";
+    CHECK(ParseReleaseManifestJson(local_http, "x64", "", dummy));
+
+    UpdateStateSnapshot snap;
+    snap.current_version = "0.2.0";
+    snap.target_version = "0.3.0";
+    snap.stage = UpdateStage::Available;
+    CHECK(!FormatUpdateStatusBarPill(snap).empty());
+    snap.stage = UpdateStage::ReadyToUpgrade;
+    CHECK(!FormatUpdatePreferencesText(snap).empty());
+    CHECK(!FormatUpdateButtonLabel(snap).empty());
 }
 
 void TestBrokerSessionManagerEndToEnd(const std::string& dict_path) {
@@ -363,8 +473,19 @@ void TestBrokerSessionManagerEndToEnd(const std::string& dict_path) {
     OpenSessionReply term_orep{};
     CHECK(DecodeOpenSessionReply(rep.data(), rep.size(), term_orep));
     CHECK_EQ(term_orep.input_mode, uint8_t(1));
+    CHECK(mgr.IsImeSelected());
+    CHECK(eff.refresh_status_bar);
 
-    // 9) PID disconnect cleanup
+    // 9) Alt+Tab DeactivateSession keeps IsImeSelected() == true; CloseSession clears when last session closes
+    CHECK(mgr.HandleFrame(2002, "WindowsTerminal.exe", EncodeDeactivateSessionRequest({term_orep.session_id}), rep, eff));
+    CHECK(mgr.IsImeSelected());
+    CHECK(mgr.HandleFrame(2002, "WindowsTerminal.exe", EncodeCloseSessionRequest({term_orep.session_id}), rep, eff));
+    CHECK(mgr.IsImeSelected()); // sid (1001) still open
+    CHECK(mgr.HandleFrame(1001, "notepad.exe", EncodeCloseSessionRequest({sid}), rep, eff));
+    CHECK(!mgr.IsImeSelected());
+    CHECK(eff.refresh_status_bar);
+
+    // 10) PID disconnect cleanup
     mgr.RemoveSessionsForPid(2002, eff);
     mgr.Shutdown();
     std::filesystem::remove_all(tmp_dir, ec);
@@ -404,6 +525,8 @@ int main(int argc, char** argv) {
     TestConfigJsonAndCustomPhrases();
     TestCandidateLayoutAndMultiMonitorClamping();
     TestScreenshotCoreModel();
+    TestFloatingStatusBarLayoutAndClamping();
+    TestUpdateCoreSemVerAndManifest();
 
     if (dict_path.empty() || !std::filesystem::exists(dict_path)) {
         std::cerr << "[FAIL] system.zdict not found (pass --dict <path> or ZHUO_SYSTEM_DICT)\n";

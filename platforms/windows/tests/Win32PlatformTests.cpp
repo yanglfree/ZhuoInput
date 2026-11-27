@@ -1,3 +1,4 @@
+#include "../src/broker/AutoUpdater.h"
 #include "../src/broker/BrokerPipeServer.h"
 #include "../src/broker/ScreenshotOverlay.h"
 #include "../src/tip/TipBrokerClient.h"
@@ -8,6 +9,7 @@
 
 #include <ctffunc.h>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -120,6 +122,8 @@ int RunWin32PlatformTests(const std::string& dict_path) {
                         check_qi(IID_ITfCompositionSink);
                         check_qi(IID_ITfDisplayAttributeProvider);
                         check_qi(IID_ITfLangBarItemButton);
+                        check_qi(IID_ITfSource);
+                        check_qi(IID_ITfCompartmentEventSink);
                         tip->Release();
                     }
                     factory->Release();
@@ -136,6 +140,22 @@ int RunWin32PlatformTests(const std::string& dict_path) {
     WIN_CHECK(EncodeBgraBufferToPng(bgra.data(), 16, 16, png));
     WIN_CHECK(png.size() > 16);
     WIN_CHECK(png[0] == 0x89 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G');
+
+    // 5) BCrypt SHA-256 verification + stale .old sweep
+    const std::filesystem::path upd_tmp = std::filesystem::temp_directory_path() / "zhuo_win32_upd_test";
+    std::filesystem::remove_all(upd_tmp, ec);
+    std::filesystem::create_directories(upd_tmp, ec);
+    {
+        std::ofstream f1(upd_tmp / "abc.bin", std::ios::binary);
+        f1 << "abc";
+        std::ofstream f2(upd_tmp / "zhuo_tip64.dll.123.old", std::ios::binary);
+        f2 << "stale";
+    }
+    WIN_CHECK(ComputeFileSha256Hex(upd_tmp / "abc.bin") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    SweepStaleOldFiles(upd_tmp);
+    WIN_CHECK(!std::filesystem::exists(upd_tmp / "zhuo_tip64.dll.123.old"));
+    WIN_CHECK(std::filesystem::exists(upd_tmp / "abc.bin"));
+    std::filesystem::remove_all(upd_tmp, ec);
 
     CoUninitialize();
     return g_win32_failures;

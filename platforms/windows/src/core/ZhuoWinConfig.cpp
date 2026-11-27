@@ -355,6 +355,12 @@ WinAppConfig ParseWinAppConfigJson(const std::string& json) {
             dst = static_cast<uint32_t>(it->second.num_val);
         }
     };
+    auto get_i32 = [&](const char* k, int32_t& dst) {
+        auto it = root.obj_val.find(k);
+        if (it != root.obj_val.end() && it->second.type == JsonType::Number) {
+            dst = static_cast<int32_t>(it->second.num_val);
+        }
+    };
     auto get_double = [&](const char* k, double& dst) {
         auto it = root.obj_val.find(k);
         if (it != root.obj_val.end() && it->second.type == JsonType::Number) {
@@ -403,7 +409,12 @@ WinAppConfig ParseWinAppConfigJson(const std::string& json) {
     get_double("candidate_font_size", cfg.candidate_font_size);
     cfg.candidate_font_size = std::clamp(cfg.candidate_font_size, 12.0, 22.0);
     get_bool("show_hud_badge", cfg.show_hud_badge);
+    get_bool("show_status_bar", cfg.show_status_bar);
+    get_i32("status_bar_x", cfg.status_bar_x);
+    get_i32("status_bar_y", cfg.status_bar_y);
     get_bool("auto_start_broker", cfg.auto_start_broker);
+    get_bool("auto_check_updates", cfg.auto_check_updates);
+    get_str("update_manifest_url", cfg.update_manifest_url);
 
     get_bool("screenshot_enabled", cfg.screenshot_enabled);
     get_u32("screenshot_vk", cfg.screenshot_vk);
@@ -472,7 +483,12 @@ std::string SerializeWinAppConfigJson(const WinAppConfig& cfg) {
     ss << "  \"candidate_theme\": " << EscapeJsonString(ThemeToString(cfg.candidate_theme)) << ",\n";
     ss << "  \"candidate_font_size\": " << cfg.candidate_font_size << ",\n";
     ss << "  \"show_hud_badge\": " << (cfg.show_hud_badge ? "true" : "false") << ",\n";
+    ss << "  \"show_status_bar\": " << (cfg.show_status_bar ? "true" : "false") << ",\n";
+    ss << "  \"status_bar_x\": " << cfg.status_bar_x << ",\n";
+    ss << "  \"status_bar_y\": " << cfg.status_bar_y << ",\n";
     ss << "  \"auto_start_broker\": " << (cfg.auto_start_broker ? "true" : "false") << ",\n";
+    ss << "  \"auto_check_updates\": " << (cfg.auto_check_updates ? "true" : "false") << ",\n";
+    ss << "  \"update_manifest_url\": " << EscapeJsonString(cfg.update_manifest_url) << ",\n";
     ss << "  \"screenshot_enabled\": " << (cfg.screenshot_enabled ? "true" : "false") << ",\n";
     ss << "  \"screenshot_vk\": " << cfg.screenshot_vk << ",\n";
     ss << "  \"screenshot_modifiers\": " << cfg.screenshot_modifiers << ",\n";

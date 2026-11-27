@@ -147,6 +147,8 @@ void TrayController::ShowContextMenu() {
         state_.is_chinese_punct ? L"\u5207\u6362\u4E3A\u82F1\u6587\u6807\u70B9 (Ctrl+.)" : L"\u5207\u6362\u4E3A\u4E2D\u6587\u6807\u70B9 (Ctrl+.)");
     AppendMenuW(menu, MF_STRING, ID_TRAY_TOGGLE_ORIENT,
         state_.is_vertical ? L"\u5019\u9009\u7A97\uFF1A\u5207\u6362\u4E3A\u6A2A\u6392" : L"\u5019\u9009\u7A97\uFF1A\u5207\u6362\u4E3A\u7AD6\u6392");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_TOGGLE_STATUSBAR,
+        state_.show_status_bar ? L"\u9690\u85CF\u684C\u9762\u6D6E\u52A8\u72B6\u6001\u680F" : L"\u663E\u793A\u684C\u9762\u6D6E\u52A8\u72B6\u6001\u680F");
 
     if (state_.screenshot_enabled) {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -160,6 +162,13 @@ void TrayController::ShowContextMenu() {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ID_TRAY_IMPORT_LEXICON, L"\u5BFC\u5165\u641C\u72D7\u7EC6\u80DE\u8BCD\u5E93 (.scel) / Rime \u8BCD\u5E93...");
     AppendMenuW(menu, MF_STRING, ID_TRAY_PREFERENCES, L"\u5353\u8F93\u5165\u6CD5\u504F\u597D\u8BBE\u7F6E...");
+    std::wstring upd_lbl = L"\u68C0\u67E5\u65B0\u7248\u672C...";
+    if (state_.update_ready && !state_.update_version.empty()) {
+        upd_lbl = L"\u91CD\u542F\u5E76\u65E0\u611F\u5347\u7EA7\u81F3 v" + Utf8ToWide(state_.update_version);
+    } else if (state_.update_available && !state_.update_version.empty()) {
+        upd_lbl = L"\u7ACB\u5373\u65E0\u611F\u5347\u7EA7\u81F3 v" + Utf8ToWide(state_.update_version);
+    }
+    AppendMenuW(menu, MF_STRING, ID_TRAY_CHECK_UPDATE, upd_lbl.c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ID_TRAY_QUIT, L"\u9000\u51FA\u5353\u8F93\u5165\u6CD5\u670D\u52A1");
 

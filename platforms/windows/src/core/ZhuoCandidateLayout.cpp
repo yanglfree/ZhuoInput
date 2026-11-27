@@ -343,4 +343,107 @@ PixelRect ClampHudToWorkArea(
     return PixelRect{x, y, x + hud_width_px, y + hud_height_px};
 }
 
+StatusBarLayoutResult ComputeStatusBarLayout(
+    const StatusBarVisualState& state,
+    const TextWidthMeasureFn& measure
+) {
+    const TextWidthMeasureFn measurer = measure ? measure : EstimateTextWidthDip;
+    StatusBarLayoutResult result;
+    result.height = 34.0f;
+    result.corner_radius = 10.0f;
+
+    constexpr float pad_x = 6.0f;
+    constexpr float pad_y = 5.0f;
+    constexpr float btn_h = 24.0f;
+    constexpr float gap = 3.0f;
+
+    float cur_x = pad_x;
+    auto push_btn = [&](StatusBarButtonId id, const std::string& label, float min_w, float extra_pad, bool accent) {
+        const float text_w = measurer(label, 12.0f, accent || id == StatusBarButtonId::BrandGrip, false);
+        const float w = std::max(min_w, std::ceil(text_w + extra_pad));
+        StatusBarButtonLayout btn;
+        btn.id = id;
+        btn.rect = RectF{cur_x, pad_y, w, btn_h};
+        btn.label = label;
+        btn.accent = accent;
+        result.buttons.push_back(std::move(btn));
+        cur_x += w + gap;
+    };
+
+    // "卓"
+    push_btn(StatusBarButtonId::BrandGrip, "\xE5\x8D\x93", 26.0f, 10.0f, true);
+    // "中" / "英"
+    push_btn(StatusBarButtonId::InputMode, state.is_chinese ? "\xE4\xB8\xAD" : "\xE8\x8B\xB1", 26.0f, 10.0f, state.is_chinese);
+    // "简" / "繁"
+    push_btn(StatusBarButtonId::Charset, state.is_traditional ? "\xE7\xB9\x81" : "\xE7\xAE\x80", 26.0f, 10.0f, false);
+    // "。," / ".,"
+    push_btn(StatusBarButtonId::Punctuation, state.is_chinese_punct ? "\xE3\x80\x82\xEF\xBC\x8C" : ".,", 28.0f, 10.0f, false);
+    if (state.screenshot_enabled) {
+        // "截"
+        push_btn(StatusBarButtonId::Screenshot, "\xE6\x88\xAA", 26.0f, 10.0f, false);
+    }
+    // "⚙"
+    push_btn(StatusBarButtonId::Preferences, "\xE2\x9A\x99", 26.0f, 10.0f, false);
+
+    if (state.show_update_pill && !state.update_label.empty()) {
+        cur_x += 2.0f;
+        push_btn(StatusBarButtonId::UpdateAction, state.update_label, 58.0f, 14.0f, true);
+    }
+
+    if (!result.buttons.empty()) {
+        cur_x -= gap;
+    }
+    result.width = std::ceil(cur_x + pad_x);
+    return result;
+}
+
+StatusBarButtonId HitTestStatusBarLayout(
+    const StatusBarLayoutResult& layout,
+    float dip_x,
+    float dip_y
+) {
+    for (const auto& btn : layout.buttons) {
+        if (btn.rect.Contains(dip_x, dip_y)) {
+            return btn.id;
+        }
+    }
+    return StatusBarButtonId::None;
+}
+
+PixelRect ClampStatusBarToWorkArea(
+    int32_t bar_width_px,
+    int32_t bar_height_px,
+    int32_t saved_x,
+    int32_t saved_y,
+    const PixelRect& work_area,
+    float dpi_scale
+) {
+    const float s = std::max(1.0f, dpi_scale);
+    const int32_t margin_x = static_cast<int32_t>(std::lround(24.0f * s));
+    const int32_t margin_y = static_cast<int32_t>(std::lround(18.0f * s));
+    const int32_t edge = static_cast<int32_t>(std::lround(6.0f * s));
+
+    int32_t x = saved_x;
+    int32_t y = saved_y;
+    const bool has_saved = (saved_x >= 0 && saved_y >= 0);
+    if (!has_saved) {
+        x = work_area.right - bar_width_px - margin_x;
+        y = work_area.bottom - bar_height_px - margin_y;
+    }
+
+    if (x + bar_width_px > work_area.right - edge) {
+        x = work_area.right - bar_width_px - edge;
+    }
+    if (x < work_area.left + edge) {
+        x = work_area.left + edge;
+    }
+    if (y + bar_height_px > work_area.bottom - edge) {
+        y = work_area.bottom - bar_height_px - edge;
+    }
+    if (y < work_area.top + edge) {
+        y = work_area.top + edge;
+    }
+    return PixelRect{x, y, x + bar_width_px, y + bar_height_px};
+}
+
 } // namespace zhuo::win
