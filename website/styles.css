@@ -297,17 +297,6 @@ svg.icon-fill {
   font-weight: 600;
 }
 
-.t-lead {
-  font-size: var(--fs-lead);
-  line-height: 1.7;
-  color: var(--ink-2);
-}
-
-.t-small {
-  font-size: var(--fs-small);
-  line-height: 1.7;
-}
-
 .t-caption {
   font-size: var(--fs-caption);
   line-height: 1.6;
@@ -361,26 +350,9 @@ svg.icon-fill {
   padding-inline: var(--sp-3);
 }
 
-.btn-ghost {
-  background: none;
-  color: var(--ink-1);
-  border: 1px solid var(--line-strong);
-}
-
-.btn-ghost:hover {
-  background: none;
-  border-color: var(--ink-2);
-}
-
 .btn-size {
   font-variant-numeric: tabular-nums;
   font-weight: 400;
-}
-
-.btn-stack {
-  display: grid;
-  gap: var(--sp-1);
-  justify-items: center;
 }
 
 .link,
