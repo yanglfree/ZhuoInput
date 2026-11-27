@@ -1850,6 +1850,39 @@ mod tests {
     }
 
     #[test]
+    fn imported_personal_word_does_not_shadow_a_common_word() {
+        let eng = test_engine();
+        {
+            let ni = lookup_syllable("ni").unwrap();
+            let hao = lookup_syllable("hao").unwrap();
+            let mut lex = eng.user_lexicon.write().unwrap();
+            let rows = vec![("尼豪".to_string(), vec![ni, hao], 100u32)];
+            // Imported twice (re-import must not stack) and absent from the system dictionary.
+            lex.import_entries(&rows, 1_764_049_000_000);
+            lex.import_entries(&rows, 1_764_049_001_000);
+        }
+        let mut s = eng.create_session();
+        let out = type_chars(&mut s, "nihao");
+        assert_eq!(
+            out.candidates.first().map(|c| c.text.as_str()),
+            Some("你好"),
+            "imported word shadowed a common word: {:?}",
+            out.candidates.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()
+        );
+        assert!(out.candidates.iter().any(|c| c.text == "尼豪"));
+
+        // Deliberately picking the imported word still promotes it.
+        let idx = out
+            .candidates
+            .iter()
+            .position(|c| c.text == "尼豪")
+            .expect("imported word must stay selectable");
+        s.select_candidate_in_page(idx);
+        s.reset_composition();
+        assert_eq!(type_chars(&mut s, "nihao").candidates[0].text, "尼豪");
+    }
+
+    #[test]
     fn caps_lock_idle_and_composing_and_shift_uppercase() {
         let eng = test_engine();
         let mut s = eng.create_session();

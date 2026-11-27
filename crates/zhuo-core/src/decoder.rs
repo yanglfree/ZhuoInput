@@ -14,6 +14,9 @@ const DEFAULT_MAX_PER_STATE_SIG: usize = 2;
 const DEFAULT_FINAL_BEAM_WIDTH: usize = 24;
 const DEFAULT_SEGMENT_PENALTY_Q8: i32 = 880;
 const DEFAULT_MULTI_CHAR_LEN_BONUS_Q8: i32 = 140;
+/// Ranking discount for a user word the system dictionary does not know (typically bulk-imported
+/// from a personal dictionary): it must not outrank a common system word for the same syllables.
+const UNKNOWN_USER_WORD_PENALTY_Q8: i32 = 1200;
 const COVERAGE_WEIGHT_PER_BYTE: i32 = 2200;
 const FULL_SPAN_BONUS_Q8: i32 = 9000;
 const DEFAULT_MAX_SYS_BIGRAM_Q8: i32 = 1750;
@@ -647,13 +650,20 @@ fn collect_word_edges<'a>(
                 let mut bnd_arr = [(0u16, 0u16); MAX_EDGE_SYLS];
                 bnd_arr[..syl_len].copy_from_slice(&bnds[..syl_len]);
 
+                // A user word the system dictionary has never seen gets no unigram evidence.
+                // Assuming the best possible score (0) let a bulk-imported word outrank a far more
+                // common system word (`异格`, count 208 from importing a personal dictionary twice,
+                // beat `一个` for `yige`). Discount unknown words instead: a recent deliberate
+                // selection still wins (MRU boost), but bulk imports cannot shadow common words.
+                let unknown_word_q8 = -UNKNOWN_USER_WORD_PENALTY_Q8;
+
                 // Lookup user lexicon first
                 for (uword, uboost) in user.lookup_exact(syls, now_ms) {
                     let sys_q8 = sys_buf
                         .iter()
                         .find(|e| e.word == uword)
                         .map(|e| (e.unigram_q8 as i32) / 4)
-                        .unwrap_or(0);
+                        .unwrap_or(unknown_word_q8);
                     let (word_hash, first_char_hash, last_char_hash, char_len) = word_hashes(&uword);
                     out.push(WordEdge {
                         start: start as u16,

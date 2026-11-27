@@ -291,7 +291,13 @@ impl UserLexicon {
         });
     }
 
-    pub fn import_entries(&mut self, entries: &[(String, Vec<SyllableId>, u32)], ts_ms: u64) -> usize {
+    /// Merge imported entries (Sogou/Rime/dict files) into the user lexicon.
+    ///
+    /// Imports are a *vocabulary prior*, not usage: they keep the strongest weight seen (so
+    /// importing the same file twice is idempotent) and carry no timestamp, which keeps imported
+    /// words from borrowing the recency/MRU boost reserved for words the user actually chose.
+    /// `ts_ms` is kept in the signature for callers/tests but no longer treated as usage time.
+    pub fn import_entries(&mut self, entries: &[(String, Vec<SyllableId>, u32)], _ts_ms: u64) -> usize {
         let mut count = 0;
         for (word, syls, freq) in entries {
             if word.is_empty() || syls.is_empty() {
@@ -300,23 +306,23 @@ impl UserLexicon {
             let key = syllables_to_key(syls);
             let boost = (*freq).clamp(1, 100);
             self.suppressed.remove(word);
-            self.commit_seq = self.commit_seq.saturating_add(1);
-            let seq = self.commit_seq;
             let list = self.by_syl.entry(key.clone()).or_default();
             if let Some(existing) = list.iter_mut().find(|e| e.word == *word) {
-                existing.count = existing.count.saturating_add(boost);
-                existing.last_ts_ms = existing.last_ts_ms.max(ts_ms);
-                existing.last_seq = seq;
+                // Importing the same dictionary twice must not double its weight: keep the
+                // strongest prior instead of stacking, so re-imports are idempotent.
+                existing.count = existing.count.max(boost);
             } else {
+                // Imports are a vocabulary prior, not usage: no timestamp means no recency/MRU
+                // boost, so a freshly imported dictionary cannot shadow common words.
                 list.push(UserWordEntry {
                     word: word.clone(),
                     syllable_key: key.clone(),
                     count: boost,
-                    last_ts_ms: ts_ms,
-                    last_seq: seq,
+                    last_ts_ms: 0,
+                    last_seq: self.commit_seq,
                 });
             }
-            self.index_initials(word, &key, boost, ts_ms, seq);
+            self.index_initials(word, &key, boost, 0, 0);
             count += 1;
         }
         let _ = self.compact();
@@ -898,19 +904,27 @@ fn compute_user_boost(
     now_ms: u64,
 ) -> i16 {
     let freq_part = ((count as f64) + 1.0).ln() * 180.0;
-    let age_ms = now_ms.saturating_sub(last_ts_ms) as f64;
-    let age_minutes = age_ms / 60_000.0;
-    let age_hours = age_ms / 3_600_000.0;
-    let seq_gap = current_seq.saturating_sub(last_seq);
-    let mru_base = match seq_gap {
-        0 => 1800.0,
-        1 => 950.0,
-        2 => 550.0,
-        3..=5 => 250.0,
-        _ => 0.0,
+    // `last_ts_ms == 0` means "never used by the user" (bulk dictionary imports): such an entry
+    // carries a vocabulary prior only and must not borrow the recency/MRU boost.
+    let (seq_part, recency_part) = if last_ts_ms == 0 {
+        (0.0, 0.0)
+    } else {
+        let age_ms = now_ms.saturating_sub(last_ts_ms) as f64;
+        let age_minutes = age_ms / 60_000.0;
+        let age_hours = age_ms / 3_600_000.0;
+        let seq_gap = current_seq.saturating_sub(last_seq);
+        let mru_base = match seq_gap {
+            0 => 1800.0,
+            1 => 950.0,
+            2 => 550.0,
+            3..=5 => 250.0,
+            _ => 0.0,
+        };
+        (
+            mru_base * (-age_minutes / 45.0).exp(),
+            720.0 * (-age_hours / 48.0).exp() + 450.0 * (-age_minutes / 30.0).exp(),
+        )
     };
-    let seq_part = mru_base * (-age_minutes / 45.0).exp();
-    let recency_part = 720.0 * (-age_hours / 48.0).exp() + 450.0 * (-age_minutes / 30.0).exp();
     (freq_part + seq_part + recency_part + 220.0)
         .round()
         .clamp(100.0, 3200.0) as i16
@@ -997,6 +1011,23 @@ mod tests {
         let l_init2 = lex.lookup_initials(b"l", 1_013_000, 10);
         assert_eq!(l_init2[0].0, "来");
         assert_eq!(l_init2[1].0, "了");
+    }
+
+    #[test]
+    fn imports_are_a_prior_not_usage() {
+        let mut lex = UserLexicon::in_memory();
+        let syls = vec![lookup_syllable("ni").unwrap(), lookup_syllable("hao").unwrap()];
+        let rows = vec![("尼豪".to_string(), syls.clone(), 100u32)];
+
+        lex.import_entries(&rows, 1_000_000);
+        let after_first = lex.lookup_exact(&syls, 1_001_000)[0].1;
+        // Re-importing the same dictionary is idempotent: no stacked weight.
+        lex.import_entries(&rows, 2_000_000);
+        assert_eq!(lex.lookup_exact(&syls, 2_001_000)[0].1, after_first);
+
+        // Imports carry no usage timestamp, so a single real selection outranks them immediately.
+        lex.record_commit("尼豪", &syls, None, 5_000_000);
+        assert!(lex.lookup_exact(&syls, 5_000_001)[0].1 > after_first);
     }
 
     #[test]
