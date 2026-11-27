@@ -93,23 +93,11 @@
     return "unknown";
   }
 
-  const copyPayloadStore = new Map();
-
-  function setCardButton(containerId, node) {
-    const container = document.getElementById(containerId);
-    if (!container) return;
-    container.replaceChildren(node);
-  }
-
-  function updateStoreCard({
-    platData,
-    statusId,
-    actionsId,
-    buttonId,
-    footerId,
-    defaultSoonLabel,
-    availableLabel,
-  }) {
+  /**
+   * Store platforms render as quiet status text until an https store URL exists.
+   * Coming-soon rows never get a disabled button — it is pure visual noise.
+   */
+  function updateStoreRow({ platData, statusId, actionsId, buttonId, availableLabel }) {
     if (!platData) return;
     const isAvailable =
       platData.status === "available" &&
@@ -117,62 +105,20 @@
       platData.storeUrl.startsWith("https://");
 
     const statusEl = document.getElementById(statusId);
-    if (statusEl) {
-      statusEl.textContent = isAvailable ? "商店可用" : "即将上架";
-      statusEl.className = "status-pill " + (isAvailable ? "status-ready" : "status-soon");
-    }
+    if (statusEl) statusEl.textContent = isAvailable ? "商店可用" : "即将上架";
+    if (!isAvailable) return;
 
-    if (isAvailable) {
-      const a = document.createElement("a");
-      a.className = "btn btn-store btn-block";
-      a.id = buttonId;
-      a.href = platData.storeUrl;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
+    const container = document.getElementById(actionsId);
+    if (!container) return;
 
-      const mainSpan = document.createElement("span");
-      mainSpan.textContent = platData.label || availableLabel;
-      const metaSpan = document.createElement("span");
-      metaSpan.className = "btn-meta";
-      metaSpan.textContent = platData.storeName || "官方商店";
-      a.append(mainSpan, metaSpan);
-      setCardButton(actionsId, a);
-
-      const footerEl = document.getElementById(footerId);
-      if (footerEl) {
-        const preview = document.createElement("code");
-        preview.className = "hash-preview";
-        preview.textContent = platData.storeUrl.replace(/^https?:\/\//, "");
-        const copyBtn = document.createElement("button");
-        copyBtn.className = "copy-mini-btn";
-        copyBtn.type = "button";
-        copyBtn.dataset.copyText = platData.storeUrl;
-        copyBtn.textContent = "复制链接";
-        footerEl.replaceChildren(preview, copyBtn);
-      }
-    } else {
-      const btn = document.createElement("button");
-      btn.className = "btn btn-disabled btn-block";
-      btn.id = buttonId;
-      btn.type = "button";
-      btn.disabled = true;
-
-      const mainSpan = document.createElement("span");
-      mainSpan.textContent = platData.label || defaultSoonLabel;
-      const metaSpan = document.createElement("span");
-      metaSpan.className = "btn-meta";
-      metaSpan.textContent = "审核筹备中";
-      btn.append(mainSpan, metaSpan);
-      setCardButton(actionsId, btn);
-
-      const footerEl = document.getElementById(footerId);
-      if (footerEl) {
-        const msg = document.createElement("span");
-        msg.className = "hash-preview";
-        msg.textContent = "上架后将在此提供商店入口";
-        footerEl.replaceChildren(msg);
-      }
-    }
+    const a = document.createElement("a");
+    a.className = "btn";
+    a.id = buttonId;
+    a.href = platData.storeUrl;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = platData.label || availableLabel;
+    container.replaceChildren(a);
   }
 
   function applyReleases(data) {
@@ -191,7 +137,7 @@
     if (p.macos) {
       const macMeta = document.getElementById("mac-meta");
       if (macMeta) {
-        const archNote = p.macos.arch === "arm64" ? "仅支持 Apple Silicon（M1 及更新）" : p.macos.arch;
+        const archNote = p.macos.arch === "arm64" ? "Apple Silicon" : p.macos.arch;
         macMeta.textContent = `${archNote} · ${p.macos.minOs}`;
       }
       const dmgA = document.getElementById("dl-macos-dmg");
@@ -200,11 +146,6 @@
         dmgA.href = p.macos.primary.url;
         const sizeEl = document.getElementById("dl-macos-dmg-size");
         if (sizeEl) sizeEl.textContent = p.macos.primary.sizeLabel;
-        if (p.macos.primary.sha256) {
-          const hashEl = document.getElementById("hash-macos-dmg");
-          if (hashEl) hashEl.textContent = `SHA256: ${p.macos.primary.sha256.slice(0, 16)}…`;
-          copyPayloadStore.set("hash-macos-dmg-full", p.macos.primary.sha256);
-        }
       }
       if (pkgA && p.macos.secondary) {
         pkgA.href = p.macos.secondary.url;
@@ -220,11 +161,6 @@
         x64A.href = p.windows.primary.url;
         const sizeEl = document.getElementById("dl-win-x64-size");
         if (sizeEl) sizeEl.textContent = p.windows.primary.sizeLabel;
-        if (p.windows.primary.sha256) {
-          const hashEl = document.getElementById("hash-win-x64");
-          if (hashEl) hashEl.textContent = `SHA256: ${p.windows.primary.sha256.slice(0, 16)}…`;
-          copyPayloadStore.set("hash-win-x64-full", p.windows.primary.sha256);
-        }
       }
       if (armA && p.windows.secondary) {
         armA.href = p.windows.secondary.url;
@@ -239,32 +175,23 @@
         apkA.href = p.android.primary.url;
         const sizeEl = document.getElementById("dl-android-apk-size");
         if (sizeEl) sizeEl.textContent = p.android.primary.sizeLabel;
-        if (p.android.primary.sha256) {
-          const hashEl = document.getElementById("hash-android-apk");
-          if (hashEl) hashEl.textContent = `SHA256: ${p.android.primary.sha256.slice(0, 16)}…`;
-          copyPayloadStore.set("hash-android-apk-full", p.android.primary.sha256);
-        }
       }
     }
 
-    updateStoreCard({
+    updateStoreRow({
       platData: p.ios,
       statusId: "status-ios",
       actionsId: "actions-ios",
       buttonId: "dl-ios-store",
-      footerId: "footer-ios",
-      defaultSoonLabel: "App Store 即将上架",
-      availableLabel: "前往 App Store 下载 ↗",
+      availableLabel: "前往 App Store 下载",
     });
 
-    updateStoreCard({
+    updateStoreRow({
       platData: p.harmonyos,
       statusId: "status-harmonyos",
       actionsId: "actions-harmonyos",
       buttonId: "dl-harmony-store",
-      footerId: "footer-harmonyos",
-      defaultSoonLabel: "华为应用市场即将上架",
-      availableLabel: "前往华为应用市场下载 ↗",
+      availableLabel: "前往华为应用市场下载",
     });
 
     // Populate Checksum Table with safe DOM APIs
@@ -316,16 +243,21 @@
       });
     }
 
-    // Highlight detected OS card + Hero Primary CTA
+    // Highlight the detected OS row and float it to the top of the list.
     const detected = detectPlatform();
-    document.querySelectorAll(".download-card").forEach((card) => {
-      card.classList.toggle("is-highlighted", card.dataset.platform === detected);
-    });
+    const dlList = document.querySelector(".dl-list");
+    if (dlList) {
+      const rows = Array.from(dlList.querySelectorAll(".dl-row"));
+      rows.forEach((row) => {
+        row.classList.toggle("is-highlighted", row.dataset.platform === detected);
+      });
+      const hit = rows.find((row) => row.dataset.platform === detected);
+      if (hit) dlList.prepend(hit);
+    }
 
     const heroCta = document.getElementById("hero-primary-cta");
     const heroLabel = document.getElementById("hero-cta-label");
     const heroSub = document.getElementById("hero-cta-sub");
-    const headerCta = document.getElementById("header-cta");
 
     const iosReady =
       p.ios?.status === "available" &&
@@ -340,65 +272,57 @@
       macos: {
         href: p.macos?.primary?.url || "#download",
         download: true,
-        label: `下载 macOS 版 v${ver} (.dmg)`,
-        sub: `${p.macos?.primary?.sizeLabel || ""} · 仅支持 Apple Silicon · macOS 14+`,
-        header: "下载 macOS 版",
+        label: "下载 macOS 版",
+        sub: `${p.macos?.primary?.sizeLabel || ""} · Apple Silicon · macOS 14+`,
       },
       windows: {
         href: p.windows?.primary?.url || "#download",
         download: true,
-        label: `下载 Windows 版 v${ver} (x64 .exe)`,
-        sub: `${p.windows?.primary?.sizeLabel || ""} · 支持 Win10/11`,
-        header: "下载 Windows 版",
+        label: "下载 Windows 版",
+        sub: `${p.windows?.primary?.sizeLabel || ""} · Windows 10 / 11 x64`,
       },
       android: {
         href: p.android?.primary?.url || "#download",
         download: true,
-        label: `下载 Android 版 v${ver} (.apk)`,
+        label: "下载 Android 版",
         sub: `${p.android?.primary?.sizeLabel || ""} · arm64 + x86_64`,
-        header: "下载 Android 版",
       },
       ios: iosReady
         ? {
             href: p.ios.storeUrl,
             download: false,
             external: true,
-            label: "前往 App Store 获取 iOS 版 ↗",
-            sub: "零联网权限系统键盘扩展",
-            header: "App Store",
+            label: "前往 App Store 获取",
+            sub: "iPhone 与 iPad · 无网络权限的键盘扩展",
           }
         : {
             href: "#download",
             download: false,
             external: false,
-            label: "iOS 版即将上架 · 查看桌面端",
-            sub: "macOS / Windows / Android 现已开放直装下载",
-            header: "查看下载",
+            label: "iOS 版即将上架",
+            sub: "macOS、Windows、Android 现已开放下载",
           },
       harmonyos: hmReady
         ? {
             href: p.harmonyos.storeUrl,
             download: false,
             external: true,
-            label: "前往华为应用市场获取 ↗",
-            sub: "HarmonyOS NEXT 原生 IMEKit",
-            header: "应用市场",
+            label: "前往华为应用市场获取",
+            sub: "HarmonyOS NEXT 原生输入法",
           }
         : {
             href: "#download",
             download: false,
             external: false,
-            label: "HarmonyOS NEXT 版即将上架 · 查看桌面端",
-            sub: "macOS / Windows / Android 现已开放直装下载",
-            header: "查看下载",
+            label: "HarmonyOS 版即将上架",
+            sub: "macOS、Windows、Android 现已开放下载",
           },
       unknown: {
         href: "#download",
         download: false,
         external: false,
-        label: "选择你的平台 ↓",
-        sub: "macOS (Apple Silicon) · Windows · Android",
-        header: "立即下载",
+        label: "选择你的平台",
+        sub: "macOS · Windows · Android 均可直接下载",
       },
     };
 
@@ -419,9 +343,6 @@
       }
       heroLabel.textContent = selected.label;
       heroSub.textContent = selected.sub;
-    }
-    if (headerCta) {
-      headerCta.textContent = selected.header;
     }
   }
 
@@ -452,10 +373,6 @@
       return;
     }
     const targetId = btn.dataset.copyTarget;
-    if (copyPayloadStore.has(targetId)) {
-      copyText(copyPayloadStore.get(targetId));
-      return;
-    }
     const targetEl = document.getElementById(targetId);
     if (targetEl) {
       copyText(targetEl.textContent.trim());
@@ -1049,11 +966,7 @@
       const textSpan = document.createElement("span");
       textSpan.textContent = c.text;
 
-      const hintSpan = document.createElement("span");
-      hintSpan.className = "cand-hint";
-      hintSpan.textContent = c.hint;
-
-      btn.append(idxSpan, textSpan, hintSpan);
+      btn.append(idxSpan, textSpan);
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         commitCandidate(idx);
@@ -1339,6 +1252,10 @@
     const keyMap = new Map();
     (schemaData.keys || []).forEach((k) => keyMap.set(k.key, k));
 
+    // Only zh / ch / sh earn an extra glyph on the keycap; every other initial
+    // already is the letter itself, so repeating it is pure noise.
+    const SHOWN_INITIALS = new Set(["zh", "ch", "sh"]);
+
     stage.replaceChildren();
     KB_ROW_KEYS.forEach((row) => {
       const rowEl = document.createElement("div");
@@ -1354,13 +1271,13 @@
 
         const initEl = document.createElement("span");
         initEl.className = "keycap-initial";
-        initEl.textContent = info.initial || "\u00a0";
+        initEl.textContent = info.enabled && SHOWN_INITIALS.has(info.initial) ? info.initial : "\u00a0";
 
         const finalsEl = document.createElement("span");
         finalsEl.className = "keycap-finals";
-        finalsEl.textContent = info.enabled
-          ? (info.finals && info.finals.length > 0 ? info.finals.join("/") : "—")
-          : "不使用";
+        finalsEl.textContent = info.enabled && info.finals && info.finals.length > 0
+          ? info.finals.join("/")
+          : "";
 
         keyEl.append(letterEl, initEl, finalsEl);
         rowEl.appendChild(keyEl);
@@ -1369,7 +1286,52 @@
     });
 
     if (zeroRuleEl) {
-      zeroRuleEl.textContent = schemaData.zeroInitialRule || "";
+      renderZeroInitial(zeroRuleEl, schemaData);
+    }
+  }
+
+  /** Zero-initial syllables read better as a two-column table than as a sentence. */
+  function renderZeroInitial(container, schemaData) {
+    container.replaceChildren();
+    const examples = Array.isArray(schemaData.zeroInitialExamples)
+      ? schemaData.zeroInitialExamples
+      : [];
+
+    if (examples.length > 0) {
+      const table = document.createElement("table");
+      const thead = document.createElement("thead");
+      const headRow = document.createElement("tr");
+      ["音节", "按键"].forEach((label) => {
+        const th = document.createElement("th");
+        th.textContent = label;
+        headRow.appendChild(th);
+      });
+      thead.appendChild(headRow);
+
+      const tbody = document.createElement("tbody");
+      examples.forEach((pair) => {
+        const [from, to] = String(pair).split("→");
+        const tr = document.createElement("tr");
+        const tdFrom = document.createElement("td");
+        tdFrom.textContent = (from || "").trim();
+        const tdTo = document.createElement("td");
+        tdTo.textContent = (to || "").trim();
+        tr.append(tdFrom, tdTo);
+        tbody.appendChild(tr);
+      });
+      table.append(thead, tbody);
+
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap kb-zero";
+      wrap.appendChild(table);
+      container.appendChild(wrap);
+    }
+
+    if (schemaData.zeroInitialRule) {
+      const note = document.createElement("p");
+      note.className = "kb-note";
+      note.textContent = schemaData.zeroInitialRule;
+      container.appendChild(note);
     }
   }
 
@@ -1400,13 +1362,39 @@
     }
   }
 
-  // ---------- Setup Guide Tabs ----------
-  initTablist(".guide-tab", (tab) => {
-    const target = tab.dataset.guide;
-    document.querySelectorAll("[data-guide-panel]").forEach((panel) => {
-      const isMatch = panel.dataset.guidePanel === target;
-      panel.classList.toggle("is-active", isMatch);
-      panel.hidden = !isMatch;
+  // ---------- Header: scroll hairline + mobile menu ----------
+  const headEl = document.querySelector(".site-head");
+  if (headEl) {
+    const syncScrolled = () => {
+      headEl.classList.toggle("is-scrolled", window.scrollY > 8);
+    };
+    syncScrolled();
+    window.addEventListener("scroll", syncScrolled, { passive: true });
+  }
+
+  const navToggle = document.getElementById("nav-toggle");
+  if (navToggle && headEl) {
+    const toggleIcons = Array.from(navToggle.querySelectorAll("svg"));
+    const setMenu = (open) => {
+      headEl.classList.toggle("is-open", open);
+      navToggle.setAttribute("aria-expanded", open ? "true" : "false");
+      navToggle.setAttribute("aria-label", open ? "关闭菜单" : "打开菜单");
+      document.body.classList.toggle("is-locked", open);
+      if (toggleIcons.length === 2) {
+        // `hidden` is an HTMLElement property; SVG elements need the attribute.
+        toggleIcons[0].toggleAttribute("hidden", open);
+        toggleIcons[1].toggleAttribute("hidden", !open);
+      }
+    };
+    navToggle.addEventListener("click", () => setMenu(!headEl.classList.contains("is-open")));
+    headEl.querySelectorAll("#site-nav a").forEach((link) => {
+      link.addEventListener("click", () => setMenu(false));
     });
-  });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") setMenu(false);
+    });
+    window.addEventListener("resize", () => {
+      if (window.innerWidth > 860) setMenu(false);
+    });
+  }
 })();
