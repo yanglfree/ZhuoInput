@@ -1,13 +1,19 @@
 Unicode True
 
+!ifndef APP_VERSION
+  !define APP_VERSION "0.2.0"
+!endif
+!ifndef WIN_ARCH
+  !define WIN_ARCH "x64"
+!endif
 !ifndef DIST_DIR
   !define DIST_DIR "../../../build/windows/dist"
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "../../../build/windows/dist/ZhuoInputSetup-x64.exe"
+  !define OUT_FILE "../../../build/windows/dist/ZhuoInputSetup-${WIN_ARCH}.exe"
 !endif
 
-Name "卓输入法 (ZhuoInput)"
+Name "卓输入法 (ZhuoInput ${APP_VERSION} ${WIN_ARCH})"
 OutFile "${OUT_FILE}"
 InstallDir "$PROGRAMFILES64\ZhuoInput"
 InstallDirRegKey HKLM "Software\YouDroid\ZhuoInput" "InstallDir"
@@ -40,6 +46,16 @@ Section "ZhuoInput Core" SecCore
   IfFileExists "$INSTDIR\ZhuoBroker.exe" 0 +2
     nsExec::ExecToLog '"$INSTDIR\ZhuoBroker.exe" --shutdown'
 
+!if "${WIN_ARCH}" == "arm64"
+  File /oname=ZhuoBroker.exe "${DIST_DIR}/ZhuoBroker-arm64.exe"
+  File "${DIST_DIR}/zhuo_tip_arm64.dll"
+  File "${DIST_DIR}/zhuo_tip32.dll"
+  File /oname=zhuo-cli.exe "${DIST_DIR}/zhuo-cli-arm64.exe"
+  File "${DIST_DIR}/system.zdict"
+
+  ; Register native ARM64 COM TSF TIP
+  nsExec::ExecToLog '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\zhuo_tip_arm64.dll"'
+!else
   File "${DIST_DIR}/ZhuoBroker.exe"
   File "${DIST_DIR}/zhuo_tip64.dll"
   File "${DIST_DIR}/zhuo_tip32.dll"
@@ -48,13 +64,14 @@ Section "ZhuoInput Core" SecCore
 
   ; Register 64-bit COM TSF TIP
   nsExec::ExecToLog '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\zhuo_tip64.dll"'
+!endif
 
-  ; Register 32-bit WoW64 COM TSF TIP on x64 Windows
-  ${If} ${RunningX64}
+  ; Register 32-bit WoW64 COM TSF TIP when SysWOW64 exists
+  IfFileExists "$WINDIR\SysWOW64\regsvr32.exe" 0 +2
     nsExec::ExecToLog '"$WINDIR\SysWOW64\regsvr32.exe" /s "$INSTDIR\zhuo_tip32.dll"'
-  ${EndIf}
 
   WriteRegStr HKLM "Software\YouDroid\ZhuoInput" "InstallDir" "$INSTDIR"
+  WriteRegStr HKLM "Software\YouDroid\ZhuoInput" "Arch" "${WIN_ARCH}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ZhuoInputBroker" '"$INSTDIR\ZhuoBroker.exe" --daemon'
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -62,7 +79,7 @@ Section "ZhuoInput Core" SecCore
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhuoInput" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhuoInput" "DisplayIcon" "$INSTDIR\ZhuoBroker.exe"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhuoInput" "Publisher" "YouDroid"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhuoInput" "DisplayVersion" "0.1.0"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhuoInput" "DisplayVersion" "${APP_VERSION}"
 
   CreateDirectory "$SMPROGRAMS\卓输入法"
   CreateShortcut "$SMPROGRAMS\卓输入法\卓输入法偏好设置.lnk" "$INSTDIR\ZhuoBroker.exe" "--preferences" "$INSTDIR\ZhuoBroker.exe" 0
@@ -73,10 +90,13 @@ Section "Uninstall"
   IfFileExists "$INSTDIR\ZhuoBroker.exe" 0 +2
     nsExec::ExecToLog '"$INSTDIR\ZhuoBroker.exe" --shutdown'
 
-  ${If} ${RunningX64}
+  IfFileExists "$WINDIR\SysWOW64\regsvr32.exe" 0 +2
     nsExec::ExecToLog '"$WINDIR\SysWOW64\regsvr32.exe" /u /s "$INSTDIR\zhuo_tip32.dll"'
-  ${EndIf}
-  nsExec::ExecToLog '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\zhuo_tip64.dll"'
+
+  IfFileExists "$INSTDIR\zhuo_tip64.dll" 0 +2
+    nsExec::ExecToLog '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\zhuo_tip64.dll"'
+  IfFileExists "$INSTDIR\zhuo_tip_arm64.dll" 0 +2
+    nsExec::ExecToLog '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\zhuo_tip_arm64.dll"'
 
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ZhuoInputBroker"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhuoInput"
@@ -85,6 +105,7 @@ Section "Uninstall"
   RMDir /r "$SMPROGRAMS\卓输入法"
   Delete "$INSTDIR\ZhuoBroker.exe"
   Delete "$INSTDIR\zhuo_tip64.dll"
+  Delete "$INSTDIR\zhuo_tip_arm64.dll"
   Delete "$INSTDIR\zhuo_tip32.dll"
   Delete "$INSTDIR\zhuo-cli.exe"
   Delete "$INSTDIR\system.zdict"

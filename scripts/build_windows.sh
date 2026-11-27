@@ -91,11 +91,11 @@ if [[ "$BUILD_ALL_ARCHS" -eq 1 ]]; then
     -DZHUO_BUILD_BROKER=OFF
   cmake --build "$BUILD_ROOT/x86"
 
-  echo "[windows] building Rust aarch64-pc-windows-msvc (zhuo-ffi) & arm64 binaries..."
+  echo "[windows] building Rust aarch64-pc-windows-msvc (zhuo-ffi + zhuo-cli) & arm64 binaries..."
   ensure_target "aarch64-pc-windows-msvc"
   RUSTFLAGS="-C target-feature=+crt-static -L native=$XWIN_DIR/crt/lib/aarch64 -L native=$XWIN_DIR/sdk/lib/ucrt/aarch64 -L native=$XWIN_DIR/sdk/lib/um/aarch64" \
   CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER="lld-link" \
-    cargo build --release --target aarch64-pc-windows-msvc -p zhuo-ffi
+    cargo build --release --target aarch64-pc-windows-msvc -p zhuo-ffi -p zhuo-cli
   cmake -S "$WIN_DIR" -B "$BUILD_ROOT/arm64" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$WIN_DIR/cmake/clang-cl-xwin.cmake" \
     -DCMAKE_BUILD_TYPE=Release \
@@ -154,10 +154,17 @@ if [[ "$BUILD_ALL_ARCHS" -eq 1 ]]; then
   cp "$BUILD_ROOT/x86/zhuo_tip32.dll" "$DIST_DIR/"
   cp "$BUILD_ROOT/arm64/zhuo_tip_arm64.dll" "$DIST_DIR/"
   cp "$BUILD_ROOT/arm64/ZhuoBroker.exe" "$DIST_DIR/ZhuoBroker-arm64.exe"
+  cp "$ROOT_DIR/target/aarch64-pc-windows-msvc/release/zhuo-cli.exe" "$DIST_DIR/zhuo-cli-arm64.exe"
 fi
 
-echo "[windows] packaging NSIS installer ZhuoInputSetup-x64.exe..."
-makensis -DDIST_DIR="$DIST_DIR" -DOUT_FILE="$DIST_DIR/ZhuoInputSetup-x64.exe" "$WIN_DIR/installer/ZhuoInput.nsi"
+APP_VERSION="${ZHUO_VERSION:-0.2.0}"
+echo "[windows] packaging NSIS installer ZhuoInputSetup-x64.exe (v$APP_VERSION)..."
+makensis -DAPP_VERSION="$APP_VERSION" -DWIN_ARCH=x64 -DDIST_DIR="$DIST_DIR" -DOUT_FILE="$DIST_DIR/ZhuoInputSetup-x64.exe" "$WIN_DIR/installer/ZhuoInput.nsi"
+
+if [[ "$BUILD_ALL_ARCHS" -eq 1 ]]; then
+  echo "[windows] packaging NSIS installer ZhuoInputSetup-arm64.exe (v$APP_VERSION)..."
+  makensis -DAPP_VERSION="$APP_VERSION" -DWIN_ARCH=arm64 -DDIST_DIR="$DIST_DIR" -DOUT_FILE="$DIST_DIR/ZhuoInputSetup-arm64.exe" "$WIN_DIR/installer/ZhuoInput.nsi"
+fi
 
 ls -lh "$DIST_DIR"
 echo "[windows] DONE: $DIST_DIR/ZhuoInputSetup-x64.exe"

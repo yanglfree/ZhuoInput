@@ -49,6 +49,14 @@ platforms/flutter/android/app/src/main/jniLibs/
 platforms/flutter/android/app/src/main/cpp/zhuo_ffi.h
 platforms/flutter/assets/dict/*.zdict
 
+# Release installers staged for website downloads (keep SHA256SUMS.txt & releases.json)
+website/downloads/*.dmg
+website/downloads/*.pkg
+website/downloads/*.exe
+website/downloads/*.apk
+website/downloads/*.hap
+website/downloads/*.zip
+
 # OS / Editor
 .DS_Store
 *.swp

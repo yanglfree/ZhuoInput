@@ -9,6 +9,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var server: IMKServer?
 
     static func main() {
+        if CommandLine.arguments.contains("--register-input-source") {
+            let status = InputSourceRegistrar.registerAndEnable(bundleURL: Bundle.main.bundleURL)
+            Foundation.exit(status)
+        }
         let app = NSApplication.shared
         app.delegate = sharedDelegate
         app.run()

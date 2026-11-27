@@ -34,6 +34,22 @@
 
 > 详情分别参见 [macos-imk.md](docs/platforms/macos-imk.md)、[harmonyos-imekit.md](docs/platforms/harmonyos-imekit.md)、[windows-tsf.md](docs/platforms/windows-tsf.md)、[flutter-mobile.md](docs/platforms/flutter-mobile.md) 与 [eval.md](docs/eval.md)。
 
+## 构建、测试与 run / 发布打包
+
+### 官网落地页与全平台正式打包（v0.2.0）
+
+```bash
+# 一键运行测试/校验并打包 macOS (.dmg/.pkg)、Windows (x64/arm64 .exe) 与 Android (.apk)，
+# 同步输出至 website/downloads/ 与 website/releases.json：
+./scripts/package_releases.sh
+
+# 本地预览官网落地页（含实时拼音沙盒与 5 大平台下载/缺省商店入口）：
+make website-serve
+```
+
+- 官网静态页面位于 [`website/`](website/index.html)，iOS App Store 与华为应用市场缺省地址统一集中于 [`website/releases.json`](website/releases.json)。
+- macOS `.pkg` / `.dmg` 安装包仅写入当前用户目录 `~/Library/Input Methods/ZhuoInput.app`，绝不触碰任何第三方系统输入法。
+
 ## 构建、测试与安装（macOS）
 
 ```bash
