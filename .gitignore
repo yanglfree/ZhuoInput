@@ -26,8 +26,6 @@ platforms/harmonyos/entry/.cxx/
 platforms/harmonyos/entry/src/main/cpp/libs/
 platforms/harmonyos/entry/src/main/cpp/zhuo_ffi.h
 platforms/harmonyos/entry/src/main/resources/rawfile/system.zdict
-platforms/harmonyos/AppScope/resources/base/media/app_icon.png
-platforms/harmonyos/entry/src/main/resources/base/media/icon.png
 
 # Windows CMake build & xwin cache
 platforms/windows/build/
