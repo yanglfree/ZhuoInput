@@ -1,10 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <linearGradient id="bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1C72F8"/>
-      <stop offset="100%" stop-color="#0B3EB5"/>
-    </linearGradient>
-  </defs>
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#bg)"/>
-  <path d="M31 13.5H35.5V17.5H45.5V21H35.5V24H44V37H35V40.5H49.5V44.5H35V52H30.5V44.5H14.5V40.5H30.5V37H20V24H31V13.5ZM24 27.5V30H40V27.5H24ZM24 33V35.5H40V33H24Z" fill="#FFFFFF"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+<defs>
+<linearGradient id="bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#1D327A"/><stop offset="0.42" stop-color="#122152"/><stop offset="0.76" stop-color="#0A1434"/><stop offset="1" stop-color="#050A1A"/></linearGradient>
+<linearGradient id="bolt" x1="660" y1="110" x2="870" y2="920" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#E4FDFF"/><stop offset="0.38" stop-color="#7FE6FF"/><stop offset="0.72" stop-color="#46B8FF"/><stop offset="1" stop-color="#2F6BFF"/></linearGradient>
+<linearGradient id="z" x1="512" y1="322" x2="512" y2="712" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#FFFFFF"/><stop offset="0.55" stop-color="#FCFEFF"/><stop offset="1" stop-color="#D9EAFF"/></linearGradient>
+</defs>
+<path d="M 16,3 H 48 C 55.2,3 61,8.8 61,16 V 48 C 61,55.2 55.2,61 48,61 H 16 C 8.8,61 3,55.2 3,48 V 16 C 3,8.8 8.8,3 16,3 Z" fill="url(#bg)"/>
+<g transform="translate(32 32) scale(0.070375) translate(-512 -512)">
+<polygon points="815.1,149.7 663.8,553.8 731.2,559.7 652.0,877.4 844.4,438.9 773.8,432.8" fill="url(#bolt)" stroke="#E8FEFF" stroke-opacity="0.45" stroke-width="4"/>
+<path d="M 230.00,322.00 L 230.00,332.00 Q 230.00,322.00 240.00,322.00 L 660.00,322.00 Q 670.00,322.00 670.00,332.00 L 670.00,418.00 Q 670.00,428.00 662.23,434.29 L 457.77,599.71 Q 450.00,606.00 460.00,606.00 L 660.00,606.00 Q 670.00,606.00 670.00,616.00 L 670.00,702.00 Q 670.00,712.00 660.00,712.00 L 240.00,712.00 Q 230.00,712.00 230.00,702.00 L 230.00,616.00 Q 230.00,606.00 237.77,599.71 L 442.23,434.29 Q 450.00,428.00 440.00,428.00 L 240.00,428.00 Q 230.00,428.00 230.00,418.00 Z" fill="url(#z)"/>
+</g>
 </svg>
