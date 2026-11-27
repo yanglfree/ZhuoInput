@@ -4,7 +4,7 @@
   "account_id": "150a2fe1533b851691607db828c9104a",
   "main": "cloudflare/worker.mjs",
   "compatibility_date": "2026-09-06",
-  "workers_dev": true,
+  "workers_dev": false,
   "routes": [
     {
       "pattern": "zhuoinput.youdroid.top",
@@ -19,10 +19,8 @@
     "directory": "./website",
     "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
-    "not_found_handling": "none",
-    "run_worker_first": [
-      "/downloads/*"
-    ]
+    "not_found_handling": "404-page",
+    "run_worker_first": true
   },
   "r2_buckets": [
     {

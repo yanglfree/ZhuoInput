@@ -1,4 +1,15 @@
+const CANONICAL_HOST = "zhuoinput.youdroid.top";
 const DOWNLOAD_PREFIX = "/downloads/";
+
+const SECURITY_HEADERS = {
+  "Content-Security-Policy":
+    "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy":
+    "accelerometer=(), autoplay=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()",
+};
 
 const MIME_BY_EXT = {
   dmg: {
@@ -38,6 +49,19 @@ function resolveFileMetadata(filename) {
       cacheControl: "public, max-age=3600",
     }
   );
+}
+
+function normalizeEtag(etag) {
+  return etag ? etag.replace(/^W\//i, "").replace(/"/g, "").trim() : "";
+}
+
+function etagMatches(ifNoneMatchHeader, objectEtag) {
+  if (!ifNoneMatchHeader || !objectEtag) return false;
+  if (ifNoneMatchHeader.trim() === "*") return true;
+  const target = normalizeEtag(objectEtag);
+  return ifNoneMatchHeader
+    .split(",")
+    .some((part) => normalizeEtag(part) === target);
 }
 
 function parseSingleByteRange(rangeHeader, totalSize) {
@@ -97,7 +121,9 @@ function buildDownloadHeaders(filename, obj, overrideLength) {
   if (obj.httpEtag) {
     headers.set("ETag", obj.httpEtag);
   }
-  headers.set("Content-Length", String(overrideLength ?? obj.size));
+  if (overrideLength !== null) {
+    headers.set("Content-Length", String(overrideLength ?? obj.size));
+  }
   return headers;
 }
 
@@ -138,11 +164,17 @@ async function handleDownload(request, env, pathname) {
   }
 
   const key = `downloads/${filename}`;
+  const ifNoneMatch = request.headers.get("If-None-Match");
 
   if (request.method === "HEAD") {
     const headObj = await env.DOWNLOADS_BUCKET.head(key);
     if (!headObj) {
       return new Response("Not Found", { status: 404 });
+    }
+    if (etagMatches(ifNoneMatch, headObj.httpEtag)) {
+      const headers = buildDownloadHeaders(filename, headObj, null);
+      headers.delete("Content-Length");
+      return new Response(null, { status: 304, headers });
     }
     const headers = buildDownloadHeaders(filename, headObj);
     return new Response(null, { status: 200, headers });
@@ -179,6 +211,18 @@ async function handleDownload(request, env, pathname) {
     }
   }
 
+  if (ifNoneMatch) {
+    const headObj = await env.DOWNLOADS_BUCKET.head(key);
+    if (!headObj) {
+      return new Response("Not Found", { status: 404 });
+    }
+    if (etagMatches(ifNoneMatch, headObj.httpEtag)) {
+      const headers = buildDownloadHeaders(filename, headObj, null);
+      headers.delete("Content-Length");
+      return new Response(null, { status: 304, headers });
+    }
+  }
+
   const obj = await env.DOWNLOADS_BUCKET.get(key);
   if (!obj) {
     return new Response("Not Found", { status: 404 });
@@ -188,12 +232,45 @@ async function handleDownload(request, env, pathname) {
   return new Response(obj.body, { status: 200, headers });
 }
 
+function withSecurityHeaders(response, pathname) {
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    headers.set(k, v);
+  }
+  const ctype = headers.get("Content-Type") || "";
+  if (ctype.includes("text/html")) {
+    headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+  } else if (pathname === "/releases.json") {
+    headers.set("Cache-Control", "public, max-age=60, must-revalidate");
+  } else if (pathname === "/shuangpin.json") {
+    headers.set("Cache-Control", "public, max-age=300, must-revalidate");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    // Canonical host 301 redirect (preserving path & query; skip local dev hosts)
+    if (
+      url.hostname !== CANONICAL_HOST &&
+      url.hostname !== "127.0.0.1" &&
+      url.hostname !== "localhost"
+    ) {
+      const target = `https://${CANONICAL_HOST}${url.pathname}${url.search}`;
+      return Response.redirect(target, 301);
+    }
+
     if (url.pathname.startsWith(DOWNLOAD_PREFIX)) {
       return handleDownload(request, env, url.pathname);
     }
-    return env.ASSETS.fetch(request);
+
+    const assetResponse = await env.ASSETS.fetch(request);
+    return withSecurityHeaders(assetResponse, url.pathname);
   },
 };

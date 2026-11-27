@@ -149,8 +149,17 @@ def main() -> int:
     if (WEBSITE_DIR / "releases-data.js").exists():
         errors.append("website/releases-data.js should be removed (releases.json is single source)")
     app_js = WEBSITE_DIR / "app.js"
-    if app_js.is_file() and "FALLBACK_RELEASES" in app_js.read_text(encoding="utf-8"):
-        errors.append("website/app.js still contains FALLBACK_RELEASES")
+    if app_js.is_file():
+        app_text = app_js.read_text(encoding="utf-8")
+        if "FALLBACK_RELEASES" in app_text:
+            errors.append("website/app.js still contains FALLBACK_RELEASES")
+        app_code = re.sub(r"/\*.*?\*/", "", app_text, flags=re.DOTALL)
+        if re.search(r"\b(?:new\s+Function|Function|eval)\s*\(", app_code):
+            errors.append("website/app.js must not use Function() or eval() under strict CSP")
+
+    for required_file in ("_headers", "robots.txt", "sitemap.xml", "404.html", "theme-init.js", "shuangpin.json"):
+        if not (WEBSITE_DIR / required_file).is_file():
+            errors.append(f"Missing required website file: website/{required_file}")
 
     # Optional checks once Batch B/C files exist
     screens_dir = WEBSITE_DIR / "assets" / "screens"

@@ -32,19 +32,53 @@
     }
   }
 
-  // ---------- Theme Toggle ----------
+  // ---------- Theme Toggle & OS Change Sync ----------
   const rootEl = document.documentElement;
-  const savedTheme = localStorage.getItem("zhuo-theme");
-  if (savedTheme === "dark" || savedTheme === "light") {
-    rootEl.setAttribute("data-theme", savedTheme);
-  } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
-    rootEl.setAttribute("data-theme", "dark");
+  const themeBtn = document.getElementById("theme-toggle");
+  const colorSchemeQuery = window.matchMedia
+    ? window.matchMedia("(prefers-color-scheme: dark)")
+    : null;
+
+  function applyTheme(theme, persist) {
+    rootEl.setAttribute("data-theme", theme);
+    if (themeBtn) {
+      themeBtn.setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
+    }
+    if (persist) {
+      try {
+        localStorage.setItem("zhuo-theme", theme);
+      } catch {
+        /* ignore storage restrictions */
+      }
+    }
   }
 
-  document.getElementById("theme-toggle")?.addEventListener("click", () => {
+  let savedTheme = null;
+  try {
+    savedTheme = localStorage.getItem("zhuo-theme");
+  } catch {
+    savedTheme = null;
+  }
+
+  if (savedTheme === "dark" || savedTheme === "light") {
+    applyTheme(savedTheme, false);
+  } else {
+    applyTheme(colorSchemeQuery && colorSchemeQuery.matches ? "dark" : "light", false);
+  }
+
+  colorSchemeQuery?.addEventListener("change", (ev) => {
+    try {
+      const manual = localStorage.getItem("zhuo-theme");
+      if (manual === "dark" || manual === "light") return;
+    } catch {
+      /* ignore */
+    }
+    applyTheme(ev.matches ? "dark" : "light", false);
+  });
+
+  themeBtn?.addEventListener("click", () => {
     const next = rootEl.getAttribute("data-theme") === "dark" ? "light" : "dark";
-    rootEl.setAttribute("data-theme", next);
-    localStorage.setItem("zhuo-theme", next);
+    applyTheme(next, true);
   });
 
   // ---------- OS Detection & Releases Binding ----------
@@ -293,8 +327,14 @@
     const heroSub = document.getElementById("hero-cta-sub");
     const headerCta = document.getElementById("header-cta");
 
-    const iosReady = p.ios?.status === "available" && typeof p.ios?.storeUrl === "string" && p.ios.storeUrl.startsWith("https://");
-    const hmReady = p.harmonyos?.status === "available" && typeof p.harmonyos?.storeUrl === "string" && p.harmonyos.storeUrl.startsWith("https://");
+    const iosReady =
+      p.ios?.status === "available" &&
+      typeof p.ios?.storeUrl === "string" &&
+      p.ios.storeUrl.startsWith("https://");
+    const hmReady =
+      p.harmonyos?.status === "available" &&
+      typeof p.harmonyos?.storeUrl === "string" &&
+      p.harmonyos.storeUrl.startsWith("https://");
 
     const ctaMap = {
       macos: {
@@ -385,14 +425,23 @@
     }
   }
 
-  fetch("./releases.json")
-    .then((r) => (r.ok ? r.json() : null))
-    .then((json) => {
-      if (json) applyReleases(json);
-    })
-    .catch(() => {
-      /* Static HTML already hydrated by sync_website_releases.py */
-    });
+  if (document.getElementById("download")) {
+    const hydrateReleases = () => {
+      fetch("./releases.json")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json) => {
+          if (json) applyReleases(json);
+        })
+        .catch(() => {
+          /* Static HTML already hydrated by sync_website_releases.py */
+        });
+    };
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(hydrateReleases, { timeout: 800 });
+    } else {
+      setTimeout(hydrateReleases, 0);
+    }
+  }
 
   // Global copy delegation
   document.addEventListener("click", (ev) => {
@@ -706,24 +755,113 @@
     return res;
   }
 
+  /**
+   * Recursive-descent arithmetic parser supporting +, -, *, /, unary +/-,
+   * parentheses, and decimals (strict-CSP safe without dynamic code execution).
+   */
   function safeEvalArithmetic(expr) {
-    if (!/^[0-9+\-*/().\s]+$/.test(expr)) return null;
-    try {
-      const out = Function(`"use strict"; return (${expr});`)();
-      if (typeof out === "number" && Number.isFinite(out)) {
-        return Number.isInteger(out) ? String(out) : String(Number(out.toFixed(6)));
-      }
-    } catch {
-      return null;
+    if (!expr || expr.length > 64 || !/^[0-9+\-*/().\s]+$/.test(expr)) return null;
+    let pos = 0;
+    const len = expr.length;
+    const MAX_DEPTH = 16;
+
+    function skipWs() {
+      while (pos < len && /\s/.test(expr[pos])) pos++;
     }
-    return null;
+
+    function parseExpr(depth) {
+      if (depth > MAX_DEPTH) return NaN;
+      let val = parseTerm(depth + 1);
+      if (!Number.isFinite(val)) return NaN;
+      while (true) {
+        skipWs();
+        if (pos >= len) break;
+        const op = expr[pos];
+        if (op === "+" || op === "-") {
+          pos++;
+          const rhs = parseTerm(depth + 1);
+          if (!Number.isFinite(rhs)) return NaN;
+          val = op === "+" ? val + rhs : val - rhs;
+        } else {
+          break;
+        }
+      }
+      return val;
+    }
+
+    function parseTerm(depth) {
+      if (depth > MAX_DEPTH) return NaN;
+      let val = parseFactor(depth + 1);
+      if (!Number.isFinite(val)) return NaN;
+      while (true) {
+        skipWs();
+        if (pos >= len) break;
+        const op = expr[pos];
+        if (op === "*" || op === "/") {
+          pos++;
+          const rhs = parseFactor(depth + 1);
+          if (!Number.isFinite(rhs)) return NaN;
+          if (op === "/") {
+            if (rhs === 0) return NaN;
+            val = val / rhs;
+          } else {
+            val = val * rhs;
+          }
+        } else {
+          break;
+        }
+      }
+      return val;
+    }
+
+    function parseFactor(depth) {
+      if (depth > MAX_DEPTH) return NaN;
+      skipWs();
+      if (pos >= len) return NaN;
+      const ch = expr[pos];
+      if (ch === "+" || ch === "-") {
+        pos++;
+        const inner = parseFactor(depth + 1);
+        return ch === "-" ? -inner : inner;
+      }
+      if (ch === "(") {
+        pos++;
+        const inner = parseExpr(depth + 1);
+        skipWs();
+        if (expr[pos] !== ")") return NaN;
+        pos++;
+        return inner;
+      }
+      const start = pos;
+      let dots = 0;
+      let digits = 0;
+      while (pos < len) {
+        const c = expr[pos];
+        if (c >= "0" && c <= "9") {
+          digits++;
+          pos++;
+        } else if (c === ".") {
+          dots++;
+          if (dots > 1) return NaN;
+          pos++;
+        } else {
+          break;
+        }
+      }
+      if (digits === 0) return NaN;
+      return Number(expr.slice(start, pos));
+    }
+
+    const out = parseExpr(0);
+    skipWs();
+    if (pos !== len || !Number.isFinite(out)) return null;
+    return Number.isInteger(out) ? String(out) : String(Number(out.toFixed(6)));
   }
 
   function getCandidateLookup(raw) {
     if (!raw) return { items: [], isMiss: false };
     const lower = raw.toLowerCase();
 
-    // Dynamic date/time macros
     const now = new Date();
     const pad = (n) => String(n).padStart(2, "0");
     const dateDash = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
@@ -761,7 +899,6 @@
       };
     }
 
-    // v-mode
     if (lower.startsWith("v") && raw.length > 1) {
       const body = raw.slice(1);
       const list = [];
@@ -784,7 +921,6 @@
       };
     }
 
-    // Prefix matching fallback
     const prefixHits = [];
     for (const [k, items] of Object.entries(LEXICON)) {
       if (k.startsWith(lower)) {
@@ -865,15 +1001,19 @@
   }
 
   function renderSandbox() {
+    if (!sandboxEl || !committedEl || !preeditEl || !panelEl || !candListEl) return;
     committedEl.textContent = imeState.committed;
     preeditEl.textContent = imeState.preedit;
-    hudTextEl.textContent = imeState.isEnglish ? "英" : "中";
-    hudEl.classList.toggle("is-en", imeState.isEnglish);
+    if (hudTextEl) hudTextEl.textContent = imeState.isEnglish ? "英" : "中";
+    if (hudEl) {
+      hudEl.classList.toggle("is-en", imeState.isEnglish);
+      hudEl.setAttribute("aria-pressed", imeState.isEnglish ? "true" : "false");
+    }
     if (imeNoticeEl) {
       imeNoticeEl.hidden = !imeState.isComposing;
     }
 
-    if (sandboxEl && !imeState.isComposing && sandboxEl.value !== imeState.preedit) {
+    if (!imeState.isComposing && sandboxEl.value !== imeState.preedit) {
       sandboxEl.value = imeState.preedit;
     }
 
@@ -884,7 +1024,7 @@
     }
 
     panelEl.style.display = "block";
-    candPreeditEl.textContent = imeState.preedit;
+    if (candPreeditEl) candPreeditEl.textContent = imeState.preedit;
     if (candPageHintEl) {
       candPageHintEl.textContent =
         totalPages > 1
@@ -898,7 +1038,9 @@
     candListEl.replaceChildren();
     pageItems.forEach((c, idx) => {
       const li = document.createElement("li");
-      li.className = "cand-item" + (idx === imeState.selectedIdx ? " is-selected" : "");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cand-item" + (idx === imeState.selectedIdx ? " is-selected" : "");
 
       const idxSpan = document.createElement("span");
       idxSpan.className = "cand-index";
@@ -911,12 +1053,13 @@
       hintSpan.className = "cand-hint";
       hintSpan.textContent = c.hint;
 
-      li.append(idxSpan, textSpan, hintSpan);
-      li.addEventListener("click", (e) => {
+      btn.append(idxSpan, textSpan, hintSpan);
+      btn.addEventListener("click", (e) => {
         e.stopPropagation();
         commitCandidate(idx);
-        sandboxEl?.focus();
+        sandboxEl.focus();
       });
+      li.appendChild(btn);
       candListEl.appendChild(li);
     });
   }
@@ -1032,7 +1175,6 @@
       return;
     }
 
-    // Smart numeric punctuation in Chinese mode
     if (!imeState.preedit && (ev.key === "." || ev.key === ":")) {
       const prevChar = imeState.committed.slice(-1);
       ev.preventDefault();
@@ -1108,73 +1250,103 @@
     sandboxEl?.focus();
   });
 
-  document.querySelectorAll("[data-orientation]").forEach((btn) => {
+  const orientationButtons = Array.from(document.querySelectorAll("[data-orientation]"));
+  orientationButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll("[data-orientation]").forEach((b) => b.classList.remove("is-active"));
-      btn.classList.add("is-active");
-      panelEl.classList.toggle("is-vertical", btn.dataset.orientation === "vertical");
-      panelEl.classList.toggle("is-horizontal", btn.dataset.orientation !== "vertical");
+      orientationButtons.forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      if (panelEl) {
+        panelEl.classList.toggle("is-vertical", btn.dataset.orientation === "vertical");
+        panelEl.classList.toggle("is-horizontal", btn.dataset.orientation !== "vertical");
+      }
     });
   });
 
-  document.querySelectorAll("[data-cand-theme]").forEach((btn) => {
+  const candThemeButtons = Array.from(document.querySelectorAll("[data-cand-theme]"));
+  candThemeButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll("[data-cand-theme]").forEach((b) => b.classList.remove("is-active"));
-      btn.classList.add("is-active");
-      panelEl.classList.remove("is-glass", "is-dark", "is-paper", "is-cobalt");
-      panelEl.classList.add(`is-${btn.dataset.candTheme}`);
+      candThemeButtons.forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      if (panelEl) {
+        panelEl.classList.remove("is-glass", "is-dark", "is-paper", "is-cobalt");
+        panelEl.classList.add(`is-${btn.dataset.candTheme}`);
+      }
     });
   });
 
   renderSandbox();
 
-  // ---------- Shuangpin 5-Schema Keymap Viewer ----------
-  const KB_ROWS = [
+  // ---------- Accessible Tablist Helper ----------
+  function initTablist(tabSelector, onActivate) {
+    const tabs = Array.from(document.querySelectorAll(tabSelector));
+    if (tabs.length === 0) return;
+
+    function activate(tab, moveFocus) {
+      tabs.forEach((t) => {
+        const isCurrent = t === tab;
+        t.classList.toggle("is-active", isCurrent);
+        t.setAttribute("aria-selected", isCurrent ? "true" : "false");
+        t.setAttribute("tabindex", isCurrent ? "0" : "-1");
+      });
+      if (moveFocus) tab.focus();
+      onActivate(tab);
+    }
+
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener("click", () => activate(tab, false));
+      tab.addEventListener("keydown", (ev) => {
+        let nextIdx = null;
+        if (ev.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+        else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (ev.key === "Home") nextIdx = 0;
+        else if (ev.key === "End") nextIdx = tabs.length - 1;
+        if (nextIdx !== null) {
+          ev.preventDefault();
+          activate(tabs[nextIdx], true);
+        }
+      });
+    });
+  }
+
+  // ---------- Shuangpin 5-Schema Keymap Viewer (from ./shuangpin.json) ----------
+  const KB_ROW_KEYS = [
     ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
     ["A", "S", "D", "F", "G", "H", "J", "K", "L", ";"],
     ["Z", "X", "C", "V", "B", "N", "M"],
   ];
 
-  const SCHEMAS = {
-    xiaohe: {
-      Q: ["", "iu"], W: ["", "ei"], E: ["", "e"], R: ["", "uan/van"], T: ["", "ue/ve"], Y: ["", "un/vn"], U: ["sh", "u"], I: ["ch", "i"], O: ["", "o/uo"], P: ["", "ie"],
-      A: ["", "a"], S: ["", "ong/iong"], D: ["", "ai"], F: ["", "en"], G: ["", "eng"], H: ["", "ang"], J: ["", "an"], K: ["", "ing/uai"], L: ["", "iang/uang"], ";": ["", "—"],
-      Z: ["", "ou"], X: ["", "ia/ua"], C: ["", "ao"], V: ["zh", "v/ui"], B: ["", "in"], N: ["", "iao"], M: ["", "ian"],
-    },
-    ziranma: {
-      Q: ["", "iu"], W: ["", "ia/ua"], E: ["", "e"], R: ["", "uan/van"], T: ["", "ue/ve"], Y: ["", "ing/uai"], U: ["sh", "u"], I: ["ch", "i"], O: ["", "o/uo"], P: ["", "un/vn"],
-      A: ["", "a"], S: ["", "ong/iong"], D: ["", "iang/uang"], F: ["", "en"], G: ["", "eng"], H: ["", "ang"], J: ["", "an"], K: ["", "ao"], L: ["", "ai"], ";": ["", "—"],
-      Z: ["", "ei"], X: ["", "ie"], C: ["", "iao"], V: ["zh", "v/ui"], B: ["", "ou"], N: ["", "in"], M: ["", "ian"],
-    },
-    sogou: {
-      Q: ["", "iu"], W: ["", "ia/ua"], E: ["", "e"], R: ["", "uan/van"], T: ["", "ue/ve"], Y: ["", "uai/v"], U: ["sh", "u"], I: ["ch", "i"], O: ["", "o/uo"], P: ["", "un/vn"],
-      A: ["", "a"], S: ["", "ong/iong"], D: ["", "iang/uang"], F: ["", "en"], G: ["", "eng"], H: ["", "ang"], J: ["", "an"], K: ["", "ao"], L: ["", "ai"], ";": ["", "ing"],
-      Z: ["", "ei"], X: ["", "ie"], C: ["", "iao"], V: ["zh", "v/ui"], B: ["", "ou"], N: ["", "in"], M: ["", "ian"],
-    },
-    microsoft: {
-      Q: ["", "iu"], W: ["", "ia/ua"], E: ["", "e"], R: ["", "uan/van"], T: ["", "ue/ve"], Y: ["", "v/uai"], U: ["sh", "u"], I: ["ch", "i"], O: ["", "o/uo"], P: ["", "un/vn"],
-      A: ["", "a"], S: ["", "ong/iong"], D: ["", "iang/uang"], F: ["", "en"], G: ["", "eng"], H: ["", "ang"], J: ["", "an"], K: ["", "ao"], L: ["", "ai"], ";": ["", "ing"],
-      Z: ["", "ei"], X: ["", "ie"], C: ["", "iao"], V: ["zh", "ui/ue/ve"], B: ["", "ou"], N: ["", "in"], M: ["", "ian"],
-    },
-    zhinengabc: {
-      Q: ["", "ei"], W: ["", "ian"], E: ["ch", "e"], R: ["", "iu/er"], T: ["", "iang/uang"], Y: ["", "ing"], U: ["", "u"], I: ["", "i"], O: ["", "o/uo"], P: ["", "uan/van"],
-      A: ["zh", "a"], S: ["", "ong/iong"], D: ["", "ia/ua"], F: ["", "en"], G: ["", "eng"], H: ["", "ang"], J: ["", "an"], K: ["", "ao"], L: ["", "ai"], ";": ["", "—"],
-      Z: ["", "iao"], X: ["", "ie"], C: ["", "in/uai"], V: ["sh", "v/ve/ue"], B: ["", "ou"], N: ["", "un/vn"], M: ["", "ui/ue/ve"],
-    },
-  };
+  let shuangpinLayouts = null;
+  let activeSchema = "xiaohe";
 
   function renderKeyboard(schemaKey) {
+    activeSchema = schemaKey;
     const stage = document.getElementById("keyboard-stage");
-    const map = SCHEMAS[schemaKey] || SCHEMAS.xiaohe;
+    const zeroRuleEl = document.getElementById("shuangpin-zero-rule");
     if (!stage) return;
+
+    if (!shuangpinLayouts || !shuangpinLayouts[schemaKey]) {
+      stage.textContent = "双拼键位数据加载中…";
+      return;
+    }
+
+    const schemaData = shuangpinLayouts[schemaKey];
+    const keyMap = new Map();
+    (schemaData.keys || []).forEach((k) => keyMap.set(k.key, k));
+
     stage.replaceChildren();
-    KB_ROWS.forEach((row) => {
+    KB_ROW_KEYS.forEach((row) => {
       const rowEl = document.createElement("div");
       rowEl.className = "kb-row";
       row.forEach((letter) => {
-        const [initial, finals] = map[letter] || ["", ""];
+        const info = keyMap.get(letter) || { key: letter, initial: "", finals: [], enabled: true };
         const keyEl = document.createElement("div");
-        keyEl.className = "keycap";
+        keyEl.className = "keycap" + (info.enabled ? "" : " is-unused");
 
         const letterEl = document.createElement("span");
         letterEl.className = "keycap-letter";
@@ -1182,37 +1354,59 @@
 
         const initEl = document.createElement("span");
         initEl.className = "keycap-initial";
-        initEl.textContent = initial || "\u00a0";
+        initEl.textContent = info.initial || "\u00a0";
 
         const finalsEl = document.createElement("span");
         finalsEl.className = "keycap-finals";
-        finalsEl.textContent = finals;
+        finalsEl.textContent = info.enabled
+          ? (info.finals && info.finals.length > 0 ? info.finals.join("/") : "—")
+          : "不使用";
 
         keyEl.append(letterEl, initEl, finalsEl);
         rowEl.appendChild(keyEl);
       });
       stage.appendChild(rowEl);
     });
+
+    if (zeroRuleEl) {
+      zeroRuleEl.textContent = schemaData.zeroInitialRule || "";
+    }
   }
 
-  document.querySelectorAll(".schema-tab").forEach((tab) => {
-    tab.addEventListener("click", () => {
-      document.querySelectorAll(".schema-tab").forEach((t) => t.classList.remove("is-active"));
-      tab.classList.add("is-active");
+  if (document.getElementById("keyboard-stage")) {
+    initTablist(".schema-tab", (tab) => {
+      document.getElementById("keyboard-stage")?.setAttribute("aria-labelledby", tab.id);
       renderKeyboard(tab.dataset.schema);
     });
-  });
-  renderKeyboard("xiaohe");
+
+    const loadShuangpin = () => {
+      fetch("./shuangpin.json")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json) => {
+          if (json && json.schemas) {
+            shuangpinLayouts = json.schemas;
+            renderKeyboard(activeSchema);
+          }
+        })
+        .catch(() => {
+          const stage = document.getElementById("keyboard-stage");
+          if (stage) stage.textContent = "未能加载双拼键位表，请通过 HTTP 服务访问本页。";
+        });
+    };
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(loadShuangpin, { timeout: 600 });
+    } else {
+      setTimeout(loadShuangpin, 0);
+    }
+  }
 
   // ---------- Setup Guide Tabs ----------
-  document.querySelectorAll(".guide-tab").forEach((tab) => {
-    tab.addEventListener("click", () => {
-      const target = tab.dataset.guide;
-      document.querySelectorAll(".guide-tab").forEach((t) => t.classList.remove("is-active"));
-      tab.classList.add("is-active");
-      document.querySelectorAll("[data-guide-panel]").forEach((panel) => {
-        panel.classList.toggle("is-active", panel.dataset.guidePanel === target);
-      });
+  initTablist(".guide-tab", (tab) => {
+    const target = tab.dataset.guide;
+    document.querySelectorAll("[data-guide-panel]").forEach((panel) => {
+      const isMatch = panel.dataset.guidePanel === target;
+      panel.classList.toggle("is-active", isMatch);
+      panel.hidden = !isMatch;
     });
   });
 })();

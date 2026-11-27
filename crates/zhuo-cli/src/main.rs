@@ -14,7 +14,7 @@ use zhuo_dict::{
     parse_scel_bytes, parse_sogou_userdict_words, parse_tsv_entries, DictBuilder, RawWordEntry,
     SystemDict, UserLexicon, DEFAULT_MAX_CHARS, DEFAULT_MIN_CHARS,
 };
-use zhuo_pinyin::{lookup_syllable, SyllableId};
+use zhuo_pinyin::{export_shuangpin_layouts, lookup_syllable, SyllableId};
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -28,6 +28,7 @@ fn main() {
         "build-bigrams" => cmd_build_bigrams(&args[1..]),
         "import-scel" => cmd_import_scel(&args[1..]),
         "import-sogou-udict" => cmd_import_sogou_udict(&args[1..]),
+        "export-shuangpin-json" => cmd_export_shuangpin_json(&args[1..]),
         "query" => cmd_query(&args[1..]),
         "eval" => cmd_eval(&args[1..]),
         _ => {
@@ -41,8 +42,9 @@ fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  zhuo-cli build-dict --out <system.zdict> [--rime <file> ...] [--tsv <file> ...] [--corpus-unigrams <file> ...] [--bigrams <file> ...] [--s2t-chars <file> ...] [--s2t-phrases <file> ...]");
     eprintln!("  zhuo-cli build-bigrams --dict <system.zdict> --corpus <file[:weight]> [--corpus <file[:weight]> ...] --out <bigrams.tsv> [--out-unigrams <unigrams.tsv>] [--top <n>] [--min-count <n>]");
-    eprintln!("  zhuo-cli import-scel <input.scel> [--out-tsv <out.tsv>]");
+    eprintln!("  zhuo-cli import-scel <input.scel> [--out-tsv <out.tsv>] [--user-lexicon <dir>]");
     eprintln!("  zhuo-cli import-sogou-udict <input.bin> --dict <system.zdict> [--out-tsv <out.tsv>] [--user-lexicon <dir>] [--min-chars <n>] [--max-chars <n>] [--weight <n>]");
+    eprintln!("  zhuo-cli export-shuangpin-json [--out <out.json>]");
     eprintln!("  zhuo-cli query --dict <system.zdict> [--user-lexicon <dir>] <pinyin>");
     eprintln!("  zhuo-cli eval --dict <system.zdict> [--corpus <file> ...] [--json <out.json>] [--max-misses <n>] [--quiet-misses]");
 }
@@ -2266,5 +2268,51 @@ fn cmd_eval(args: &[String]) {
         let text = serde_json::to_string_pretty(&payload).expect("serialize eval json");
         fs::write(&out_path, text).expect("write eval json");
         println!("\n[eval] wrote JSON report to {}", out_path.display());
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShuangpinExportJson {
+    schemas: std::collections::BTreeMap<String, zhuo_pinyin::ShuangpinSchemaLayout>,
+}
+
+fn cmd_export_shuangpin_json(args: &[String]) {
+    let mut out_path: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let next = args.get(i + 1);
+        match (flag, next) {
+            ("--out", Some(v)) => {
+                out_path = Some(PathBuf::from(v));
+                i += 2;
+            }
+            (f, _) => {
+                eprintln!("Unknown or incomplete flag for export-shuangpin-json: {f}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let mut schemas = std::collections::BTreeMap::new();
+    for layout in export_shuangpin_layouts() {
+        schemas.insert(layout.id.clone(), layout);
+    }
+    let payload = ShuangpinExportJson { schemas };
+    let json = serde_json::to_string_pretty(&payload).expect("serialize shuangpin layouts");
+
+    if let Some(path) = out_path {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent dir");
+        }
+        fs::write(&path, format!("{json}\n")).expect("write shuangpin json");
+        println!(
+            "[export-shuangpin-json] wrote {} schemas to {}",
+            payload.schemas.len(),
+            path.display()
+        );
+    } else {
+        println!("{json}");
     }
 }

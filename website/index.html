@@ -5,18 +5,57 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>卓输入法（ZhuoInput）— 纯粹、极速、隐私优先的本地拼音输入法</title>
   <meta name="description" content="卓输入法（ZhuoInput）是一款零广告、零联网、零推送的全平台本地拼音输入法：完整承接搜狗打字肌肉记忆，支持 macOS、Windows、Android 直接下载，iOS 与 HarmonyOS NEXT 即将上架。">
+  <link rel="canonical" href="https://zhuoinput.youdroid.top/">
+  <meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+  <meta property="og:site_name" content="卓输入法 ZhuoInput">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://zhuoinput.youdroid.top/">
   <meta property="og:title" content="卓输入法（ZhuoInput）v0.2.0 — 纯粹、极速、隐私优先的本地拼音输入法">
   <meta property="og:description" content="56.6 万本地词库、逐键响应低于 1 ms、5 种双拼、搜狗词库迁移与仿微信本地截图。支持 macOS / Windows / Android（iOS / 鸿蒙即将上架）。">
-  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://zhuoinput.youdroid.top/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="卓输入法（ZhuoInput）v0.2.0 — 纯粹、极速、隐私优先的本地拼音输入法">
+  <meta name="twitter:description" content="56.6 万本地词库、逐键响应低于 1 ms、5 种双拼、搜狗词库迁移与仿微信本地截图。">
+  <meta name="twitter:image" content="https://zhuoinput.youdroid.top/assets/og.png">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png">
+  <script src="./theme-init.js?v=0.2.0"></script>
   <link rel="stylesheet" href="./styles.css?v=0.2.0">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "卓输入法 (ZhuoInput)",
+    "applicationCategory": "UtilitiesApplication",
+    "operatingSystem": "macOS 14+, Windows 10/11, Android 7.0+",
+    "softwareVersion": "0.2.0",
+    "url": "https://zhuoinput.youdroid.top/",
+    "downloadUrl": "https://zhuoinput.youdroid.top/#download",
+    "screenshot": "https://zhuoinput.youdroid.top/assets/og.png",
+    "description": "零广告、零联网、零推送的本地拼音输入法，支持全拼、五种双拼、搜狗词库迁移与仿微信本地截图。",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "CNY"
+    },
+    "author": {
+      "@type": "Person",
+      "name": "youdroid"
+    }
+  }
+  </script>
 </head>
 <body>
   <div class="page-grain" aria-hidden="true"></div>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
 
   <header class="site-header" id="top">
     <div class="container header-inner">
-      <a class="brand" href="#top" aria-label="卓输入法首页">
+      <a class="brand" href="#top">
         <img class="brand-logo" src="./assets/logo.svg" alt="卓输入法图标" width="32" height="32">
         <span class="brand-text">
           <span class="brand-name">卓输入法</span>
@@ -35,7 +74,7 @@
       </nav>
 
       <div class="header-actions">
-        <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换浅色或深色主题" title="切换深浅主题">
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换浅色或深色主题" aria-pressed="false" title="切换深浅主题">
           <span class="theme-icon-light" aria-hidden="true">☀</span>
           <span class="theme-icon-dark" aria-hidden="true">☾</span>
         </button>
@@ -44,7 +83,7 @@
     </div>
   </header>
 
-  <main>
+  <main id="main-content">
     <!-- 1. Hero + Interactive Sandbox -->
     <section class="hero" id="sandbox">
       <div class="container hero-grid">
@@ -107,23 +146,23 @@
               <span></span><span></span><span></span>
             </div>
             <div class="chrome-title">交互演示（内置示例词，完整词库请下载体验）</div>
-            <div class="chrome-controls">
-              <button class="chip-btn is-active" type="button" data-orientation="horizontal">横排</button>
-              <button class="chip-btn" type="button" data-orientation="vertical">竖排</button>
+            <div class="chrome-controls" role="group" aria-label="候选窗排布方向">
+              <button class="chip-btn is-active" type="button" data-orientation="horizontal" aria-pressed="true">横排</button>
+              <button class="chip-btn" type="button" data-orientation="vertical" aria-pressed="false">竖排</button>
             </div>
           </div>
 
           <div class="sandbox-toolbar">
             <div class="theme-pills" role="group" aria-label="候选窗皮肤主题">
-              <button class="theme-pill is-active" type="button" data-cand-theme="glass">清透毛玻璃</button>
-              <button class="theme-pill" type="button" data-cand-theme="dark">深邃暗夜</button>
-              <button class="theme-pill" type="button" data-cand-theme="paper">温润宣纸</button>
-              <button class="theme-pill" type="button" data-cand-theme="cobalt">经典蓝白</button>
+              <button class="theme-pill is-active" type="button" data-cand-theme="glass" aria-pressed="true">清透毛玻璃</button>
+              <button class="theme-pill" type="button" data-cand-theme="dark" aria-pressed="false">深邃暗夜</button>
+              <button class="theme-pill" type="button" data-cand-theme="paper" aria-pressed="false">温润宣纸</button>
+              <button class="theme-pill" type="button" data-cand-theme="cobalt" aria-pressed="false">经典蓝白</button>
             </div>
-            <div class="hud-badge" id="ime-mode-hud" title="点击或裸按 Shift 切换中/英文">
-              <span class="hud-dot"></span>
+            <button class="hud-badge" id="ime-mode-hud" type="button" aria-label="切换中英文输入状态" aria-pressed="false" title="点击或裸按 Shift 切换中/英文">
+              <span class="hud-dot" aria-hidden="true"></span>
               <span id="ime-mode-text">中</span>
-            </div>
+            </button>
           </div>
 
           <div class="sandbox-editor">
@@ -190,7 +229,7 @@
               <p>彻底移除皮肤商城、新闻推送、AI 侧边栏与键盘行为统计。每一次输入和个人词频学习都在本地完成，iOS 扩展甚至不申请联网权限，Mac 端也无需开启辅助功能权限。</p>
             </div>
             <figure class="pillar-figure">
-              <img src="./assets/screens/macos-cand-glass.webp" alt="卓输入法 macOS 清透毛玻璃候选条实拍" width="1120" height="300" loading="lazy">
+              <img src="./assets/screens/macos-cand-glass.webp" alt="卓输入法 macOS 清透毛玻璃候选条实拍" width="760" height="203" loading="lazy">
               <figcaption>macOS 原生清透毛玻璃候选条</figcaption>
             </figure>
           </article>
@@ -202,7 +241,7 @@
               <p>裸按 <code>Shift</code> 切换中英文、终端与编辑器自动切英文、<code>3.14</code> 与 <code>14:30</code> 智能识别、<code>v</code> 模式算术与大写金额、<code>rq</code> 日期宏、仿微信截图（<code>⌃⌥A</code>），还可在图形设置里直接导入搜狗细胞词库。</p>
             </div>
             <figure class="pillar-figure">
-              <img src="./assets/screens/macos-prefs.webp" alt="卓输入法 macOS 偏好设置词库与迁移界面实拍" width="1560" height="1144" loading="lazy">
+              <img src="./assets/screens/macos-prefs.webp" alt="卓输入法 macOS 偏好设置词库与迁移界面实拍" width="960" height="704" loading="lazy">
               <figcaption>macOS 偏好设置 · 一键导入与导出词库</figcaption>
             </figure>
           </article>
@@ -235,19 +274,19 @@
 
         <div class="skins-strip">
           <figure class="skin-shot">
-            <img src="./assets/screens/macos-cand-glass.webp" alt="候选窗皮肤实拍：清透毛玻璃" width="1120" height="300" loading="lazy">
+            <img src="./assets/screens/macos-cand-glass.webp" alt="候选窗皮肤实拍：清透毛玻璃" width="760" height="203" loading="lazy">
             <figcaption>清透毛玻璃（macOS）</figcaption>
           </figure>
           <figure class="skin-shot">
-            <img src="./assets/screens/macos-cand-blue.webp" alt="候选窗皮肤实拍：经典蓝白" width="1120" height="300" loading="lazy">
+            <img src="./assets/screens/macos-cand-blue.webp" alt="候选窗皮肤实拍：经典蓝白" width="760" height="203" loading="lazy">
             <figcaption>经典蓝白（macOS）</figcaption>
           </figure>
           <figure class="skin-shot">
-            <img src="./assets/screens/macos-cand-dark.webp" alt="候选窗皮肤实拍：深邃暗夜" width="1120" height="300" loading="lazy">
+            <img src="./assets/screens/macos-cand-dark.webp" alt="候选窗皮肤实拍：深邃暗夜" width="760" height="203" loading="lazy">
             <figcaption>深邃暗夜（macOS）</figcaption>
           </figure>
           <figure class="skin-shot">
-            <img src="./assets/screens/macos-cand-paper.webp" alt="候选窗皮肤实拍：温润宣纸" width="1120" height="300" loading="lazy">
+            <img src="./assets/screens/macos-cand-paper.webp" alt="候选窗皮肤实拍：温润宣纸" width="760" height="203" loading="lazy">
             <figcaption>温润宣纸（macOS）</figcaption>
           </figure>
         </div>
@@ -358,7 +397,7 @@
           <article class="download-card is-desktop" data-platform="macos">
             <div class="card-top">
               <div class="platform-badge">
-                <span class="os-glyph" aria-hidden="true">⌘</span>
+                <span class="os-glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z"/></svg></span>
                 <div>
                   <h3>macOS</h3>
                   <p class="os-req" id="mac-meta">仅支持 Apple Silicon（M1 及更新）· macOS 14.0+</p>
@@ -392,7 +431,7 @@
           <article class="download-card is-desktop" data-platform="windows">
             <div class="card-top">
               <div class="platform-badge">
-                <span class="os-glyph" aria-hidden="true">⊞</span>
+                <span class="os-glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.548l7.362-1.004v7.087H3V5.548zm8.308-1.137L21 3v8.631h-9.692V4.411zM3 12.63h7.362v7.087L3 18.714V12.63zm8.308 0H21V21l-9.692-1.369V12.63z"/></svg></span>
                 <div>
                   <h3>Windows 10 / 11</h3>
                   <p class="os-req" id="win-meta">x64 / ARM64（兼容 32 位应用）· 免额外运行库</p>
@@ -430,7 +469,7 @@
           <article class="download-card is-mobile" data-platform="android">
             <div class="card-top">
               <div class="platform-badge">
-                <span class="os-glyph" aria-hidden="true">◈</span>
+                <span class="os-glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M17.523 15.341a1.028 1.028 0 1 1 0-2.055 1.028 1.028 0 0 1 0 2.055m-11.046 0a1.028 1.028 0 1 1 0-2.055 1.028 1.028 0 0 1 0 2.055m11.405-6.02 1.997-3.46a.416.416 0 0 0-.152-.567.416.416 0 0 0-.568.152l-2.022 3.503C15.59 8.244 13.853 7.85 12 7.85s-3.59.394-5.137 1.099L4.841 5.446a.416.416 0 0 0-.568-.152.416.416 0 0 0-.152.567l1.997 3.46C2.688 11.186.343 14.658 0 18.761h24c-.344-4.103-2.688-7.575-6.118-9.44"/></svg></span>
                 <div>
                   <h3>Android</h3>
                   <p class="os-req">Android 7.0+ · 兼容主流 64 位机型</p>
@@ -460,7 +499,7 @@
           <article class="download-card is-mobile" data-platform="ios">
             <div class="card-top">
               <div class="platform-badge">
-                <span class="os-glyph" aria-hidden="true"></span>
+                <span class="os-glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z"/></svg></span>
                 <div>
                   <h3>iOS / iPadOS</h3>
                   <p class="os-req">iOS 15.0+ · iPhone &amp; iPad</p>
@@ -489,7 +528,7 @@
           <article class="download-card is-mobile" data-platform="harmonyos">
             <div class="card-top">
               <div class="platform-badge">
-                <span class="os-glyph" aria-hidden="true">◎</span>
+                <span class="os-glyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8.5" r="5"/><path d="M7.5 16.5a5.5 5.5 0 0 0 9 0" stroke-linecap="round"/></svg></span>
                 <div>
                   <h3>HarmonyOS NEXT</h3>
                   <p class="os-req">API 12+ · 手机 / 平板 / 2-in-1</p>
@@ -605,15 +644,16 @@ certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA
             <p class="section-desc">内置小鹤、自然码、搜狗、微软、智能 ABC 五套双拼与 12 组声/韵母模糊音，点击切换实时查看各键位声韵母映射。</p>
           </div>
           <div class="schema-tabs" role="tablist" aria-label="双拼方案切换">
-            <button class="schema-tab is-active" type="button" data-schema="xiaohe">小鹤双拼</button>
-            <button class="schema-tab" type="button" data-schema="ziranma">自然码</button>
-            <button class="schema-tab" type="button" data-schema="sogou">搜狗双拼</button>
-            <button class="schema-tab" type="button" data-schema="microsoft">微软双拼</button>
-            <button class="schema-tab" type="button" data-schema="zhinengabc">智能 ABC</button>
+            <button class="schema-tab is-active" id="tab-schema-xiaohe" type="button" role="tab" aria-selected="true" aria-controls="keyboard-stage" tabindex="0" data-schema="xiaohe">小鹤双拼</button>
+            <button class="schema-tab" id="tab-schema-ziranma" type="button" role="tab" aria-selected="false" aria-controls="keyboard-stage" tabindex="-1" data-schema="ziranma">自然码</button>
+            <button class="schema-tab" id="tab-schema-sogou" type="button" role="tab" aria-selected="false" aria-controls="keyboard-stage" tabindex="-1" data-schema="sogou">搜狗双拼</button>
+            <button class="schema-tab" id="tab-schema-microsoft" type="button" role="tab" aria-selected="false" aria-controls="keyboard-stage" tabindex="-1" data-schema="microsoft">微软双拼</button>
+            <button class="schema-tab" id="tab-schema-zhinengabc" type="button" role="tab" aria-selected="false" aria-controls="keyboard-stage" tabindex="-1" data-schema="zhinengabc">智能 ABC</button>
           </div>
         </div>
 
-        <div class="keyboard-stage" id="keyboard-stage"></div>
+        <div class="keyboard-stage" id="keyboard-stage" role="tabpanel" aria-labelledby="tab-schema-xiaohe"></div>
+        <p class="shuangpin-zero-rule" id="shuangpin-zero-rule"></p>
       </div>
     </section>
 
@@ -626,15 +666,15 @@ certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA
             <h2 class="section-title">三分钟启用、词库迁移与卸载</h2>
           </div>
           <div class="guide-tabs" role="tablist" aria-label="平台安装与迁移指引">
-            <button class="guide-tab is-active" type="button" data-guide="macos">macOS 启用</button>
-            <button class="guide-tab" type="button" data-guide="windows">Windows 启用</button>
-            <button class="guide-tab" type="button" data-guide="mobile">移动端启用</button>
-            <button class="guide-tab" type="button" data-guide="migrate">搜狗词库迁移</button>
-            <button class="guide-tab" type="button" data-guide="uninstall">卸载方式</button>
+            <button class="guide-tab is-active" id="tab-guide-macos" type="button" role="tab" aria-selected="true" aria-controls="panel-guide-macos" tabindex="0" data-guide="macos">macOS 启用</button>
+            <button class="guide-tab" id="tab-guide-windows" type="button" role="tab" aria-selected="false" aria-controls="panel-guide-windows" tabindex="-1" data-guide="windows">Windows 启用</button>
+            <button class="guide-tab" id="tab-guide-mobile" type="button" role="tab" aria-selected="false" aria-controls="panel-guide-mobile" tabindex="-1" data-guide="mobile">移动端启用</button>
+            <button class="guide-tab" id="tab-guide-migrate" type="button" role="tab" aria-selected="false" aria-controls="panel-guide-migrate" tabindex="-1" data-guide="migrate">搜狗词库迁移</button>
+            <button class="guide-tab" id="tab-guide-uninstall" type="button" role="tab" aria-selected="false" aria-controls="panel-guide-uninstall" tabindex="-1" data-guide="uninstall">卸载方式</button>
           </div>
         </div>
 
-        <div class="guide-panel is-active" data-guide-panel="macos">
+        <div class="guide-panel is-active" id="panel-guide-macos" role="tabpanel" aria-labelledby="tab-guide-macos" data-guide-panel="macos">
           <ol class="guide-steps">
             <li>下载 <code data-release="platforms.macos.primary.filename">ZhuoInput-0.2.0-macOS.dmg</code> 或 <code data-release="platforms.macos.secondary.filename">ZhuoInput-0.2.0-macOS.pkg</code>（仅支持 Apple Silicon，macOS 14+）。</li>
             <li>双击 <code>.pkg</code> 安装到当前用户目录 <code>~/Library/Input Methods/ZhuoInput.app</code>（或打开 <code>.dmg</code> 运行「一键安装或更新.command」）。</li>
@@ -647,7 +687,7 @@ certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA
           </details>
         </div>
 
-        <div class="guide-panel" data-guide-panel="windows">
+        <div class="guide-panel" id="panel-guide-windows" role="tabpanel" aria-labelledby="tab-guide-windows" data-guide-panel="windows" hidden>
           <ol class="guide-steps">
             <li>根据系统架构下载 <code data-release="platforms.windows.primary.filename">ZhuoInputSetup-0.2.0-x64.exe</code>（主流 PC）或 <code data-release="platforms.windows.secondary.filename">ZhuoInputSetup-0.2.0-arm64.exe</code>（骁龙笔记本）。</li>
             <li>由于当前预览版尚未购买商业代码签名，若弹出 Windows SmartScreen 提示，点击「<strong>更多信息</strong>」→「<strong>仍要运行</strong>」。</li>
@@ -656,7 +696,7 @@ certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA
           </ol>
         </div>
 
-        <div class="guide-panel" data-guide-panel="mobile">
+        <div class="guide-panel" id="panel-guide-mobile" role="tabpanel" aria-labelledby="tab-guide-mobile" data-guide-panel="mobile" hidden>
           <ol class="guide-steps">
             <li><strong>Android</strong>：下载 <code data-release="platforms.android.primary.filename">ZhuoInput-0.2.0-Android.apk</code>，安装时按系统提示允许浏览器或文件管理器「<strong>安装未知应用</strong>」；安装后在 App 首页点击「系统设置启用卓输入法」，勾选并切换即可。</li>
             <li><strong>iOS / iPadOS</strong>：App Store 版本正在审核筹备中，上架后将在「设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → 卓输入法」启用（无需开启“允许完全访问”）。</li>
@@ -664,7 +704,7 @@ certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA
           </ol>
         </div>
 
-        <div class="guide-panel" data-guide-panel="migrate">
+        <div class="guide-panel" id="panel-guide-migrate" role="tabpanel" aria-labelledby="tab-guide-migrate" data-guide-panel="migrate" hidden>
           <p class="guide-note">
             <strong>无需终端，图形界面即可一键导入：</strong>在搜狗官网下载 <code>.scel</code> 细胞词库，或在搜狗输入法设置中将个人词库导出为纯文本 <code>.txt</code> / <code>.tsv</code>（Rime 用户可直接用 <code>.dict.yaml</code>），随后按平台直接导入：
           </p>
@@ -701,7 +741,7 @@ certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA
           </details>
         </div>
 
-        <div class="guide-panel" data-guide-panel="uninstall">
+        <div class="guide-panel" id="panel-guide-uninstall" role="tabpanel" aria-labelledby="tab-guide-uninstall" data-guide-panel="uninstall" hidden>
           <ol class="guide-steps">
             <li><strong>macOS</strong>：打开下载的 <code>.dmg</code> 磁盘映像，双击运行其中的「<code>卸载卓输入法.command</code>」即可移除 <code>~/Library/Input Methods/ZhuoInput.app</code> 并刷新输入法列表，绝不影响系统其他输入法。</li>
             <li><strong>Windows</strong>：打开 Windows「设置 → 应用 → 已安装的应用」，找到「卓输入法 (ZhuoInput)」点击卸载即可完整清理组件与开机启动项。</li>
@@ -779,6 +819,6 @@ certutil -hashfile "$env:USERPROFILE\Downloads\ZhuoInputSetup-0.2.0-x64.exe" SHA
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="./app.js?v=0.2.0"></script>
+  <script defer src="./app.js?v=0.2.0"></script>
 </body>
 </html>

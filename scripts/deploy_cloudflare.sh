@@ -103,4 +103,4 @@ wrangler deploy --dry-run
 echo "[cloudflare] Deploying Worker + Static Assets to Cloudflare..."
 wrangler deploy
 
-echo "[cloudflare] DONE: https://zhuoinput.youdroid.top/ | https://ime.youdroid.top/ | https://zhuoinput-site.memoryphoto.workers.dev/"
+echo "[cloudflare] DONE: https://zhuoinput.youdroid.top/ (ime.youdroid.top -> 301 canonical)"

@@ -147,7 +147,7 @@ def replace_attr_and_text_markers(content: str, data: dict) -> str:
 
     # Update versioned static CSS/JS query parameters
     content = re.sub(
-        r'(\./(?:styles\.css|app\.js|theme-init\.js))(?:\?v=[^"\']*)?',
+        r'((?:\./|/)(?:styles\.css|app\.js|theme-init\.js))(?:\?v=[^"\']*)?',
         rf"\1?v={ver}",
         content,
     )

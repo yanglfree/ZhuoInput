@@ -372,6 +372,109 @@ pub fn shuangpin_initial_letter(schema: PinyinSchema, k: u8) -> Option<u8> {
     inits.first().and_then(|s| s.as_bytes().first().copied())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShuangpinKeyLayout {
+    pub key: String,
+    pub initial: String,
+    pub finals: Vec<String>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShuangpinSchemaLayout {
+    pub id: String,
+    pub name: String,
+    pub zero_initial_rule: String,
+    pub zero_initial_examples: Vec<String>,
+    pub keys: Vec<ShuangpinKeyLayout>,
+}
+
+const KEYBOARD_KEYS: &[u8] = b"QWERTYUIOPASDFGHJKL;ZXCVBNM";
+
+/// Export all 5 Shuangpin keyboard layouts and zero-initial rules directly from
+/// the engine's canonical mapping tables.
+pub fn export_shuangpin_layouts() -> Vec<ShuangpinSchemaLayout> {
+    let specs = [
+        (
+            PinyinSchema::Xiaohe,
+            "xiaohe",
+            "小鹤双拼",
+            "零声母规则：单字母韵母双写（a→aa, e→ee, o→oo）；双字母及鼻韵母直拼（ai→ai, an→an, ang→ah, ei→ei, en→en, eng→eg, er→er, ou→ou）。",
+            vec!["a→aa", "ang→ah", "e→ee", "eng→eg", "o→oo", "ou→ou"],
+        ),
+        (
+            PinyinSchema::Ziranma,
+            "ziranma",
+            "自然码",
+            "零声母规则：单字母韵母双写（aa/ee/oo）；双字母韵母直拼（ai/an/ah/ao/ei/en/eg/er/ou），亦支持以 o 为零声母引导键（如 ang→oh, ou→ob）。",
+            vec!["a→aa/oa", "ang→ah/oh", "e→ee/oe", "ou→ou/ob"],
+        ),
+        (
+            PinyinSchema::Sogou,
+            "sogou",
+            "搜狗双拼",
+            "零声母规则：支持直拼（aa/ee/oo/ah/eg/ou 等），或统一以 o 作为零声母引导键（a→oa, ai→oi, an→oj, ang→oh, ao→ok, e→oe, ei→oz, en→of, eng→og, er→or, ou→ob）。分号 ; 键对应 ing。",
+            vec!["a→aa/oa", "ang→ah/oh", "ei→ei/oz", "ing→;", "ou→ou/ob"],
+        ),
+        (
+            PinyinSchema::Microsoft,
+            "microsoft",
+            "微软双拼",
+            "零声母规则：支持直拼（aa/ee/oo/ah/eg/ou 等），或统一以 o 作为零声母引导键（a→oa, ai→oi, an→oj, ang→oh, ao→ok, e→oe, ei→oz, en→of, eng→og, er→or, ou→ob）。分号 ; 键对应 ing。",
+            vec!["a→aa/oa", "ang→ah/oh", "ei→ei/oz", "ing→;", "ou→ou/ob"],
+        ),
+        (
+            PinyinSchema::ZhinengAbc,
+            "zhinengabc",
+            "智能 ABC",
+            "零声母规则：全部零声母音节统一以 o 键引导 + 对应韵母键（a→oa, ai→ol, an→oj, ang→oh, ao→ok, e→oe, ei→oq, en→of, eng→og, er→or, o→oo, ou→ob）。",
+            vec!["a→oa", "ai→ol", "ang→oh", "e→oe", "ei→oq", "ou→ob"],
+        ),
+    ];
+
+    specs
+        .into_iter()
+        .map(|(schema, id, name, rule, examples)| {
+            let keys = KEYBOARD_KEYS
+                .iter()
+                .map(|&ch| {
+                    let lower = ch.to_ascii_lowercase();
+                    let enabled = schema.allows_key_char(lower);
+                    let initial = if enabled {
+                        map_initial_key(schema, lower).join("/")
+                    } else {
+                        String::new()
+                    };
+                    let finals: Vec<String> = if enabled {
+                        map_final_key(schema, lower)
+                            .iter()
+                            .map(|s| (*s).to_string())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    ShuangpinKeyLayout {
+                        key: (ch as char).to_string(),
+                        initial,
+                        finals,
+                        enabled,
+                    }
+                })
+                .collect();
+
+            ShuangpinSchemaLayout {
+                id: id.to_string(),
+                name: name.to_string(),
+                zero_initial_rule: rule.to_string(),
+                zero_initial_examples: examples.into_iter().map(str::to_string).collect(),
+                keys,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,6 +748,56 @@ mod tests {
                 has_syl(PinyinSchema::Xiaohe, b[0], b[1], expected),
                 "zero-initial {pair} -> {expected} failed"
             );
+        }
+    }
+
+    #[test]
+    fn export_shuangpin_layouts_matches_decoder_and_covers_all_schemas() {
+        let layouts = export_shuangpin_layouts();
+        assert_eq!(layouts.len(), 5);
+        for layout in &layouts {
+            assert_eq!(layout.keys.len(), 27);
+            assert!(!layout.zero_initial_rule.is_empty());
+            assert!(!layout.zero_initial_examples.is_empty());
+            let schema = match layout.id.as_str() {
+                "xiaohe" => PinyinSchema::Xiaohe,
+                "ziranma" => PinyinSchema::Ziranma,
+                "sogou" => PinyinSchema::Sogou,
+                "microsoft" => PinyinSchema::Microsoft,
+                "zhinengabc" => PinyinSchema::ZhinengAbc,
+                other => panic!("unexpected schema id {other}"),
+            };
+            for key_layout in &layout.keys {
+                let b = key_layout.key.as_bytes()[0].to_ascii_lowercase();
+                assert_eq!(key_layout.enabled, schema.allows_key_char(b));
+                if key_layout.enabled {
+                    assert_eq!(key_layout.initial, map_initial_key(schema, b).join("/"));
+                    let expected_finals: Vec<String> =
+                        map_final_key(schema, b).iter().map(|s| (*s).to_string()).collect();
+                    assert_eq!(key_layout.finals, expected_finals);
+                } else {
+                    assert!(key_layout.initial.is_empty());
+                    assert!(key_layout.finals.is_empty());
+                }
+            }
+            for ex in &layout.zero_initial_examples {
+                let Some((syl, rhs)) = ex.split_once("→") else {
+                    continue;
+                };
+                if rhs.starts_with(';') {
+                    continue;
+                }
+                for code in rhs.split('/') {
+                    let bytes = code.as_bytes();
+                    if bytes.len() == 2 {
+                        assert!(
+                            has_syl(schema, bytes[0], bytes[1], syl),
+                            "zero-initial example {ex} failed on {}",
+                            layout.id
+                        );
+                    }
+                }
+            }
         }
     }
 }

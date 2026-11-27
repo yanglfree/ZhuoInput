@@ -1,0 +1,1198 @@
+{
+  "schemas": {
+    "microsoft": {
+      "id": "microsoft",
+      "name": "微软双拼",
+      "zeroInitialRule": "零声母规则：支持直拼（aa/ee/oo/ah/eg/ou 等），或统一以 o 作为零声母引导键（a→oa, ai→oi, an→oj, ang→oh, ao→ok, e→oe, ei→oz, en→of, eng→og, er→or, ou→ob）。分号 ; 键对应 ing。",
+      "zeroInitialExamples": [
+        "a→aa/oa",
+        "ang→ah/oh",
+        "ei→ei/oz",
+        "ing→;",
+        "ou→ou/ob"
+      ],
+      "keys": [
+        {
+          "key": "Q",
+          "initial": "q",
+          "finals": [
+            "iu"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "W",
+          "initial": "w",
+          "finals": [
+            "ia",
+            "ua"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "E",
+          "initial": "",
+          "finals": [
+            "e"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "R",
+          "initial": "r",
+          "finals": [
+            "uan",
+            "van"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "T",
+          "initial": "t",
+          "finals": [
+            "ue",
+            "ve"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "Y",
+          "initial": "y",
+          "finals": [
+            "v",
+            "uai"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "U",
+          "initial": "sh",
+          "finals": [
+            "u"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "I",
+          "initial": "ch",
+          "finals": [
+            "i"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "O",
+          "initial": "",
+          "finals": [
+            "o",
+            "uo"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "P",
+          "initial": "p",
+          "finals": [
+            "un",
+            "vn"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "A",
+          "initial": "",
+          "finals": [
+            "a"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "S",
+          "initial": "s",
+          "finals": [
+            "iong",
+            "ong"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "D",
+          "initial": "d",
+          "finals": [
+            "iang",
+            "uang"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "F",
+          "initial": "f",
+          "finals": [
+            "en"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "G",
+          "initial": "g",
+          "finals": [
+            "eng"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "H",
+          "initial": "h",
+          "finals": [
+            "ang"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "J",
+          "initial": "j",
+          "finals": [
+            "an"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "K",
+          "initial": "k",
+          "finals": [
+            "ao"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "L",
+          "initial": "l",
+          "finals": [
+            "ai"
+          ],
+          "enabled": true
+        },
+        {
+          "key": ";",
+          "initial": "",
+          "finals": [
+            "ing"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "Z",
+          "initial": "z",
+          "finals": [
+            "ei"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "X",
+          "initial": "x",
+          "finals": [
+            "ie"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "C",
+          "initial": "c",
+          "finals": [
+            "iao"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "V",
+          "initial": "zh",
+          "finals": [
+            "ui",
+            "ue",
+            "ve"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "B",
+          "initial": "b",
+          "finals": [
+            "ou"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "N",
+          "initial": "n",
+          "finals": [
+            "in"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "M",
+          "initial": "m",
+          "finals": [
+            "ian"
+          ],
+          "enabled": true
+        }
+      ]
+    },
+    "sogou": {
+      "id": "sogou",
+      "name": "搜狗双拼",
+      "zeroInitialRule": "零声母规则：支持直拼（aa/ee/oo/ah/eg/ou 等），或统一以 o 作为零声母引导键（a→oa, ai→oi, an→oj, ang→oh, ao→ok, e→oe, ei→oz, en→of, eng→og, er→or, ou→ob）。分号 ; 键对应 ing。",
+      "zeroInitialExamples": [
+        "a→aa/oa",
+        "ang→ah/oh",
+        "ei→ei/oz",
+        "ing→;",
+        "ou→ou/ob"
+      ],
+      "keys": [
+        {
+          "key": "Q",
+          "initial": "q",
+          "finals": [
+            "iu"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "W",
+          "initial": "w",
+          "finals": [
+            "ia",
+            "ua"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "E",
+          "initial": "",
+          "finals": [
+            "e"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "R",
+          "initial": "r",
+          "finals": [
+            "uan",
+            "van"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "T",
+          "initial": "t",
+          "finals": [
+            "ve",
+            "ue"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "Y",
+          "initial": "y",
+          "finals": [
+            "uai",
+            "v"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "U",
+          "initial": "sh",
+          "finals": [
+            "u"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "I",
+          "initial": "ch",
+          "finals": [
+            "i"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "O",
+          "initial": "",
+          "finals": [
+            "o",
+            "uo"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "P",
+          "initial": "p",
+          "finals": [
+            "un",
+            "vn"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "A",
+          "initial": "",
+          "finals": [
+            "a"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "S",
+          "initial": "s",
+          "finals": [
+            "iong",
+            "ong"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "D",
+          "initial": "d",
+          "finals": [
+            "iang",
+            "uang"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "F",
+          "initial": "f",
+          "finals": [
+            "en"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "G",
+          "initial": "g",
+          "finals": [
+            "eng"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "H",
+          "initial": "h",
+          "finals": [
+            "ang"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "J",
+          "initial": "j",
+          "finals": [
+            "an"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "K",
+          "initial": "k",
+          "finals": [
+            "ao"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "L",
+          "initial": "l",
+          "finals": [
+            "ai"
+          ],
+          "enabled": true
+        },
+        {
+          "key": ";",
+          "initial": "",
+          "finals": [
+            "ing"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "Z",
+          "initial": "z",
+          "finals": [
+            "ei"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "X",
+          "initial": "x",
+          "finals": [
+            "ie"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "C",
+          "initial": "c",
+          "finals": [
+            "iao"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "V",
+          "initial": "zh",
+          "finals": [
+            "v",
+            "ui"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "B",
+          "initial": "b",
+          "finals": [
+            "ou"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "N",
+          "initial": "n",
+          "finals": [
+            "in"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "M",
+          "initial": "m",
+          "finals": [
+            "ian"
+          ],
+          "enabled": true
+        }
+      ]
+    },
+    "xiaohe": {
+      "id": "xiaohe",
+      "name": "小鹤双拼",
+      "zeroInitialRule": "零声母规则：单字母韵母双写（a→aa, e→ee, o→oo）；双字母及鼻韵母直拼（ai→ai, an→an, ang→ah, ei→ei, en→en, eng→eg, er→er, ou→ou）。",
+      "zeroInitialExamples": [
+        "a→aa",
+        "ang→ah",
+        "e→ee",
+        "eng→eg",
+        "o→oo",
+        "ou→ou"
+      ],
+      "keys": [
+        {
+          "key": "Q",
+          "initial": "q",
+          "finals": [
+            "iu"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "W",
+          "initial": "w",
+          "finals": [
+            "ei"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "E",
+          "initial": "",
+          "finals": [
+            "e"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "R",
+          "initial": "r",
+          "finals": [
+            "uan",
+            "van"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "T",
+          "initial": "t",
+          "finals": [
+            "ve",
+            "ue"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "Y",
+          "initial": "y",
+          "finals": [
+            "un",
+            "vn"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "U",
+          "initial": "sh",
+          "finals": [
+            "u"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "I",
+          "initial": "ch",
+          "finals": [
+            "i"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "O",
+          "initial": "",
+          "finals": [
+            "o",
+            "uo"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "P",
+          "initial": "p",
+          "finals": [
+            "ie"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "A",
+          "initial": "",
+          "finals": [
+            "a"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "S",
+          "initial": "s",
+          "finals": [
+            "iong",
+            "ong"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "D",
+          "initial": "d",
+          "finals": [
+            "ai"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "F",
+          "initial": "f",
+          "finals": [
+            "en"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "G",
+          "initial": "g",
+          "finals": [
+            "eng"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "H",
+          "initial": "h",
+          "finals": [
+            "ang"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "J",
+          "initial": "j",
+          "finals": [
+            "an"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "K",
+          "initial": "k",
+          "finals": [
+            "ing",
+            "uai"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "L",
+          "initial": "l",
+          "finals": [
+            "iang",
+            "uang"
+          ],
+          "enabled": true
+        },
+        {
+          "key": ";",
+          "initial": "",
+          "finals": [],
+          "enabled": false
+        },
+        {
+          "key": "Z",
+          "initial": "z",
+          "finals": [
+            "ou"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "X",
+          "initial": "x",
+          "finals": [
+            "ia",
+            "ua"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "C",
+          "initial": "c",
+          "finals": [
+            "ao"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "V",
+          "initial": "zh",
+          "finals": [
+            "v",
+            "ui"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "B",
+          "initial": "b",
+          "finals": [
+            "in"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "N",
+          "initial": "n",
+          "finals": [
+            "iao"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "M",
+          "initial": "m",
+          "finals": [
+            "ian"
+          ],
+          "enabled": true
+        }
+      ]
+    },
+    "zhinengabc": {
+      "id": "zhinengabc",
+      "name": "智能 ABC",
+      "zeroInitialRule": "零声母规则：全部零声母音节统一以 o 键引导 + 对应韵母键（a→oa, ai→ol, an→oj, ang→oh, ao→ok, e→oe, ei→oq, en→of, eng→og, er→or, o→oo, ou→ob）。",
+      "zeroInitialExamples": [
+        "a→oa",
+        "ai→ol",
+        "ang→oh",
+        "e→oe",
+        "ei→oq",
+        "ou→ob"
+      ],
+      "keys": [
+        {
+          "key": "Q",
+          "initial": "q",
+          "finals": [
+            "ei"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "W",
+          "initial": "w",
+          "finals": [
+            "ian"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "E",
+          "initial": "ch",
+          "finals": [
+            "e"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "R",
+          "initial": "r",
+          "finals": [
+            "iu",
+            "er"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "T",
+          "initial": "t",
+          "finals": [
+            "iang",
+            "uang"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "Y",
+          "initial": "y",
+          "finals": [
+            "ing"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "U",
+          "initial": "",
+          "finals": [
+            "u"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "I",
+          "initial": "",
+          "finals": [
+            "i"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "O",
+          "initial": "",
+          "finals": [
+            "o",
+            "uo"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "P",
+          "initial": "p",
+          "finals": [
+            "uan",
+            "van"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "A",
+          "initial": "zh",
+          "finals": [
+            "a"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "S",
+          "initial": "s",
+          "finals": [
+            "iong",
+            "ong"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "D",
+          "initial": "d",
+          "finals": [
+            "ia",
+            "ua"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "F",
+          "initial": "f",
+          "finals": [
+            "en"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "G",
+          "initial": "g",
+          "finals": [
+            "eng"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "H",
+          "initial": "h",
+          "finals": [
+            "ang"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "J",
+          "initial": "j",
+          "finals": [
+            "an"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "K",
+          "initial": "k",
+          "finals": [
+            "ao"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "L",
+          "initial": "l",
+          "finals": [
+            "ai"
+          ],
+          "enabled": true
+        },
+        {
+          "key": ";",
+          "initial": "",
+          "finals": [],
+          "enabled": false
+        },
+        {
+          "key": "Z",
+          "initial": "z",
+          "finals": [
+            "iao"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "X",
+          "initial": "x",
+          "finals": [
+            "ie"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "C",
+          "initial": "c",
+          "finals": [
+            "in",
+            "uai"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "V",
+          "initial": "sh",
+          "finals": [
+            "v",
+            "ve",
+            "ue"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "B",
+          "initial": "b",
+          "finals": [
+            "ou"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "N",
+          "initial": "n",
+          "finals": [
+            "un",
+            "vn"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "M",
+          "initial": "m",
+          "finals": [
+            "ui",
+            "ue",
+            "ve"
+          ],
+          "enabled": true
+        }
+      ]
+    },
+    "ziranma": {
+      "id": "ziranma",
+      "name": "自然码",
+      "zeroInitialRule": "零声母规则：单字母韵母双写（aa/ee/oo）；双字母韵母直拼（ai/an/ah/ao/ei/en/eg/er/ou），亦支持以 o 为零声母引导键（如 ang→oh, ou→ob）。",
+      "zeroInitialExamples": [
+        "a→aa/oa",
+        "ang→ah/oh",
+        "e→ee/oe",
+        "ou→ou/ob"
+      ],
+      "keys": [
+        {
+          "key": "Q",
+          "initial": "q",
+          "finals": [
+            "iu"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "W",
+          "initial": "w",
+          "finals": [
+            "ia",
+            "ua"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "E",
+          "initial": "",
+          "finals": [
+            "e"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "R",
+          "initial": "r",
+          "finals": [
+            "uan",
+            "van"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "T",
+          "initial": "t",
+          "finals": [
+            "ve",
+            "ue"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "Y",
+          "initial": "y",
+          "finals": [
+            "ing",
+            "uai"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "U",
+          "initial": "sh",
+          "finals": [
+            "u"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "I",
+          "initial": "ch",
+          "finals": [
+            "i"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "O",
+          "initial": "",
+          "finals": [
+            "o",
+            "uo"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "P",
+          "initial": "p",
+          "finals": [
+            "un",
+            "vn"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "A",
+          "initial": "",
+          "finals": [
+            "a"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "S",
+          "initial": "s",
+          "finals": [
+            "iong",
+            "ong"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "D",
+          "initial": "d",
+          "finals": [
+            "iang",
+            "uang"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "F",
+          "initial": "f",
+          "finals": [
+            "en"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "G",
+          "initial": "g",
+          "finals": [
+            "eng"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "H",
+          "initial": "h",
+          "finals": [
+            "ang"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "J",
+          "initial": "j",
+          "finals": [
+            "an"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "K",
+          "initial": "k",
+          "finals": [
+            "ao"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "L",
+          "initial": "l",
+          "finals": [
+            "ai"
+          ],
+          "enabled": true
+        },
+        {
+          "key": ";",
+          "initial": "",
+          "finals": [],
+          "enabled": false
+        },
+        {
+          "key": "Z",
+          "initial": "z",
+          "finals": [
+            "ei"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "X",
+          "initial": "x",
+          "finals": [
+            "ie"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "C",
+          "initial": "c",
+          "finals": [
+            "iao"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "V",
+          "initial": "zh",
+          "finals": [
+            "v",
+            "ui"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "B",
+          "initial": "b",
+          "finals": [
+            "ou"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "N",
+          "initial": "n",
+          "finals": [
+            "in"
+          ],
+          "enabled": true
+        },
+        {
+          "key": "M",
+          "initial": "m",
+          "finals": [
+            "ian"
+          ],
+          "enabled": true
+        }
+      ]
+    }
+  }
+}
