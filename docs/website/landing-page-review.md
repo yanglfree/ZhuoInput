@@ -3,7 +3,7 @@
 - 审查对象：`website/`（静态落地页）+ `cloudflare/worker.mjs` + `wrangler.jsonc` + `scripts/package_releases.sh`
 - 线上入口：`https://zhuoinput.youdroid.top`、`https://ime.youdroid.top`（Worker `zhuoinput-site`）
 - 审查基线：`main@95591b4`，2026-11-27
-- 关联 Cyclar：`ZIME-13`（已完成的首版官网）；本次整改 Issue 见文末「需求跟踪」
+- 关联 Cyclar：`ZIME-13`（已完成的首版官网）；本次整改 Issue：**`ZIME-14`**
 - 读者：负责执行整改的 Agent。每个问题都附**证据 → 整改方案 → 验收标准**，可以按批次直接领取。
 
 ---
@@ -299,6 +299,6 @@ curl -sI https://zhuoinput.youdroid.top/ | rg -i "content-security-policy|strict
 
 ## 6. 需求跟踪
 
-- 本次整改属于官网产品需求变更（用户可见的文案、下载行为、新页面），按项目规则在 Cyclar 项目 `ZIME` 中跟踪（Issue 号见提交说明 / Cyclar 搜索「官网落地页整改」）。
+- 本次整改属于官网产品需求变更（用户可见的文案、下载行为、新页面），按项目规则在 Cyclar 项目 `ZIME` 中跟踪，Issue 为 **`ZIME-14`**。
 - 执行 Agent 每完成一个批次，就更新该 Issue 的状态，并记录交付证据：commit hash、截图路径、Lighthouse 分数。
 - 如果 D-01 选择改产品，或 D-06 涉及签名/公证改造，另开独立 Issue，不要混入本次站点整改。
