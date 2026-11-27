@@ -1,0 +1,6 @@
+downloads/*.dmg
+downloads/*.pkg
+downloads/*.exe
+downloads/*.apk
+downloads/*.hap
+downloads/*.zip

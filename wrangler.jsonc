@@ -1,0 +1,42 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "zhuoinput-site",
+  "account_id": "150a2fe1533b851691607db828c9104a",
+  "main": "cloudflare/worker.mjs",
+  "compatibility_date": "2026-09-06",
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "zhuoinput.youdroid.top",
+      "custom_domain": true
+    },
+    {
+      "pattern": "ime.youdroid.top",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./website",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none",
+    "run_worker_first": [
+      "/downloads/*"
+    ]
+  },
+  "r2_buckets": [
+    {
+      "binding": "DOWNLOADS_BUCKET",
+      "bucket_name": "zhuoinput-releases"
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true
+    },
+    "traces": {
+      "enabled": true
+    }
+  }
+}

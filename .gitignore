@@ -57,6 +57,9 @@ website/downloads/*.apk
 website/downloads/*.hap
 website/downloads/*.zip
 
+# Cloudflare / Wrangler
+.wrangler/
+
 # OS / Editor
 .DS_Store
 *.swp

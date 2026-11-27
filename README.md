@@ -45,9 +45,13 @@
 
 # 本地预览官网落地页（含实时拼音沙盒与 5 大平台下载/缺省商店入口）：
 make website-serve
+
+# 部署官网静态资源至 Cloudflare Workers + Static Assets，并将安装包上传至 R2：
+make deploy-cloudflare
 ```
 
 - 官网静态页面位于 [`website/`](website/index.html)，iOS App Store 与华为应用市场缺省地址统一集中于 [`website/releases.json`](website/releases.json)。
+- 线上访问入口：`https://zhuoinput.youdroid.top` / `https://ime.youdroid.top`（Worker `zhuoinput-site`，大体积安装包通过 [`cloudflare/worker.mjs`](cloudflare/worker.mjs) 流式代理 R2 桶 `zhuoinput-releases`）。
 - macOS `.pkg` / `.dmg` 安装包仅写入当前用户目录 `~/Library/Input Methods/ZhuoInput.app`，绝不触碰任何第三方系统输入法。
 
 ## 构建、测试与安装（macOS）

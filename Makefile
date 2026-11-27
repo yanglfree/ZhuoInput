@@ -1,4 +1,4 @@
-.PHONY: dict test lint eval macos macos-test install-macos package-macos package-releases website-serve flutter-ffi flutter-test flutter clean
+.PHONY: dict test lint eval macos macos-test install-macos package-macos package-releases website-serve deploy-cloudflare flutter-ffi flutter-test flutter clean
 
 dict:
 	./scripts/fetch_and_build_dict.sh
@@ -29,6 +29,9 @@ package-releases:
 
 website-serve:
 	python3 -m http.server 8788 --bind 127.0.0.1 --directory website
+
+deploy-cloudflare:
+	./scripts/deploy_cloudflare.sh
 
 flutter-ffi:
 	./scripts/build_flutter_ffi.sh
