@@ -1052,6 +1052,20 @@ svg.icon-fill {
   color: var(--ink-3);
 }
 
+.dl-ver {
+  font-size: var(--fs-caption);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  padding: 0 var(--sp-2);
+}
+
+.hist-size {
+  font-size: var(--fs-caption);
+  color: var(--ink-3);
+}
+
 .dl-row.is-highlighted .dl-you {
   display: inline;
 }

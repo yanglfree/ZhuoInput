@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent.parent
 WEBSITE_DIR = ROOT_DIR / "website"
 RELEASES_PATH = WEBSITE_DIR / "releases.json"
+HISTORY_PATH = WEBSITE_DIR / "releases-history.json"
 
 
 def lookup_path(data: dict, dotted: str):
@@ -34,20 +35,22 @@ def format_short_hash(sha256: str) -> str:
 def build_checksum_rows(data: dict) -> str:
     p = data.get("platforms", {})
     entries = []
-    if p.get("macos", {}).get("primary"):
-        entries.append((p["macos"]["primary"], f"macOS ({p['macos'].get('arch', 'arm64')})"))
-    if p.get("macos", {}).get("secondary"):
-        entries.append((p["macos"]["secondary"], f"macOS ({p['macos'].get('arch', 'arm64')})"))
-    if p.get("windows", {}).get("primary"):
-        entries.append(
-            (p["windows"]["primary"], p["windows"]["primary"].get("arch", "Windows x64"))
-        )
-    if p.get("windows", {}).get("secondary"):
-        entries.append(
-            (p["windows"]["secondary"], p["windows"]["secondary"].get("arch", "Windows ARM64"))
-        )
-    if p.get("android", {}).get("primary"):
-        entries.append((p["android"]["primary"], p["android"].get("arch", "Android")))
+
+    def add(platform_key: str, slot: str, fallback_arch: str) -> None:
+        platform = p.get(platform_key, {})
+        item = platform.get(slot)
+        if not item:
+            return
+        arch = item.get("arch", fallback_arch)
+        version = platform.get("version")
+        label = f"{arch} · v{version}" if version else arch
+        entries.append((item, label))
+
+    add("macos", "primary", f"macOS ({p.get('macos', {}).get('arch', 'arm64')})")
+    add("macos", "secondary", f"macOS ({p.get('macos', {}).get('arch', 'arm64')})")
+    add("windows", "primary", "Windows x64")
+    add("windows", "secondary", "Windows ARM64")
+    add("android", "primary", "Android")
 
     rows = []
     for item, arch in entries:
@@ -65,6 +68,41 @@ def build_checksum_rows(data: dict) -> str:
             f"                  <td><code>{size_label}</code></td>\n"
             f'                  <td class="checksum-hash" title="{sha_escaped}">{short_hash}</td>\n'
             f'                  <td><button class="copy-mini-btn" type="button" data-copy-text="{sha_escaped}">复制 SHA256</button></td>\n'
+            "                </tr>"
+        )
+    return "\n".join(rows)
+
+
+def build_history_rows(history: dict) -> str:
+    """Rows for the downloadable version window (newest ``retention`` releases)."""
+    keep = int(history.get("retention", 5))
+    releases = sorted(
+        history.get("releases", []),
+        key=lambda e: (tuple(int(p) for p in e.get("version", "0").split(".")), e.get("builtAt", "")),
+        reverse=True,
+    )[:keep]
+
+    rows = []
+    for release in releases:
+        version = html.escape(str(release.get("version", "")))
+        date = html.escape(str(release.get("builtAt", ""))[:10])
+        links = []
+        for platform_key, files in release.get("platforms", {}).items():
+            for item in files:
+                filename = html.escape(item["filename"])
+                url = html.escape(item["url"])
+                size = html.escape(item.get("sizeLabel", ""))
+                label = html.escape(item.get("shortLabel", platform_key))
+                links.append(
+                    f'<a class="inline-link" href="{url}" download title="{filename}">{label}</a>'
+                    f' <span class="hist-size">{size}</span>'
+                )
+        link_cell = " · ".join(links) if links else '<span class="t-micro">已下架</span>'
+        rows.append(
+            "                <tr>\n"
+            f"                  <td><strong>v{version}</strong></td>\n"
+            f"                  <td>{date}</td>\n"
+            f"                  <td>{link_cell}</td>\n"
             "                </tr>"
         )
     return "\n".join(rows)
@@ -91,6 +129,8 @@ def replace_attr_and_text_markers(content: str, data: dict) -> str:
         val = lookup_path(data, key)
         if val is None:
             return m.group(0)
+        if key.endswith(".version"):
+            val = f"v{val}"
         if key == "builtAt":
             val = format_built_at(str(val))
         return f"{open_tag}{html.escape(str(val))}{close_tag}"
@@ -126,10 +166,15 @@ def replace_attr_and_text_markers(content: str, data: dict) -> str:
         path_m = re.search(r'data-release-href="([^"]+)"', tag)
         if not path_m:
             return tag
-        val = lookup_path(data, path_m.group(1))
+        key = path_m.group(1)
+        val = lookup_path(data, key)
+        if val is None and key.startswith(("./", "/")):
+            # Legacy markup stored the literal URL in data-release-href.
+            val = key
         if not val:
             return tag
-        return re.sub(r'href="[^"]*"', f'href="{html.escape(str(val))}"', tag)
+        # Only the real href attribute: `data-release-href="..."` must keep its manifest path.
+        return re.sub(r'(?<![\w-])href="[^"]*"', f'href="{html.escape(str(val))}"', tag)
 
     content = re.sub(r'<a\b[^>]*\bdata-release-href="[^"]+"[^>]*>', repl_href, content)
 
@@ -152,6 +197,18 @@ def replace_attr_and_text_markers(content: str, data: dict) -> str:
         content,
     )
 
+    history = data.get("_history")
+    if history is not None:
+        marker_re = re.compile(
+            r"(<!-- RELEASE_HISTORY_START -->).*?(<!-- RELEASE_HISTORY_END -->)",
+            re.DOTALL,
+        )
+        if marker_re.search(content):
+            content = marker_re.sub(
+                rf"\1\n{build_history_rows(history)}\n                \2",
+                content,
+            )
+
     # Replace static checksum table rows if markers exist
     marker_re = re.compile(
         r"(<!-- RELEASE_CHECKSUMS_START -->).*?(<!-- RELEASE_CHECKSUMS_END -->)",
@@ -169,6 +226,8 @@ def replace_attr_and_text_markers(content: str, data: dict) -> str:
 
 def main() -> int:
     data = json.loads(RELEASES_PATH.read_text(encoding="utf-8"))
+    if HISTORY_PATH.is_file():
+        data["_history"] = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
     for html_path in sorted(WEBSITE_DIR.glob("*.html")):
         original = html_path.read_text(encoding="utf-8")
         updated = replace_attr_and_text_markers(original, data)

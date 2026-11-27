@@ -16,8 +16,8 @@
   <meta property="og:image" content="https://zhuoinput.youdroid.top/assets/og.png">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png">
-  <script src="./theme-init.js?v=0.2.0"></script>
-  <link rel="stylesheet" href="./styles.css?v=0.2.0">
+  <script src="./theme-init.js?v=0.2.1"></script>
+  <link rel="stylesheet" href="./styles.css?v=0.2.1">
 </head>
 <body>
   <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -55,6 +55,7 @@
     <div class="wrap doc">
       <nav class="doc-toc" aria-label="本页目录">
         <span class="doc-toc-label">版本</span>
+        <a href="#v0-2-1">v0.2.1</a>
         <a href="#v0-2-0">v0.2.0</a>
         <a href="#engine">核心引擎</a>
         <a href="#clients">平台客户端</a>
@@ -65,10 +66,20 @@
         <h1>版本记录</h1>
         <p class="doc-lede">记录各平台公开预览版的核心特性、性能基准与修复进展。</p>
 
+        <section class="doc-section" id="v0-2-1">
+          <h2>v0.2.1</h2>
+          <p class="doc-meta">2026-11-27 · 本次仅更新 Windows（macOS / Android 仍为 v0.2.0）</p>
+          <ul>
+            <li><strong>Windows</strong>：修复 Windows 10 下 TSF 中文输入异常，新增悬浮状态栏与无缝自动更新（检查更新、下载、静默安装一条链路）；安装包内含 x64 / ARM64（含 x86 WoW64）。</li>
+            <li><strong>核心引擎</strong>：导入词库的频次改为「词典先验」，不再与手选词叠加、也不再借用「最近使用」加权。修复个人词库中的罕见词压过常用词的问题（例如 <code>yige</code> 曾把「异格」排到「一个」前面）。</li>
+            <li><strong>网站</strong>：全新落地页、帮助页与更新日志；下载页新增安装包 SHA-256 校验、平台版本标签，以及只保留最近 5 个版本的「历史版本」区块——更早的版本只保留更新记录，不再占用存储空间。</li>
+          </ul>
+        </section>
+
         <section class="doc-section" id="v0-2-0">
           <h2>v0.2.0（公开预览）</h2>
           <p class="doc-meta">2026-11-27</p>
-          <p>首个覆盖桌面端与移动端的公开预览发行版，由统一的 Rust 本地引擎驱动。</p>
+          <p>首个覆盖桌面端与移动端的公开预览发行版，由统一的 Rust 本地引擎驱动。macOS 与 Android 的当前可下载版本仍为 v0.2.0。</p>
         </section>
 
         <section class="doc-section" id="engine">
@@ -114,6 +125,6 @@
     </div>
   </footer>
 
-  <script defer src="./app.js?v=0.2.0"></script>
+  <script defer src="./app.js?v=0.2.1"></script>
 </body>
 </html>

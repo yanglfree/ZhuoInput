@@ -12,6 +12,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 WEBSITE_DIR = ROOT_DIR / "website"
 DOWNLOADS_DIR = WEBSITE_DIR / "downloads"
 RELEASES_PATH = WEBSITE_DIR / "releases.json"
+HISTORY_PATH = WEBSITE_DIR / "releases-history.json"
 INDEX_PATH = WEBSITE_DIR / "index.html"
 
 FORBIDDEN_PATTERNS = [
@@ -67,6 +68,7 @@ def main() -> int:
 
     # Check direct-download platforms against SHA256SUMS.txt, local installers (if present), and static HTML
     platforms = releases.get("platforms", {})
+    manifest_files: set[str] = set()
     for plat_key in ("macos", "windows", "android"):
         plat = platforms.get(plat_key, {})
         if plat.get("status") != "available":
@@ -83,6 +85,8 @@ def main() -> int:
             if not fname or not size_label or not sha256:
                 errors.append(f"{plat_key}.{slot} missing filename/sizeLabel/sha256")
                 continue
+
+            manifest_files.add(fname)
 
             if sums and sums.get(fname) != sha256:
                 errors.append(
@@ -114,6 +118,60 @@ def main() -> int:
                 )
             if sha256[:14] not in index_html:
                 errors.append(f"website/index.html missing sha256 prefix for {fname}")
+
+    # Release history: drives the "历史版本" block and the retention window.
+    history = {}
+    if not HISTORY_PATH.is_file():
+        errors.append(f"Missing {HISTORY_PATH}")
+    else:
+        history = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+        retention = int(history.get("retention", 5))
+        entries = history.get("releases", [])
+        if retention < 1:
+            errors.append("releases-history.json retention must be >= 1")
+        if len(entries) > retention:
+            errors.append(
+                f"releases-history.json holds {len(entries)} versions > retention {retention}; "
+                "run scripts/prune_releases.py --yes"
+            )
+        if entries and version and entries[0].get("version") != version:
+            errors.append(
+                f"newest history version {entries[0].get('version')!r} != releases.json version {version!r}"
+            )
+        known_files = set()
+        for entry in entries:
+            entry_version = entry.get("version", "")
+            if not re.fullmatch(r"\d+\.\d+\.\d+", entry_version):
+                errors.append(f"history entry has invalid version {entry_version!r}")
+            for files in entry.get("platforms", {}).values():
+                for item in files:
+                    fname = item.get("filename", "")
+                    known_files.add(fname)
+                    if entry_version and entry_version not in fname:
+                        errors.append(
+                            f"history file {fname!r} does not carry its version {entry_version!r}"
+                        )
+                    local = DOWNLOADS_DIR / fname
+                    if local.is_file() and item.get("sizeBytes") != local.stat().st_size:
+                        errors.append(
+                            f"history size mismatch for {fname}: {item.get('sizeBytes')} vs {local.stat().st_size}"
+                        )
+                    if fname in sums and sums[fname] != item.get("sha256"):
+                        errors.append(f"history sha256 mismatch for {fname}")
+        if entries and "RELEASE_HISTORY_START" in index_html:
+            for entry in entries[: int(history.get("retention", 5))]:
+                if f"v{entry.get('version')}" not in index_html:
+                    errors.append(
+                        f"website/index.html history block missing v{entry.get('version')}"
+                    )
+
+    # Every static download link must be a published artifact (no stale filenames).
+    published = manifest_files | known_files
+    for href in re.findall(r'(?<![\w-])href="\./downloads/([^"]+)"', index_html):
+        if href in ("SHA256SUMS.txt",):
+            continue
+        if href not in published:
+            errors.append(f"website/index.html links to unpublished download {href!r}")
 
     # Check store platforms
     for plat_key in ("ios", "harmonyos"):

@@ -1,6 +1,6 @@
 {
-  "version": "0.2.0",
-  "builtAt": "2026-11-27T01:22:21Z",
+  "version": "0.2.1",
+  "builtAt": "2026-11-27T08:40:41Z",
   "bundleId": "com.youdroid.inputmethod.zhuo",
   "checksumsUrl": "./downloads/SHA256SUMS.txt",
   "platforms": {
@@ -27,7 +27,8 @@
         "sizeBytes": 22506978,
         "sizeLabel": "21.5 MB",
         "sha256": "e69bf00a60aca9b1978d9d5d1476fe72db969e178f5c8d829a73f3132e277b65"
-      }
+      },
+      "version": "0.2.0"
     },
     "windows": {
       "name": "Windows",
@@ -36,25 +37,26 @@
       "arch": "x64 + x86 WoW64 / ARM64",
       "mode": "direct",
       "primary": {
+        "filename": "ZhuoInputSetup-0.2.1-x64.exe",
+        "url": "./downloads/ZhuoInputSetup-0.2.1-x64.exe",
+        "sizeBytes": 21805022,
+        "sizeLabel": "20.8 MB",
+        "sha256": "fbc619debd72257d73e72acab0878123de8900a683558d22cec728b26ea67c16",
         "label": "下载 Windows 64 位安装包 (.exe)",
         "shortLabel": "Windows x64 .exe",
-        "arch": "x64 (含 x86 WoW64)",
-        "filename": "ZhuoInputSetup-0.2.0-x64.exe",
-        "url": "./downloads/ZhuoInputSetup-0.2.0-x64.exe",
-        "sizeBytes": 21717946,
-        "sizeLabel": "20.7 MB",
-        "sha256": "11d995e7449ad36b22073a3d56d3cbf7f7f323a618c3de349c800c573457c611"
+        "arch": "x64 (含 x86 WoW64)"
       },
       "secondary": {
+        "filename": "ZhuoInputSetup-0.2.1-arm64.exe",
+        "url": "./downloads/ZhuoInputSetup-0.2.1-arm64.exe",
+        "sizeBytes": 21666233,
+        "sizeLabel": "20.7 MB",
+        "sha256": "4a1939619fc7ba78882230f9d5e755c2e75c2fdc2a17b885c34491f3cf1ce952",
         "label": "下载 Windows ARM64 安装包 (.exe)",
         "shortLabel": "Windows ARM64 .exe",
-        "arch": "ARM64 (含 x86 WoW64)",
-        "filename": "ZhuoInputSetup-0.2.0-arm64.exe",
-        "url": "./downloads/ZhuoInputSetup-0.2.0-arm64.exe",
-        "sizeBytes": 21581953,
-        "sizeLabel": "20.6 MB",
-        "sha256": "7ceea63c65e2e2a73d63cd696c3d9209ed710ba69a51b81d64c9dd16029c13e6"
-      }
+        "arch": "ARM64 (含 x86 WoW64)"
+      },
+      "version": "0.2.1"
     },
     "android": {
       "name": "Android",
@@ -70,7 +72,8 @@
         "sizeBytes": 58926388,
         "sizeLabel": "56.2 MB",
         "sha256": "7ce3b74987e736cfd5b0c3e75de591e9af86c6f1054eb7e4d19075845023dd6a"
-      }
+      },
+      "version": "0.2.0"
     },
     "ios": {
       "name": "iOS / iPadOS",

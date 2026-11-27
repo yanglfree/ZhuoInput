@@ -7,7 +7,7 @@ DICT_SRC="$ROOT_DIR/data/compiled/system.zdict"
 XWIN_DIR="${ZHUO_XWIN_DIR:-$ROOT_DIR/build/xwin-sdk}"
 BUILD_ROOT="$ROOT_DIR/build/windows"
 DIST_DIR="$BUILD_ROOT/dist"
-APP_VERSION="${ZHUO_VERSION:-0.2.0}"
+APP_VERSION="${ZHUO_VERSION:-0.2.1}"
 
 RUN_TESTS=0
 BUILD_ALL_ARCHS=1

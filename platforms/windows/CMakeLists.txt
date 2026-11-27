@@ -15,7 +15,7 @@ option(ZHUO_BUILD_TIP "Build COM TSF Text Input Processor DLL (zhuo_tip)" ON)
 option(ZHUO_BUILD_BROKER "Build out-of-process ZhuoBroker.exe and Windows test runner" ON)
 
 set(ZHUO_WIN_ARCH "x64" CACHE STRING "Target Windows architecture (x64, x86, arm64)")
-set(ZHUO_APP_VERSION "0.2.0" CACHE STRING "ZhuoInput Windows application SemVer")
+set(ZHUO_APP_VERSION "0.2.1" CACHE STRING "ZhuoInput Windows application SemVer")
 set(ZHUO_FFI_LIB "" CACHE FILEPATH "Path to zhuo_ffi static library (.lib on Windows or .a on macOS/Linux)")
 
 set(ZHUO_WIN_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")

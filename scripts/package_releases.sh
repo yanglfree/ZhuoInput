@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${ZHUO_VERSION:-0.2.0}"
+VERSION="${ZHUO_VERSION:-0.2.1}"
 SKIP_TESTS=0
 
 for arg in "$@"; do
@@ -190,6 +190,12 @@ with open(json_out, "w", encoding="utf-8") as f:
     json.dump(manifest, f, ensure_ascii=False, indent=2)
     f.write("\n")
 PY
+
+# Record every platform into the release history (drives the "最近 5 个版本" window).
+for platform in macos windows android; do
+  python3 "$ROOT_DIR/scripts/publish_release.py" \
+    --version "$VERSION" --platform "$platform" --record-only --no-sync
+done
 
 python3 "$ROOT_DIR/scripts/sync_website_releases.py"
 python3 "$ROOT_DIR/scripts/check_website.py"

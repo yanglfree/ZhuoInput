@@ -1,7 +1,7 @@
 Unicode True
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.2.0"
+  !define APP_VERSION "0.2.1"
 !endif
 !ifndef WIN_ARCH
   !define WIN_ARCH "x64"

@@ -363,7 +363,7 @@ final class ZhuoInputTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(InputSourceRegistrar.bundleIdentifier, "com.youdroid.inputmethod.zhuo")
         XCTAssertEqual(InputSourceRegistrar.primaryModeID, "com.youdroid.inputmethod.zhuo.pinyin")
         let bundle = Bundle(for: ZhuoInputController.self)
-        XCTAssertEqual(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, "0.2.0")
+        XCTAssertEqual(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, "0.2.1")
         XCTAssertEqual(bundle.object(forInfoDictionaryKey: "InputMethodConnectionName") as? String, "com.youdroid.inputmethod.zhuo_Connection")
     }
 }
