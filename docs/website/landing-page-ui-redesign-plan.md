@@ -363,3 +363,40 @@ agent-browser eval "document.documentElement.scrollHeight"
 > 页面在 `.section` 上用了 `content-visibility: auto`，整页截图时视口外的区块会显示为空白。截图前先执行上面的 `eval` 把它展开；这不是线上 bug。
 
 - 每个阶段在 `main` 上单独 commit，并在 Cyclar 的 UI 整改 Issue 上记录截图路径和 design-lint 结果。
+
+---
+
+## 附录：执行记录（2026-11-27）
+
+### A.1 落地范围
+
+| 阶段 | 产出 |
+|---|---|
+| U0 | `website/styles.css` 按第 2 节重写：8 级字阶、4px 间距、3 档圆角、1 处浮层阴影、单一强调色；删除网格/噪点/光晕、渐变按钮、胶囊标签、伪窗口外框等 B1–B12 全部套路 |
+| U1 | 新 Header（4 项导航 + 移动端全屏菜单）、居中单列 Hero、重写「试打」面板（色点皮肤切换 + 分段横竖排 + 纯文字示例） |
+| U2 | 三组交错图文（安静 / 顺手 / 随身）替代 01·02·03 卡片；「卓输入法不做的事」清单；三数字指标 + 「测试方法」折叠 |
+| U3 | 下载区改为五行列表，`data-release*` 标记、平台识别重排、`coming_soon` 状态与校验表全部保留 |
+| U4 | 新增 `website/help.html`（安装、放行、启用、快捷键、双拼键位、迁移、卸载、技术细节、完整 FAQ）；`privacy / changelog / 404` 统一为文档模板；`sitemap.xml` 与 `_headers` 加入 `/help` |
+| U5 | 逐区块校对深色模式与 560 / 980 断点；主题切换移入页脚 |
+| U6 | 新增 `scripts/lint_website_design.py`（`make website-lint`）；Lighthouse 与高度复测 |
+
+### A.2 与计划的偏差（均为可验收的取舍）
+
+1. **`--ink-3` 加深**：计划给的 `#8A8B93` 在 `--paper` 上对比度为 3.1:1，不满足第 5 节的 4.5:1。浅色实际取 `#6B6D75`（4.93:1），深色取 `#92929B`（6.11:1），其余 token 不变。
+2. **区块留白 128 → 64**：第 2.4 节要求桌面 128px，但按 128px 留白 + 三组图文 + 下载列表，整页必然超过第 5 节的 5,200px 目标（估算约 5,900px）。为保证长度目标，桌面区块留白取 `--sp-8`(64)，移动端 `--sp-7`(48)。
+3. **首页高度实测**：桌面 1440×900 为 **5,136 px**（目标 ≤5,200）；移动端 390×844 为 **6,832 px**（目标 ≤7,600）。
+4. **Hero 主视觉**：候选窗取自真实 macOS 截图，文档纸面由纯排版合成（未在本机启用输入法现场截屏，避免改动用户输入法状态）。图内不含任何窗口外框。
+5. **手机截图**：在已启动的 iOS 模拟器上用 `sim-use` 重拍「智能与外观」「词库」两页（并删除了带 `youdroid@example.com` 的示例短语），裁去「演练」页的调试条；旧的有调试痕迹的素材已删除。26 键键盘图放在 `/help` 的启用小节。
+6. **三步开始与 FAQ 合并为一个 section**：对应第 3.7 节「三步开始 + 精简 FAQ」，同时减少一次区块留白。
+
+### A.3 验收数据
+
+- `python3 scripts/check_website.py` → OK（版本、文件名、体积、SHA-256 前缀、coming-soon 可点击性全部通过）
+- `python3 scripts/lint_website_design.py` → OK：字号 8 种、圆角 3 种、`box-shadow` 1 处、`font-mono` 3 处、`<code>` 5 个、UI 颜色 7/8 个
+- Lighthouse（移动端，静态服务 `make website-serve`）：Performance **99**、Accessibility **100**、Best Practices **100**、SEO **100**
+- 对比度：正文/元信息在浅色与深色下均为 4.9:1 – 17.3:1
+- 功能回归：平台识别与 Hero CTA、候选选词、示例、横竖排、四套皮肤、主题切换与持久化、复制校验码、移动端菜单、双拼五套键位与零声母表
+
+### A.4 截图
+
+位于 `docs/website/redesign-2026-11/`：`desktop-light.jpg`、`desktop-dark.jpg`、`mobile-light.jpg`、`mobile-dark.jpg`、`help.jpg`。

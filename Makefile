@@ -1,4 +1,4 @@
-.PHONY: dict test lint eval macos macos-test install-macos run-release package-macos package-releases website-serve deploy-cloudflare flutter-ffi flutter-test flutter clean
+.PHONY: dict test lint eval macos macos-test install-macos run-release package-macos package-releases website-serve website-lint deploy-cloudflare flutter-ffi flutter-test flutter clean
 
 dict:
 	./scripts/fetch_and_build_dict.sh
@@ -31,6 +31,10 @@ package-macos:
 
 package-releases:
 	./scripts/package_releases.sh
+
+website-lint:
+	python3 scripts/lint_website_design.py
+	python3 scripts/check_website.py
 
 website-serve:
 	python3 -m http.server 8788 --bind 127.0.0.1 --directory website
