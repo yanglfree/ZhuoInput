@@ -1,6 +1,5 @@
 import AppKit
 import CoreGraphics
-import CoreText
 import Foundation
 
 guard CommandLine.arguments.count >= 3 else {
@@ -16,86 +15,262 @@ func ensureParentDir(_ path: String) throws {
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
 }
 
-func generateMenuIconPDF(to path: String) throws {
-    try ensureParentDir(path)
-    var mediaBox = CGRect(x: 0, y: 0, width: 16, height: 16)
-    let url = URL(fileURLWithPath: path) as CFURL
-    guard let ctx = CGContext(url, mediaBox: &mediaBox, nil) else {
-        throw NSError(domain: "AssetGen", code: 1)
-    }
+// MARK: - Brand icon geometry (design canvas: 1024 × 1024, top-left origin)
 
-    ctx.beginPDFPage(nil)
-    ctx.setFillColor(CGColor(gray: 0.0, alpha: 1.0))
+private let iconCanvasSize: CGFloat = 1024
+private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
-    // Rounded badge border
-    let rounded = CGPath(
-        roundedRect: CGRect(x: 1.25, y: 1.25, width: 13.5, height: 13.5),
-        cornerWidth: 3.0,
-        cornerHeight: 3.0,
-        transform: nil
+private func srgb(_ r: Int, _ g: Int, _ b: Int, _ a: CGFloat = 1) -> CGColor {
+    CGColor(
+        colorSpace: colorSpace,
+        components: [CGFloat(r) / 255, CGFloat(g) / 255, CGFloat(b) / 255, a]
+    )!
+}
+
+private func makeGradient(_ colors: [CGColor], _ locations: [CGFloat]) -> CGGradient {
+    CGGradient(colorsSpace: colorSpace, colors: colors as CFArray, locations: locations)!
+}
+
+func squirclePath(inset: CGFloat = 100, size: CGFloat = 824, radius: CGFloat = 185) -> CGPath {
+    let x0 = inset
+    let y0 = inset
+    let x1 = inset + size
+    let y1 = inset + size
+    let r = radius
+    let path = CGMutablePath()
+    path.move(to: CGPoint(x: x0 + r, y: y0))
+    path.addLine(to: CGPoint(x: x1 - r, y: y0))
+    path.addCurve(
+        to: CGPoint(x: x1, y: y0 + r),
+        control1: CGPoint(x: x1 - r + 0.55 * r, y: y0),
+        control2: CGPoint(x: x1, y: y0 + r - 0.55 * r)
     )
-    ctx.setLineWidth(1.2)
-    ctx.setStrokeColor(CGColor(gray: 0.0, alpha: 1.0))
-    ctx.addPath(rounded)
-    ctx.strokePath()
-
-    // Draw crisp "卓" glyph centered
-    let font = CTFontCreateWithName("PingFangSC-Semibold" as CFString, 9.6, nil)
-    let attrs: [NSAttributedString.Key: Any] = [
-        .font: font,
-        .foregroundColor: NSColor.black
-    ]
-    let attrStr = NSAttributedString(string: "卓", attributes: attrs)
-    let line = CTLineCreateWithAttributedString(attrStr)
-    let bounds = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
-    let tx = (16.0 - bounds.width) / 2.0 - bounds.origin.x
-    let ty = (16.0 - bounds.height) / 2.0 - bounds.origin.y
-    ctx.textPosition = CGPoint(x: tx, y: ty)
-    CTLineDraw(line, ctx)
-
-    ctx.endPDFPage()
-    ctx.closePDF()
-
-    try normalizeDeterministicPDF(at: path)
+    path.addLine(to: CGPoint(x: x1, y: y1 - r))
+    path.addCurve(
+        to: CGPoint(x: x1 - r, y: y1),
+        control1: CGPoint(x: x1, y: y1 - r + 0.55 * r),
+        control2: CGPoint(x: x1 - r + 0.55 * r, y: y1)
+    )
+    path.addLine(to: CGPoint(x: x0 + r, y: y1))
+    path.addCurve(
+        to: CGPoint(x: x0, y: y1 - r),
+        control1: CGPoint(x: x0 + r - 0.55 * r, y: y1),
+        control2: CGPoint(x: x0, y: y1 - r + 0.55 * r)
+    )
+    path.addLine(to: CGPoint(x: x0, y: y0 + r))
+    path.addCurve(
+        to: CGPoint(x: x0 + r, y: y0),
+        control1: CGPoint(x: x0, y: y0 + r - 0.55 * r),
+        control2: CGPoint(x: x0 + r - 0.55 * r, y: y0)
+    )
+    path.closeSubpath()
+    return path
 }
 
-func normalizeDeterministicPDF(at path: String) throws {
-    let url = URL(fileURLWithPath: path)
-    var data = try Data(contentsOf: url)
-    // Preserve exact byte length so PDF cross-reference table (`xref`) offsets stay valid.
-    let fixedDate = Data("(D:20260101000000Z00'00')".utf8)
-    let fixedId = Data("<00000000000000000000000000000000>".utf8)
+/// Normalised silhouette of a classic lightning bolt.
+private let boltSilhouette: [(CGFloat, CGFloat)] = [
+    (0.60, 0.06), (0.25, 0.555), (0.455, 0.555),
+    (0.30, 0.94), (0.765, 0.40), (0.55, 0.40)
+]
 
-    if let str = String(data: data, encoding: .isoLatin1) {
-        let fullRange = NSRange(str.startIndex..<str.endIndex, in: str)
-        if let dateRegex = try? NSRegularExpression(pattern: "\\(D:\\d{14}Z00'00'\\)") {
-            for match in dateRegex.matches(in: str, range: fullRange) {
-                if let range = Range(match.range, in: str) {
-                    let start = str.distance(from: str.startIndex, to: range.lowerBound)
-                    let count = str.distance(from: range.lowerBound, to: range.upperBound)
-                    if count == fixedDate.count {
-                        data.replaceSubrange(start..<(start + count), with: fixedDate)
-                    }
-                }
-            }
-        }
-        if let idRegex = try? NSRegularExpression(pattern: "<[0-9a-f]{32}>") {
-            for match in idRegex.matches(in: str, range: fullRange) {
-                if let range = Range(match.range, in: str) {
-                    let start = str.distance(from: str.startIndex, to: range.lowerBound)
-                    let count = str.distance(from: range.lowerBound, to: range.upperBound)
-                    if count == fixedId.count {
-                        data.replaceSubrange(start..<(start + count), with: fixedId)
-                    }
-                }
-            }
+func lightningBoltPath(
+    center: CGPoint,
+    width: CGFloat,
+    height: CGFloat,
+    rotationDegrees: CGFloat
+) -> CGPath {
+    let radians = rotationDegrees * .pi / 180
+    let cosine = cos(radians)
+    let sine = sin(radians)
+    let path = CGMutablePath()
+    for (index, point) in boltSilhouette.enumerated() {
+        let x = (point.0 - 0.5) * width
+        let y = (point.1 - 0.5) * height
+        let rotated = CGPoint(
+            x: center.x + x * cosine - y * sine,
+            y: center.y + x * sine + y * cosine
+        )
+        if index == 0 {
+            path.move(to: rotated)
+        } else {
+            path.addLine(to: rotated)
         }
     }
-
-    try data.write(to: url, options: .atomic)
+    path.closeSubpath()
+    return path
 }
 
-func renderAppIconPNG(size: Int, to url: URL) throws {
+/// A geometric "Z" monogram, with the diagonal band derived from the bar width.
+func zMonogramPoints(
+    x0: CGFloat,
+    x1: CGFloat,
+    y0: CGFloat,
+    y1: CGFloat,
+    bar: CGFloat
+) -> [CGPoint] {
+    let halfDiagonal = (x1 - x0) / 2
+    let middleTop = y0 + bar
+    let middleBottom = y1 - bar
+    return [
+        CGPoint(x: x0, y: y0), CGPoint(x: x1, y: y0),
+        CGPoint(x: x1, y: middleTop), CGPoint(x: x1 - halfDiagonal, y: middleBottom),
+        CGPoint(x: x1, y: middleBottom), CGPoint(x: x1, y: y1),
+        CGPoint(x: x0, y: y1), CGPoint(x: x0, y: middleBottom),
+        CGPoint(x: x1 - halfDiagonal, y: middleTop), CGPoint(x: x0, y: middleTop)
+    ]
+}
+
+func roundedPolygonPath(_ points: [CGPoint], radius: CGFloat) -> CGPath {
+    func unit(_ vector: CGVector) -> CGVector {
+        let length = hypot(vector.dx, vector.dy)
+        guard length > 0 else { return .zero }
+        return CGVector(dx: vector.dx / length, dy: vector.dy / length)
+    }
+    func offset(_ point: CGPoint, _ direction: CGVector, _ distance: CGFloat) -> CGPoint {
+        CGPoint(x: point.x + direction.dx * distance, y: point.y + direction.dy * distance)
+    }
+
+    let count = points.count
+    let path = CGMutablePath()
+    var started = false
+    for index in 0..<count {
+        let point = points[index]
+        let previous = points[(index + count - 1) % count]
+        let next = points[(index + 1) % count]
+        let incoming = unit(CGVector(dx: previous.x - point.x, dy: previous.y - point.y))
+        let outgoing = unit(CGVector(dx: next.x - point.x, dy: next.y - point.y))
+        let start = offset(point, incoming, radius)
+        let end = offset(point, outgoing, radius)
+        if !started {
+            path.move(to: start)
+            started = true
+        } else {
+            path.addLine(to: start)
+        }
+        path.addQuadCurve(to: end, control: point)
+    }
+    path.closeSubpath()
+    return path
+}
+
+// MARK: - App icon
+
+func drawBrandAppIcon(in context: CGContext) {
+    let squircle = squirclePath()
+    context.saveGState()
+    context.addPath(squircle)
+    context.clip()
+
+    // Deep electric-navy field.
+    let background = makeGradient(
+        [srgb(0x1D, 0x32, 0x7A), srgb(0x12, 0x21, 0x52), srgb(0x0A, 0x14, 0x34), srgb(0x05, 0x0A, 0x1A)],
+        [0, 0.42, 0.76, 1]
+    )
+    context.drawLinearGradient(
+        background,
+        start: CGPoint(x: 150, y: 110),
+        end: CGPoint(x: 890, y: 930),
+        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+    )
+
+    // Storm glow behind the bolt.
+    let glow = makeGradient(
+        [srgb(0x4F, 0xC8, 0xFF, 0.30), srgb(0x2E, 0x7B, 0xFF, 0.10), srgb(0x2E, 0x7B, 0xFF, 0)],
+        [0, 0.6, 1]
+    )
+    context.drawRadialGradient(
+        glow,
+        startCenter: CGPoint(x: 730, y: 530), startRadius: 0,
+        endCenter: CGPoint(x: 730, y: 530), endRadius: 440,
+        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+    )
+
+    // Lightning bolt: glow, gradient body, hairline rim.
+    let bolt = lightningBoltPath(
+        center: CGPoint(x: 750, y: 515),
+        width: 330,
+        height: 840,
+        rotationDegrees: 5
+    )
+    context.saveGState()
+    context.setShadow(offset: .zero, blur: 44, color: srgb(0x4F, 0xC8, 0xFF, 0.55))
+    context.setFillColor(srgb(0x4F, 0xC8, 0xFF, 0.5))
+    context.addPath(bolt)
+    context.fillPath()
+    context.restoreGState()
+
+    context.saveGState()
+    context.addPath(bolt)
+    context.clip()
+    let boltGradient = makeGradient(
+        [srgb(0xE4, 0xFD, 0xFF), srgb(0x7F, 0xE6, 0xFF), srgb(0x46, 0xB8, 0xFF), srgb(0x2F, 0x6B, 0xFF)],
+        [0, 0.38, 0.72, 1]
+    )
+    context.drawLinearGradient(
+        boltGradient,
+        start: CGPoint(x: 660, y: 110),
+        end: CGPoint(x: 870, y: 920),
+        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+    )
+    context.restoreGState()
+
+    context.addPath(bolt)
+    context.setStrokeColor(srgb(0xE8, 0xFE, 0xFF, 0.45))
+    context.setLineWidth(4)
+    context.strokePath()
+
+    // White Z monogram.
+    let zPath = roundedPolygonPath(
+        zMonogramPoints(x0: 230, x1: 670, y0: 322, y1: 712, bar: 106),
+        radius: 10
+    )
+    context.saveGState()
+    context.addPath(zPath)
+    context.clip()
+    let zGradient = makeGradient(
+        [srgb(0xFF, 0xFF, 0xFF), srgb(0xFC, 0xFE, 0xFF), srgb(0xD9, 0xEA, 0xFF)],
+        [0, 0.55, 1]
+    )
+    context.drawLinearGradient(
+        zGradient,
+        start: CGPoint(x: 512, y: 322),
+        end: CGPoint(x: 512, y: 712),
+        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+    )
+    context.restoreGState()
+
+    // Vignette + glassy sheen.
+    let vignette = makeGradient(
+        [srgb(0, 0, 0, 0), srgb(0, 0, 0, 0.28)],
+        [0.62, 1]
+    )
+    context.drawRadialGradient(
+        vignette,
+        startCenter: CGPoint(x: 512, y: 512), startRadius: 0,
+        endCenter: CGPoint(x: 512, y: 512), endRadius: 580,
+        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+    )
+
+    let sheen = makeGradient(
+        [srgb(0xFF, 0xFF, 0xFF, 0.16), srgb(0xFF, 0xFF, 0xFF, 0)],
+        [0, 1]
+    )
+    context.drawLinearGradient(
+        sheen,
+        start: CGPoint(x: 512, y: 100),
+        end: CGPoint(x: 512, y: 640),
+        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+    )
+
+    context.addPath(squirclePath(inset: 101.5, size: 821, radius: 183))
+    context.setStrokeColor(srgb(0xFF, 0xFF, 0xFF, 0.16))
+    context.setLineWidth(3)
+    context.strokePath()
+
+    context.restoreGState()
+}
+
+func renderBrandAppIconPNG(size: Int, to url: URL) throws {
     guard let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil,
         pixelsWide: size,
@@ -114,54 +289,93 @@ func renderAppIconPNG(size: Int, to url: URL) throws {
     let nsCtx = NSGraphicsContext(bitmapImageRep: rep)
     NSGraphicsContext.current = nsCtx
     let cg = nsCtx!.cgContext
-
     let s = CGFloat(size)
-    let inset = s * 0.08
-    let rect = CGRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
-    let radius = s * 0.22
-    let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-
-    cg.saveGState()
-    cg.addPath(path)
-    cg.clip()
-    let colors = [
-        CGColor(red: 0.11, green: 0.45, blue: 0.96, alpha: 1.0),
-        CGColor(red: 0.05, green: 0.26, blue: 0.72, alpha: 1.0)
-    ] as CFArray
-    let space = CGColorSpaceCreateDeviceRGB()
-    if let grad = CGGradient(colorsSpace: space, colors: colors, locations: [0.0, 1.0]) {
-        cg.drawLinearGradient(grad, start: CGPoint(x: 0, y: s), end: CGPoint(x: s, y: 0), options: [])
-    }
-    cg.restoreGState()
-
-    // Subtle inner highlight
-    cg.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.25))
-    cg.setLineWidth(max(1.0, s * 0.015))
-    cg.addPath(path)
-    cg.strokePath()
-
-    // Centered "卓"
-    let fontSize = s * 0.54
-    let font = CTFontCreateWithName("PingFangSC-Semibold" as CFString, fontSize, nil)
-    let attrStr = NSAttributedString(
-        string: "卓",
-        attributes: [
-            .font: font,
-            .foregroundColor: NSColor.white
-        ]
-    )
-    let line = CTLineCreateWithAttributedString(attrStr)
-    let bounds = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
-    let tx = (s - bounds.width) / 2.0 - bounds.origin.x
-    let ty = (s - bounds.height) / 2.0 - bounds.origin.y
-    cg.textPosition = CGPoint(x: tx, y: ty)
-    CTLineDraw(line, cg)
-
+    cg.clear(CGRect(x: 0, y: 0, width: s, height: s))
+    cg.translateBy(x: 0, y: s)
+    cg.scaleBy(x: s / iconCanvasSize, y: -s / iconCanvasSize)
+    drawBrandAppIcon(in: cg)
     NSGraphicsContext.restoreGraphicsState()
     guard let png = rep.representation(using: .png, properties: [:]) else {
         throw NSError(domain: "AssetGen", code: 3)
     }
     try png.write(to: url)
+}
+
+// MARK: - Menu bar / input-source glyph (monochrome template)
+
+func generateMenuGlyphPDF(to path: String) throws {
+    try ensureParentDir(path)
+    var mediaBox = CGRect(x: 0, y: 0, width: 16, height: 16)
+    let url = URL(fileURLWithPath: path) as CFURL
+    guard let ctx = CGContext(url, mediaBox: &mediaBox, nil) else {
+        throw NSError(domain: "AssetGen", code: 1)
+    }
+    ctx.beginPDFPage(nil)
+    // Draw in a top-left origin, like the app-icon canvas.
+    ctx.translateBy(x: 0, y: 16)
+    ctx.scaleBy(x: 1, y: -1)
+    ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+    let glyph = roundedPolygonPath(
+        zMonogramPoints(x0: 1.9, x1: 14.1, y0: 2.4, y1: 13.6, bar: 2.7),
+        radius: 0.45
+    )
+    ctx.addPath(glyph)
+    ctx.fillPath()
+    ctx.endPDFPage()
+    ctx.closePDF()
+    try normalizeDeterministicPDF(at: path)
+    try validateGeneratedPDF(at: path)
+}
+
+/// Guard against regressions like the corrupted-xref bug that made the input-menu
+/// icon silently disappear: fail the build instead of shipping an unreadable PDF.
+func validateGeneratedPDF(at path: String) throws {
+    let url = URL(fileURLWithPath: path) as CFURL
+    guard let document = CGPDFDocument(url), document.numberOfPages > 0 else {
+        throw NSError(
+            domain: "AssetGen",
+            code: 4,
+            userInfo: [NSLocalizedDescriptionKey: "Generated PDF is unreadable: \(path)"]
+        )
+    }
+}
+
+
+func normalizeDeterministicPDF(at path: String) throws {
+    let url = URL(fileURLWithPath: path)
+    var data = try Data(contentsOf: url)
+    // Preserve exact byte length so PDF cross-reference table (`xref`) offsets stay valid.
+    let fixedDate = Data("(D:20260101000000Z00'00')".utf8)
+    let fixedId = Data("<00000000000000000000000000000000>".utf8)
+
+    if let str = String(data: data, encoding: .isoLatin1) {
+        let fullRange = NSRange(str.startIndex..<str.endIndex, in: str)
+        // NOTE: The PDF bytes are decoded as ISO Latin-1, so one UTF-16 code unit
+        // is exactly one byte. Use NSRange offsets directly. Measuring with
+        // `String.distance` counts extended grapheme clusters, and a CRLF pair in
+        // the PDF binary stream counts as a single Character; that offset drift
+        // used to corrupt the xref/info dictionary and made the menu icon unreadable.
+        if let dateRegex = try? NSRegularExpression(pattern: "\\(D:\\d{14}Z00'00'\\)") {
+            for match in dateRegex.matches(in: str, range: fullRange) {
+                let start = match.range.location
+                let count = match.range.length
+                if count == fixedDate.count {
+                    data.replaceSubrange(start..<(start + count), with: fixedDate)
+                }
+            }
+        }
+        if let idRegex = try? NSRegularExpression(pattern: "<[0-9a-f]{32}>") {
+            for match in idRegex.matches(in: str, range: fullRange) {
+                let start = match.range.location
+                let count = match.range.length
+                if count == fixedId.count {
+                    data.replaceSubrange(start..<(start + count), with: fixedId)
+                }
+            }
+        }
+    }
+
+    try data.write(to: url, options: .atomic)
 }
 
 func generateICNS(to icnsPath: String) throws {
@@ -184,7 +398,7 @@ func generateICNS(to icnsPath: String) throws {
         ("icon_512x512@2x.png", 1024),
     ]
     for (name, px) in specs {
-        try renderAppIconPNG(size: px, to: tmpDir.appendingPathComponent(name))
+        try renderBrandAppIconPNG(size: px, to: tmpDir.appendingPathComponent(name))
     }
 
     let proc = Process()
@@ -197,6 +411,6 @@ func generateICNS(to icnsPath: String) throws {
     }
 }
 
-try generateMenuIconPDF(to: menuIconPath)
+try generateMenuGlyphPDF(to: menuIconPath)
 try generateICNS(to: appIconPath)
 print("Generated macOS assets: \(menuIconPath), \(appIconPath)")
