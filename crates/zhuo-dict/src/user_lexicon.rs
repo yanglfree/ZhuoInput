@@ -49,6 +49,17 @@ pub struct UserLexiconStats {
     pub wal_records: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct UserLookupHit {
+    pub word: String,
+    pub syllables: Vec<SyllableId>,
+    pub boost: i16,
+    /// True when the user actually committed this word (`last_ts_ms > 0`); false for unused imports.
+    pub is_used: bool,
+    /// True when this is the most recently committed word for the queried key (`last_ts_ms > 0`).
+    pub is_key_mru: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum WalOp {
     CommitWord {
@@ -319,10 +330,10 @@ impl UserLexicon {
                     syllable_key: key.clone(),
                     count: boost,
                     last_ts_ms: 0,
-                    last_seq: self.commit_seq,
+                    last_seq: 0,
                 });
             }
-            self.index_initials(word, &key, boost, 0, 0);
+            self.index_initials(word, &key, boost, 0, 0, true);
             count += 1;
         }
         let _ = self.compact();
@@ -330,6 +341,13 @@ impl UserLexicon {
     }
 
     pub fn lookup_exact(&self, syllables: &[SyllableId], now_ms: u64) -> Vec<(String, i16)> {
+        self.lookup_exact_detailed(syllables, now_ms)
+            .into_iter()
+            .map(|h| (h.word, h.boost))
+            .collect()
+    }
+
+    pub fn lookup_exact_detailed(&self, syllables: &[SyllableId], now_ms: u64) -> Vec<UserLookupHit> {
         if syllables.is_empty() || self.by_syl.is_empty() {
             return Vec::new();
         }
@@ -337,22 +355,70 @@ impl UserLexicon {
         let Some(entries) = self.by_syl.get(&key) else {
             return Vec::new();
         };
-        let mut out: Vec<(String, i16)> = entries
+        let mut best0: Option<(usize, u64, u64)> = None;
+        let mut best1: Option<(usize, u64, u64)> = None;
+        for (idx, e) in entries.iter().enumerate() {
+            if e.last_ts_ms == 0 || self.suppressed.contains(&e.word) {
+                continue;
+            }
+            let ord = (e.last_seq, e.last_ts_ms);
+            if best0.is_none_or(|(_, s, t)| ord > (s, t)) {
+                best1 = best0;
+                best0 = Some((idx, e.last_seq, e.last_ts_ms));
+            } else if best1.is_none_or(|(_, s, t)| ord > (s, t)) {
+                best1 = Some((idx, e.last_seq, e.last_ts_ms));
+            }
+        }
+        let top0_idx = best0.map(|(i, _, _)| i);
+        let top1_idx = best1.map(|(i, _, _)| i);
+
+        let mut out: Vec<UserLookupHit> = entries
             .iter()
-            .filter(|e| !self.suppressed.contains(&e.word))
-            .map(|e| {
-                (
-                    e.word.clone(),
-                    compute_user_boost(e.count, e.last_ts_ms, e.last_seq, self.commit_seq, now_ms),
-                )
+            .enumerate()
+            .filter(|(_, e)| !self.suppressed.contains(&e.word))
+            .map(|(idx, e)| {
+                let key_mru_rank = if top0_idx == Some(idx) {
+                    Some(0)
+                } else if top1_idx == Some(idx) {
+                    Some(1)
+                } else {
+                    None
+                };
+                let boost = compute_user_boost_ranked(
+                    e.count,
+                    e.last_ts_ms,
+                    e.last_seq,
+                    self.commit_seq,
+                    key_mru_rank,
+                    now_ms,
+                );
+                UserLookupHit {
+                    word: e.word.clone(),
+                    syllables: syllables.to_vec(),
+                    boost,
+                    is_used: e.last_ts_ms > 0,
+                    is_key_mru: key_mru_rank == Some(0),
+                }
             })
             .collect();
-        out.sort_by(|a, b| b.1.cmp(&a.1));
+        out.sort_by(|a, b| b.boost.cmp(&a.boost));
         out
     }
 
     pub fn lookup_initials(&self, initials: &[u8], now_ms: u64, limit: usize) -> Vec<(String, i16)> {
-        if self.by_initials.is_empty() {
+        self.lookup_initials_detailed(initials, now_ms, limit)
+            .into_iter()
+            .map(|h| (h.word, h.boost))
+            .collect()
+    }
+
+    pub fn lookup_initials_detailed(
+        &self,
+        initials: &[u8],
+        now_ms: u64,
+        limit: usize,
+    ) -> Vec<UserLookupHit> {
+        if self.by_initials.is_empty() || limit == 0 {
             return Vec::new();
         }
         let Ok(ikey) = std::str::from_utf8(initials) else {
@@ -361,17 +427,53 @@ impl UserLexicon {
         let Some(entries) = self.by_initials.get(ikey) else {
             return Vec::new();
         };
-        let mut out: Vec<(String, i16)> = entries
+        let mut best0: Option<(usize, u64, u64)> = None;
+        let mut best1: Option<(usize, u64, u64)> = None;
+        for (idx, (w, _, _, ts, seq)) in entries.iter().enumerate() {
+            if *ts == 0 || self.suppressed.contains(w) {
+                continue;
+            }
+            let ord = (*seq, *ts);
+            if best0.is_none_or(|(_, s, t)| ord > (s, t)) {
+                best1 = best0;
+                best0 = Some((idx, *seq, *ts));
+            } else if best1.is_none_or(|(_, s, t)| ord > (s, t)) {
+                best1 = Some((idx, *seq, *ts));
+            }
+        }
+        let top0_idx = best0.map(|(i, _, _)| i);
+        let top1_idx = best1.map(|(i, _, _)| i);
+
+        let mut out: Vec<UserLookupHit> = entries
             .iter()
-            .filter(|(w, _, _, _, _)| !self.suppressed.contains(w))
-            .map(|(w, _, cnt, ts, seq)| {
-                (
-                    w.clone(),
-                    compute_user_boost(*cnt, *ts, *seq, self.commit_seq, now_ms),
-                )
+            .enumerate()
+            .filter(|(_, (w, _, _, _, _))| !self.suppressed.contains(w))
+            .map(|(idx, (w, sk, cnt, ts, seq))| {
+                let key_mru_rank = if top0_idx == Some(idx) {
+                    Some(0)
+                } else if top1_idx == Some(idx) {
+                    Some(1)
+                } else {
+                    None
+                };
+                let boost = compute_user_boost_ranked(
+                    *cnt,
+                    *ts,
+                    *seq,
+                    self.commit_seq,
+                    key_mru_rank,
+                    now_ms,
+                );
+                UserLookupHit {
+                    word: w.clone(),
+                    syllables: parse_syllable_key(sk),
+                    boost,
+                    is_used: *ts > 0,
+                    is_key_mru: key_mru_rank == Some(0),
+                }
             })
             .collect();
-        out.sort_by(|a, b| b.1.cmp(&a.1));
+        out.sort_by(|a, b| b.boost.cmp(&a.boost));
         out.truncate(limit);
         out
     }
@@ -628,10 +730,21 @@ impl UserLexicon {
         self.wal_seq = self.wal_seq.max(snap.last_op_seq);
         snap.words.sort_by_key(|w| w.last_ts_ms);
         for mut w in snap.words {
-            self.commit_seq = self.commit_seq.saturating_add(1);
-            w.last_seq = self.commit_seq;
+            if w.last_ts_ms > 0 {
+                self.commit_seq = self.commit_seq.saturating_add(1);
+                w.last_seq = self.commit_seq;
+            } else {
+                w.last_seq = 0;
+            }
             self.total_commits += w.count as u64;
-            self.index_initials(&w.word, &w.syllable_key, w.count, w.last_ts_ms, w.last_seq);
+            self.index_initials(
+                &w.word,
+                &w.syllable_key,
+                w.count,
+                w.last_ts_ms,
+                w.last_seq,
+                false,
+            );
             self.by_syl.entry(w.syllable_key.clone()).or_default().push(w);
         }
         for (p, c, cnt, ts) in snap.bigrams {
@@ -760,7 +873,7 @@ impl UserLexicon {
                 last_seq: seq,
             });
         }
-        self.index_initials(&word, &syl_key, 1, ts_ms, seq);
+        self.index_initials(&word, &syl_key, 1, ts_ms, seq, false);
     }
 
     fn apply_commit_english(&mut self, word: String, key: String, ts_ms: u64) {
@@ -802,7 +915,15 @@ impl UserLexicon {
         }
     }
 
-    fn index_initials(&mut self, word: &str, syl_key: &str, count: u32, ts_ms: u64, seq: u64) {
+    fn index_initials(
+        &mut self,
+        word: &str,
+        syl_key: &str,
+        count: u32,
+        ts_ms: u64,
+        seq: u64,
+        replace_max: bool,
+    ) {
         let ikey = syllable_key_to_initials(syl_key);
         if ikey.is_empty() {
             return;
@@ -812,7 +933,11 @@ impl UserLexicon {
             .iter_mut()
             .find(|(w, sk, _, _, _)| w == word && sk == syl_key)
         {
-            item.2 = item.2.saturating_add(count);
+            item.2 = if replace_max {
+                item.2.max(count)
+            } else {
+                item.2.saturating_add(count)
+            };
             item.3 = item.3.max(ts_ms);
             item.4 = item.4.max(seq);
         } else {
@@ -903,31 +1028,52 @@ fn compute_user_boost(
     current_seq: u64,
     now_ms: u64,
 ) -> i16 {
+    compute_user_boost_ranked(count, last_ts_ms, last_seq, current_seq, None, now_ms)
+}
+
+fn compute_user_boost_ranked(
+    count: u32,
+    last_ts_ms: u64,
+    last_seq: u64,
+    current_seq: u64,
+    key_mru_rank: Option<usize>,
+    now_ms: u64,
+) -> i16 {
     let freq_part = ((count as f64) + 1.0).ln() * 180.0;
     // `last_ts_ms == 0` means "never used by the user" (bulk dictionary imports): such an entry
     // carries a vocabulary prior only and must not borrow the recency/MRU boost.
-    let (seq_part, recency_part) = if last_ts_ms == 0 {
+    let (mru_part, recency_part) = if last_ts_ms == 0 {
         (0.0, 0.0)
     } else {
         let age_ms = now_ms.saturating_sub(last_ts_ms) as f64;
         let age_minutes = age_ms / 60_000.0;
         let age_hours = age_ms / 3_600_000.0;
-        let seq_gap = current_seq.saturating_sub(last_seq);
-        let mru_base = match seq_gap {
-            0 => 1800.0,
-            1 => 950.0,
-            2 => 550.0,
-            3..=5 => 250.0,
+
+        // Per-key MRU keeps the most recently selected word for *this* syllable/initials key on
+        // top even after unrelated words advance the global `commit_seq`, while decaying smoothly
+        // over ~24 hours so long-term frequency naturally reasserts itself over days.
+        let key_mru = match key_mru_rank {
+            Some(0) => 2600.0 * (-age_hours / 24.0).exp(),
+            Some(1) => 260.0 * (-age_hours / 12.0).exp(),
             _ => 0.0,
         };
+
+        let seq_gap = current_seq.saturating_sub(last_seq);
+        let global_mru = match seq_gap {
+            0 => 300.0,
+            1 => 150.0,
+            2..=4 => 60.0,
+            _ => 0.0,
+        } * (-age_minutes / 45.0).exp();
+
         (
-            mru_base * (-age_minutes / 45.0).exp(),
+            key_mru + global_mru,
             720.0 * (-age_hours / 48.0).exp() + 450.0 * (-age_minutes / 30.0).exp(),
         )
     };
-    (freq_part + seq_part + recency_part + 220.0)
+    (freq_part + mru_part + recency_part + 220.0)
         .round()
-        .clamp(100.0, 3200.0) as i16
+        .clamp(100.0, 5200.0) as i16
 }
 
 // Unused import suppression check for get_u64/put_u64
@@ -1296,5 +1442,46 @@ mod tests {
             assert!(lex.lookup_english_exact("claude", 1_002_000).is_none());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_key_mru_survives_unrelated_commits_and_returns_syllables() {
+        let mut lex = UserLexicon::in_memory();
+        let ce = lookup_syllable("ce").unwrap();
+        let shi = lookup_syllable("shi").unwrap();
+        let ni = lookup_syllable("ni").unwrap();
+        let ceshi = vec![ce, shi];
+
+        // High-count peer committed 100 times earlier.
+        for i in 0..100u64 {
+            lex.record_commit("测试", &ceshi, None, 1_000_000 + i);
+        }
+        // User deliberately chooses lower-count homophone once.
+        lex.record_commit("侧视", &ceshi, None, 1_010_000);
+
+        // Many unrelated commits push global `seq_gap` well past 5.
+        for i in 0..20u64 {
+            lex.record_commit("你", &[ni], None, 1_011_000 + i * 100);
+        }
+
+        let now = 1_015_000;
+        let exact = lex.lookup_exact_detailed(&ceshi, now);
+        assert_eq!(exact[0].word, "侧视");
+        assert!(exact[0].is_used);
+        assert!(exact[0].is_key_mru);
+        assert_eq!(exact[0].syllables, ceshi);
+        assert_eq!(exact[1].word, "测试");
+        assert!(!exact[1].is_key_mru);
+        assert!(exact[0].boost > exact[1].boost + 1200);
+
+        let init = lex.lookup_initials_detailed(b"cs", now, 8);
+        assert_eq!(init[0].word, "侧视");
+        assert_eq!(init[0].syllables, ceshi);
+
+        // Selecting `测试` again immediately promotes it back to #1.
+        lex.record_commit("测试", &ceshi, None, 1_020_000);
+        let exact_after = lex.lookup_exact_detailed(&ceshi, 1_021_000);
+        assert_eq!(exact_after[0].word, "测试");
+        assert!(exact_after[0].is_key_mru);
     }
 }

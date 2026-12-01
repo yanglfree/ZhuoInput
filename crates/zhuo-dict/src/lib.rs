@@ -14,4 +14,4 @@ pub use importers::{
     CustomPhrase, ImportedLexicon, SogouUserDict, DEFAULT_MAX_CHARS, DEFAULT_MIN_CHARS,
 };
 pub use system_dict::{DictEntryRef, SystemDict};
-pub use user_lexicon::{UserLexicon, UserLexiconStats};
+pub use user_lexicon::{UserLexicon, UserLexiconStats, UserLookupHit};

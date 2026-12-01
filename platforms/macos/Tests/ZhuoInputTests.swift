@@ -359,6 +359,53 @@ final class ZhuoInputTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(client.insertedStrings.last, "你好")
     }
 
+    @MainActor
+    func testLowerRankedCandidatePromotionStaysFirstAcrossRetypes() {
+        // 1) Commit the default #1 candidate for `ceshi` multiple times, then pick a lower-ranked word.
+        for _ in 0..<3 {
+            typeAscii("ceshi")
+            XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        }
+        typeAscii("ceshi")
+        let initialCandidates = ZhuoCandidatePanel.shared.lastResponse?.candidates ?? []
+        XCTAssertGreaterThanOrEqual(initialCandidates.count, 3)
+        let pickedText = initialCandidates[2].text
+        XCTAssertNotEqual(pickedText, initialCandidates[0].text)
+        XCTAssertTrue(sendKey(char: "3"))
+        XCTAssertEqual(client.insertedStrings.last, pickedText)
+
+        // Interleave > 6 unrelated words so global commit sequence advances past old MRU window.
+        for word in ["nihao", "jintian", "tianqi", "wode", "zhege", "yige", "bushi"] {
+            typeAscii(word)
+            XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        }
+
+        // Retype `ceshi`: the previously selected lower-ranked word must still be #1.
+        typeAscii("ceshi")
+        XCTAssertEqual(ZhuoCandidatePanel.shared.lastResponse?.candidates.first?.text, pickedText)
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, pickedText)
+
+        // 2) Single-letter MRU toggle back from `了` to `来` (selecting #2 user candidate on `l`).
+        for _ in 0..<2 {
+            typeAscii("lai")
+            XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        }
+        typeAscii("l")
+        if let leIdx = ZhuoCandidatePanel.shared.lastResponse?.candidates.firstIndex(where: { $0.text == "了" }) {
+            XCTAssertTrue(sendKey(char: String(leIdx + 1)))
+        }
+        typeAscii("l")
+        XCTAssertEqual(ZhuoCandidatePanel.shared.lastResponse?.candidates.first?.text, "了")
+        let laiIdx = ZhuoCandidatePanel.shared.lastResponse?.candidates.firstIndex(where: { $0.text == "来" })
+        XCTAssertNotNil(laiIdx)
+        XCTAssertTrue(sendKey(char: String((laiIdx ?? 0) + 1)))
+
+        typeAscii("l")
+        XCTAssertEqual(ZhuoCandidatePanel.shared.lastResponse?.candidates.first?.text, "来")
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+    }
+
     func testInputSourceMetadataAndVersion() {
         XCTAssertEqual(InputSourceRegistrar.bundleIdentifier, "com.youdroid.inputmethod.zhuo")
         XCTAssertEqual(InputSourceRegistrar.primaryModeID, "com.youdroid.inputmethod.zhuo.pinyin")

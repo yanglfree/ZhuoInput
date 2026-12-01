@@ -415,12 +415,37 @@ impl InputSession {
                 }
                 ShiftToggleAction::CommitCandidate => {
                     if let Some(c) = self.candidates.get(self.highlighted).cloned() {
+                        if let Ok(mut lex) = self.engine.user_lexicon.write() {
+                            let mut prev = self.last_committed_word.clone();
+                            for seg in &self.locked_segments {
+                                if !seg.syllables.is_empty() {
+                                    lex.record_commit(
+                                        &seg.text,
+                                        &seg.syllables,
+                                        prev.as_deref(),
+                                        self.last_ts_ms,
+                                    );
+                                    prev = Some(seg.text.clone());
+                                }
+                            }
+                            if !c.syllables.is_empty() {
+                                lex.record_commit(
+                                    &c.text,
+                                    &c.syllables,
+                                    prev.as_deref(),
+                                    self.last_ts_ms,
+                                );
+                            } else if matches!(c.source, CandidateSource::RawAscii) {
+                                lex.record_english_commit(&c.text, self.last_ts_ms);
+                            }
+                        }
                         let mut out: String = self
                             .locked_segments
                             .iter()
                             .map(|s| s.text.as_str())
                             .collect();
                         out.push_str(&c.text);
+                        self.last_committed_word = Some(c.text);
                         commit_text = Some(out);
                     }
                 }
@@ -2466,6 +2491,172 @@ mod tests {
         assert_eq!(
             split_res.candidates.first().map(|c| c.text.as_str()),
             Some("西安")
+        );
+    }
+
+    #[test]
+    fn lower_ranked_candidate_promotes_to_top1_across_peers_sentences_and_abbrev() {
+        let mut b = DictBuilder::new();
+        let mut raw = vec![
+            zhuo_dict::RawWordEntry {
+                word: "测试".into(),
+                syllables: vec![lookup_syllable("ce").unwrap(), lookup_syllable("shi").unwrap()],
+                weight: 90_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "测".into(),
+                syllables: vec![lookup_syllable("ce").unwrap()],
+                weight: 85_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "试".into(),
+                syllables: vec![lookup_syllable("shi").unwrap()],
+                weight: 85_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "先".into(),
+                syllables: vec![lookup_syllable("xian").unwrap()],
+                weight: 80_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "你".into(),
+                syllables: vec![lookup_syllable("ni").unwrap()],
+                weight: 90_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "来".into(),
+                syllables: vec![lookup_syllable("lai").unwrap()],
+                weight: 70_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "了".into(),
+                syllables: vec![lookup_syllable("le").unwrap()],
+                weight: 75_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "城市".into(),
+                syllables: vec![lookup_syllable("cheng").unwrap(), lookup_syllable("shi").unwrap()],
+                weight: 80_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "超市".into(),
+                syllables: vec![lookup_syllable("chao").unwrap(), lookup_syllable("shi").unwrap()],
+                weight: 75_000.0,
+            },
+        ];
+        // Add 14 filler `ce shi` homophones so `侧视` falls past `sys_buf`'s top-12 truncation.
+        for (i, w) in [
+            "策士", "册诗", "测时", "侧室", "厕室", "策事", "测室", "侧石", "策时", "册史",
+            "测史", "侧史", "策石", "册石",
+        ]
+        .iter()
+        .enumerate()
+        {
+            raw.push(zhuo_dict::RawWordEntry {
+                word: (*w).into(),
+                syllables: vec![lookup_syllable("ce").unwrap(), lookup_syllable("shi").unwrap()],
+                weight: 20_000.0 - (i as f64) * 500.0,
+            });
+        }
+        raw.push(zhuo_dict::RawWordEntry {
+            word: "侧视".into(),
+            syllables: vec![lookup_syllable("ce").unwrap(), lookup_syllable("shi").unwrap()],
+            weight: 100.0,
+        });
+        b.add_entries(raw);
+        // Strong bigrams favoring multi-segment `测` + `试` and `先` -> `测`.
+        b.add_bigrams([
+            ("测".into(), "试".into(), 50_000.0),
+            ("先".into(), "测".into(), 50_000.0),
+        ]);
+        let dict = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let mut user = UserLexicon::in_memory();
+        let ce = lookup_syllable("ce").unwrap();
+        let shi = lookup_syllable("shi").unwrap();
+        let base_ts = 1_764_050_000_000u64;
+        // High-frequency peer + both constituent single chars already in UserLexicon.
+        for i in 0..80u64 {
+            user.record_commit("测试", &[ce, shi], None, base_ts - 60_000 + i);
+        }
+        user.record_commit("测", &[ce], None, base_ts - 10_000);
+        user.record_commit("试", &[shi], Some("测"), base_ts - 9_000);
+        // Also seed `侧视` as a previously imported word so it is selectable on Page 1/2.
+        user.import_entries(&[("侧视".to_string(), vec![ce, shi], 10)], 0);
+
+        let eng = Arc::new(ZhuoEngineCore::new(dict, user, EngineConfig::default()));
+        let mut s = eng.create_session();
+
+        // 1) Type `ceshi`: `测试` leads; locate `侧视` (lower-ranked) and select it.
+        let _ = type_chars(&mut s, "ceshi");
+        let all_before = s.candidates_range(0, 64).to_vec();
+        assert_eq!(all_before[0].text, "测试");
+        let ce_shi_idx = all_before
+            .iter()
+            .position(|c| c.text == "侧视")
+            .expect("侧视 should be in candidates");
+        assert!(ce_shi_idx > 0);
+        let committed = s.select_candidate_global(ce_shi_idx);
+        assert_eq!(committed.commit_text.as_deref(), Some("侧视"));
+
+        // 2) Type 8 unrelated words + `先` (which has a strong bigram to `测`) to push global seq_gap > 5
+        //    and trigger strong `prev_committed` Sentence competition.
+        for _ in 0..8 {
+            let _ = type_chars(&mut s, "ni");
+            let _ = press_key(&mut s, KeyCode::Space);
+        }
+        let _ = type_chars(&mut s, "xian");
+        let _ = press_key(&mut s, KeyCode::Space);
+
+        // Retype `ceshi`: `侧视` MUST still be #1!
+        let after = type_chars(&mut s, "ceshi");
+        assert_eq!(
+            after.candidates.first().map(|c| c.text.as_str()),
+            Some("侧视"),
+            "expected 侧视 at #1 after intervening commits & bigram context, got {:?}",
+            after.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+        s.reset_composition();
+
+        // 3) Single-letter MRU toggle back & forth between two user-learned words (`l`: 了 <-> 来).
+        for _ in 0..3 {
+            let _ = type_chars(&mut s, "lai");
+            let _ = press_key(&mut s, KeyCode::Space);
+        }
+        let l1 = type_chars(&mut s, "l");
+        let le_idx = l1.candidates.iter().position(|c| c.text == "了").unwrap();
+        let _ = s.select_candidate_in_page(le_idx);
+        let l2 = type_chars(&mut s, "l");
+        assert_eq!(l2.candidates[0].text, "了");
+        // Now select `来` (which comes from `user.lookup_initials` at rank #2): must promote back to #1!
+        let lai_idx = l2.candidates.iter().position(|c| c.text == "来").unwrap();
+        assert!(lai_idx > 0);
+        let _ = s.select_candidate_in_page(lai_idx);
+        let l3 = type_chars(&mut s, "l");
+        assert_eq!(
+            l3.candidates.first().map(|c| c.text.as_str()),
+            Some("来"),
+            "selecting #2 user candidate on single-letter `l` must promote it back to #1"
+        );
+        s.reset_composition();
+
+        // 4) Abbreviated pinyin (`cs`): selecting #2 user candidate promotes it to #1.
+        let _ = type_chars(&mut s, "chengshi");
+        let _ = press_key(&mut s, KeyCode::Space);
+        let _ = type_chars(&mut s, "chaoshi");
+        let _ = press_key(&mut s, KeyCode::Space);
+
+        let ab1 = type_chars(&mut s, "cs");
+        assert_eq!(ab1.candidates[0].text, "超市");
+        let chengshi_idx = ab1.candidates.iter().position(|c| c.text == "城市").unwrap();
+        assert!(chengshi_idx > 0);
+        let _ = s.select_candidate_in_page(chengshi_idx);
+
+        let ab2 = type_chars(&mut s, "cs");
+        assert_eq!(
+            ab2.candidates.first().map(|c| c.text.as_str()),
+            Some("城市"),
+            "selecting #2 user candidate on abbrev `cs` must promote it to #1, got {:?}",
+            ab2.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
         );
     }
 }

@@ -252,6 +252,69 @@ impl SystemDict {
         }
     }
 
+    /// Look up the system unigram Q8 score for an exact `(word, syllables)` pair without
+    /// the top-N truncation of `lookup_exact_into`.
+    pub fn lookup_unigram_q8(&self, syls: &[SyllableId], word: &str) -> Option<i16> {
+        if syls.is_empty() || word.is_empty() {
+            return None;
+        }
+        if syls.len() == 1 {
+            let idx = syls[0].0 as usize;
+            if idx == 0 || idx >= SINGLE_SYL_SLOTS {
+                return None;
+            }
+            let buf = self.bytes();
+            let slot_off = self.header.single_offset as usize + idx * 8;
+            let start = get_u32(buf, slot_off);
+            let count = get_u32(buf, slot_off + 4) as usize;
+            for i in 0..count {
+                if let Some(entry) = self.get_entry(start + i as u32) {
+                    if entry.word == word {
+                        return Some(entry.unigram_q8);
+                    }
+                }
+            }
+            return None;
+        }
+        let target_key = (syls[0].0, syls.len() as u8, hash_syllables(syls));
+        let buf = self.bytes();
+        let total = self.header.multi_bucket_count as usize;
+        if total == 0 {
+            return None;
+        }
+        let base = self.header.multi_offset as usize;
+        let mut lo = 0usize;
+        let mut hi = total;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let off = base + mid * MULTI_RECORD_SIZE;
+            let k = (get_u16(buf, off), buf[off + 2], get_u32(buf, off + 4));
+            if k < target_key {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo >= total {
+            return None;
+        }
+        let off = base + lo * MULTI_RECORD_SIZE;
+        let k = (get_u16(buf, off), buf[off + 2], get_u32(buf, off + 4));
+        if k != target_key {
+            return None;
+        }
+        let start = get_u32(buf, off + 8);
+        let count = get_u32(buf, off + 12) as usize;
+        for i in 0..count {
+            if let Some(e) = self.get_entry(start + i as u32) {
+                if e.word == word && e.matches_syllables(syls) {
+                    return Some(e.unigram_q8);
+                }
+            }
+        }
+        None
+    }
+
     pub fn lookup_initials(&self, initials: &[u8], limit: usize) -> Vec<DictEntryRef<'_>> {
         let packed = pack_initials(initials);
         if packed == 0 {

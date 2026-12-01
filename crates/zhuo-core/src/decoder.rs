@@ -22,7 +22,11 @@ const FULL_SPAN_BONUS_Q8: i32 = 9000;
 const DEFAULT_MAX_SYS_BIGRAM_Q8: i32 = 1750;
 const DEFAULT_MAX_BACKOFF_BIGRAM_Q8: i32 = 420;
 const DEFAULT_MAX_EOS_BIGRAM_Q8: i32 = 360;
+/// Minimum user boost required for a full-span per-key MRU `UserPhrase` to stay ahead of
+/// multi-segment `Sentence` splits (roughly ~18-24h of freshness before decaying back to normal).
+const FRESH_KEY_MRU_BOOST_THRESHOLD: i16 = 2200;
 const MAX_EDGE_SYLS: usize = 5;
+const MAX_LEARNED_PHRASE_SYLS: usize = 8;
 
 /// Internal decoder tuning constants for Viterbi beam search and N-best sentence assembly.
 ///
@@ -106,7 +110,11 @@ struct WordEdge<'a> {
     boundaries: [(u16, u16); MAX_EDGE_SYLS],
     syl_len: u8,
     base_score: i32,
+    viterbi_score: i32,
+    user_boost: i16,
     is_user: bool,
+    is_used: bool,
+    is_key_mru: bool,
     has_typo: bool,
     has_prefix: bool,
 }
@@ -245,6 +253,8 @@ impl LatticeDecoder {
         //   distinct sentences are guaranteed a slot inside Page 1 after deduplication without
         //   displacing full-span UserPhrase or CustomPhrase candidates.
         let mut emitted_sentences = 0usize;
+        let mut best_sentence_score: Option<i32> = None;
+        let mut long_path_syls: Vec<Vec<SyllableId>> = Vec::new();
         for path in &full_paths {
             if path.segments.len() < 2 {
                 continue;
@@ -261,8 +271,20 @@ impl LatticeDecoder {
                 .iter()
                 .flat_map(|s| s.boundaries_slice().iter().copied())
                 .collect();
+            if !used_typo
+                && syls.len() > MAX_EDGE_SYLS
+                && syls.len() <= MAX_LEARNED_PHRASE_SYLS
+                && !long_path_syls.iter().any(|s| s == &syls)
+            {
+                long_path_syls.push(syls.clone());
+            }
             let rank_adj = tuning.sentence_rank_penalty[emitted_sentences.min(2)];
             emitted_sentences += 1;
+            let sent_score = path.score
+                + tuning.full_span_bonus_q8
+                + (raw_tail.len() as i32 * tuning.coverage_weight_per_byte)
+                + rank_adj;
+            best_sentence_score = Some(best_sentence_score.map_or(sent_score, |cur| cur.max(sent_score)));
             candidates.push(Candidate {
                 text: sentence_text,
                 comment: if used_typo {
@@ -273,10 +295,7 @@ impl LatticeDecoder {
                 consumed_bytes: raw_tail.len(),
                 syllables: syls,
                 boundaries: bnds,
-                score: path.score
-                    + tuning.full_span_bonus_q8
-                    + (raw_tail.len() as i32 * tuning.coverage_weight_per_byte)
-                    + rank_adj,
+                score: sent_score,
                 source: CandidateSource::Sentence,
                 has_typo: used_typo,
             });
@@ -299,6 +318,8 @@ impl LatticeDecoder {
                 .then_with(|| b.base_score.cmp(&a.base_score))
         });
 
+        let mut fresh_mru_indices: Vec<usize> = Vec::new();
+        let mut best_fresh_mru_score: Option<i32> = None;
         for we in prefix_words.into_iter().take(120) {
             let source = if we.is_user {
                 CandidateSource::UserPhrase
@@ -307,7 +328,8 @@ impl LatticeDecoder {
             } else {
                 CandidateSource::SingleChar
             };
-            let full_bonus = if we.end as usize == raw_tail.len() {
+            let is_full = we.end as usize == raw_tail.len();
+            let full_bonus = if is_full {
                 if we.has_prefix && we.syl_len >= 3 {
                     tuning.full_span_bonus_q8 - tuning.segment_penalty_q8 - 250
                 } else {
@@ -318,6 +340,8 @@ impl LatticeDecoder {
             };
             let coverage_bonus = (we.end as i32) * tuning.coverage_weight_per_byte;
             let len_bonus = (we.syl_len as i32) * 180;
+            let score = we.base_score + full_bonus + coverage_bonus + len_bonus;
+            let cand_idx = candidates.len();
             candidates.push(Candidate {
                 text: we.word.to_string(),
                 comment: if we.has_typo {
@@ -328,24 +352,82 @@ impl LatticeDecoder {
                 consumed_bytes: we.end as usize,
                 syllables: we.syllables_slice().to_vec(),
                 boundaries: we.boundaries_slice().to_vec(),
-                score: we.base_score + full_bonus + coverage_bonus + len_bonus,
+                score,
                 source,
                 has_typo: we.has_typo,
             });
+            if is_full
+                && we.is_user
+                && we.is_used
+                && we.is_key_mru
+                && !we.has_typo
+                && !we.has_prefix
+                && we.user_boost >= FRESH_KEY_MRU_BOOST_THRESHOLD
+            {
+                fresh_mru_indices.push(cand_idx);
+                best_fresh_mru_score = Some(best_fresh_mru_score.map_or(score, |cur| cur.max(score)));
+            }
+        }
+
+        // Also recall 6..=8 syllable learned phrases whose exact syllable path was decoded above.
+        for syls in long_path_syls {
+            for hit in user.lookup_exact_detailed(&syls, now_ms) {
+                if !hit.is_used {
+                    continue;
+                }
+                let sys_q8 = system
+                    .lookup_unigram_q8(&syls, &hit.word)
+                    .map(|q8| (q8 as i32) / 4)
+                    .unwrap_or(-(UNKNOWN_USER_WORD_PENALTY_Q8 / 2));
+                let full_bonus = tuning.full_span_bonus_q8 - tuning.segment_penalty_q8 + 400;
+                let coverage_bonus = (raw_tail.len() as i32) * tuning.coverage_weight_per_byte;
+                let len_bonus = (syls.len() as i32) * (tuning.multi_char_len_bonus_q8 + 180);
+                let score = hit.boost as i32 + sys_q8 + full_bonus + coverage_bonus + len_bonus;
+                let cand_idx = candidates.len();
+                candidates.push(Candidate {
+                    text: hit.word,
+                    comment: String::new(),
+                    consumed_bytes: raw_tail.len(),
+                    syllables: hit.syllables,
+                    boundaries: best_boundaries.clone(),
+                    score,
+                    source: CandidateSource::UserPhrase,
+                    has_typo: false,
+                });
+                if hit.is_key_mru && hit.boost >= FRESH_KEY_MRU_BOOST_THRESHOLD {
+                    fresh_mru_indices.push(cand_idx);
+                    best_fresh_mru_score =
+                        Some(best_fresh_mru_score.map_or(score, |cur| cur.max(score)));
+                }
+            }
+        }
+
+        // A freshly selected exact full-span UserPhrase must not be displaced by a multi-segment
+        // Sentence split that accumulated segment/context bigrams across the same pinyin.
+        if let (Some(sent_score), Some(best_mru)) = (best_sentence_score, best_fresh_mru_score) {
+            if best_mru <= sent_score {
+                let lift = (sent_score - best_mru) + 1;
+                for idx in fresh_mru_indices {
+                    candidates[idx].score += lift;
+                }
+            }
         }
 
         // 6. Single-letter MRU boost + Abbreviated/Mixed Pinyin (`sgsrf`, `meiyde`, `nh`)
         if config.enable_abbrev_pinyin && lattice.raw_len == 1 {
             let b = lower.as_bytes()[0];
             if b.is_ascii_lowercase() {
-                for (uword, uboost) in user.lookup_initials(&[b], now_ms, 8) {
+                for hit in user.lookup_initials_detailed(&[b], now_ms, 8) {
+                    if !hit.is_used {
+                        continue;
+                    }
                     candidates.push(Candidate {
-                        text: uword,
+                        text: hit.word,
                         comment: String::new(),
                         consumed_bytes: 1,
-                        syllables: Vec::new(),
+                        syllables: hit.syllables,
                         boundaries: vec![(0, 1)],
-                        score: FULL_SPAN_BONUS_Q8 + uboost as i32 + 2400,
+                        score: FULL_SPAN_BONUS_Q8 + hit.boost as i32 + 2400,
                         source: CandidateSource::UserPhrase,
                         has_typo: false,
                     });
@@ -357,18 +439,36 @@ impl LatticeDecoder {
             for (initials, exact_constraints, consumed) in abbrev_seqs {
                 let cov = (consumed as i32) * (COVERAGE_WEIGHT_PER_BYTE / 2);
                 let mix_bonus = (exact_constraints.len() as i32) * 350;
-                if exact_constraints.is_empty() {
-                    for (uword, uboost) in user.lookup_initials(&initials, now_ms, 5) {
-                        candidates.push(Candidate {
-                            text: uword,
-                            comment: String::new(),
-                            consumed_bytes: consumed,
-                            syllables: Vec::new(),
-                            boundaries: Vec::new(),
-                            score: uboost as i32 + cov + 1500,
-                            source: CandidateSource::Abbrev,
-                            has_typo: false,
-                        });
+                let user_limit = if exact_constraints.is_empty() { 8 } else { 24 };
+                let mut user_emitted = 0usize;
+                for hit in user.lookup_initials_detailed(&initials, now_ms, user_limit) {
+                    if !exact_constraints.is_empty()
+                        && !exact_constraints
+                            .iter()
+                            .all(|&(idx, req)| hit.syllables.get(idx) == Some(&req))
+                    {
+                        continue;
+                    }
+                    let user_bonus = if !hit.is_used {
+                        1500 - UNKNOWN_USER_WORD_PENALTY_Q8
+                    } else if consumed == raw_tail.len() {
+                        2600
+                    } else {
+                        1500
+                    };
+                    candidates.push(Candidate {
+                        text: hit.word,
+                        comment: String::new(),
+                        consumed_bytes: consumed,
+                        syllables: hit.syllables,
+                        boundaries: Vec::new(),
+                        score: hit.boost as i32 + cov + mix_bonus + user_bonus,
+                        source: CandidateSource::Abbrev,
+                        has_typo: false,
+                    });
+                    user_emitted += 1;
+                    if user_emitted >= 8 {
+                        break;
                     }
                 }
                 for entry in system.lookup_initials(&initials, 10) {
@@ -650,25 +750,47 @@ fn collect_word_edges<'a>(
                 let mut bnd_arr = [(0u16, 0u16); MAX_EDGE_SYLS];
                 bnd_arr[..syl_len].copy_from_slice(&bnds[..syl_len]);
 
-                // A user word the system dictionary has never seen gets no unigram evidence.
-                // Assuming the best possible score (0) let a bulk-imported word outrank a far more
-                // common system word (`异格`, count 208 from importing a personal dictionary twice,
-                // beat `一个` for `yige`). Discount unknown words instead: a recent deliberate
-                // selection still wins (MRU boost), but bulk imports cannot shadow common words.
-                let unknown_word_q8 = -UNKNOWN_USER_WORD_PENALTY_Q8;
-
-                // Lookup user lexicon first
-                for (uword, uboost) in user.lookup_exact(syls, now_ms) {
-                    let sys_q8 = sys_buf
+                // A bulk-imported word the system dictionary has never seen gets no unigram
+                // evidence: discount unused imports by `UNKNOWN_USER_WORD_PENALTY_Q8` so they
+                // cannot shadow common system words (`异格` vs `一个`). Words the user actually
+                // committed (`is_used`) resolve their exact system unigram even outside `sys_buf`'s
+                // top-N window, and only take a mild OOV floor when genuinely absent.
+                for hit in user.lookup_exact_detailed(syls, now_ms) {
+                    let sys_unigram = sys_buf
                         .iter()
-                        .find(|e| e.word == uword)
-                        .map(|e| (e.unigram_q8 as i32) / 4)
-                        .unwrap_or(unknown_word_q8);
-                    let (word_hash, first_char_hash, last_char_hash, char_len) = word_hashes(&uword);
+                        .find(|e| e.word == hit.word)
+                        .map(|e| e.unigram_q8)
+                        .or_else(|| {
+                            if hit.is_used {
+                                system.lookup_unigram_q8(syls, &hit.word)
+                            } else {
+                                None
+                            }
+                        });
+                    let sys_q8 = match sys_unigram {
+                        Some(q8) => (q8 as i32) / 4,
+                        None if hit.is_used => -(UNKNOWN_USER_WORD_PENALTY_Q8 / 2),
+                        None => -UNKNOWN_USER_WORD_PENALTY_Q8,
+                    };
+                    let base_score = hit.boost as i32 + sys_q8 - edge_penalty
+                        + (syl_len as i32 * tuning.multi_char_len_bonus_q8);
+                    // Cap per-segment user boost inside Viterbi so splitting a word into multiple
+                    // user-known characters cannot accumulate N * boost > N * segment_penalty.
+                    let viterbi_boost_cap = if syl_len == 1 { 620 } else { 1150 };
+                    let viterbi_len_bonus = if syl_len > 1 {
+                        (syl_len as i32) * tuning.multi_char_len_bonus_q8
+                    } else {
+                        0
+                    };
+                    let viterbi_score = (hit.boost as i32).min(viterbi_boost_cap) + sys_q8
+                        - edge_penalty
+                        + viterbi_len_bonus;
+                    let (word_hash, first_char_hash, last_char_hash, char_len) =
+                        word_hashes(&hit.word);
                     out.push(WordEdge {
                         start: start as u16,
                         end: end as u16,
-                        word: Cow::Owned(uword),
+                        word: Cow::Owned(hit.word),
                         word_hash,
                         first_char_hash,
                         last_char_hash,
@@ -676,9 +798,12 @@ fn collect_word_edges<'a>(
                         syllables: syl_arr,
                         boundaries: bnd_arr,
                         syl_len: syl_len as u8,
-                        base_score: uboost as i32 + sys_q8 - edge_penalty
-                            + (syl_len as i32 * tuning.multi_char_len_bonus_q8),
+                        base_score,
+                        viterbi_score,
+                        user_boost: hit.boost,
                         is_user: true,
+                        is_used: hit.is_used,
+                        is_key_mru: hit.is_key_mru,
                         has_typo,
                         has_prefix,
                     });
@@ -696,6 +821,7 @@ fn collect_word_edges<'a>(
                     }
                     let (word_hash, first_char_hash, last_char_hash, char_len) =
                         word_hashes(entry.word);
+                    let score = entry.unigram_q8 as i32 - edge_penalty + len_bonus;
                     out.push(WordEdge {
                         start: start as u16,
                         end: end as u16,
@@ -707,8 +833,12 @@ fn collect_word_edges<'a>(
                         syllables: syl_arr,
                         boundaries: bnd_arr,
                         syl_len: syl_len as u8,
-                        base_score: entry.unigram_q8 as i32 - edge_penalty + len_bonus,
+                        base_score: score,
+                        viterbi_score: score,
+                        user_boost: 0,
                         is_user: false,
+                        is_used: false,
+                        is_key_mru: false,
                         has_typo,
                         has_prefix,
                     });
@@ -970,7 +1100,7 @@ fn run_beam_viterbi<'a>(
                     user.bigram_bonus(state.last_word, we.word.as_ref(), now_ms) as i32
                 };
                 let new_score = state.score
-                    + we.base_score
+                    + we.viterbi_score
                     + bi_sys
                     + eos_bonus
                     + bi_usr
