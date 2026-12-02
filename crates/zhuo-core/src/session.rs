@@ -54,19 +54,40 @@ struct LockedSegment {
     syllables: Vec<SyllableId>,
 }
 
-/// A candidate the user looked at and then dropped without selecting anything, keyed by the code
-/// that produced it (`liangge` -> 里昂个). Repeated dismissals demote it for a while.
+#[derive(Debug, Clone)]
+struct PendingLexiconCommit {
+    segments: Vec<(String, Vec<SyllableId>)>,
+    combined: Option<(String, Vec<SyllableId>)>,
+    prev_committed_word: Option<String>,
+    ts_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+struct LastCommitContext {
+    code: String,
+    text: String,
+    committed_at_ms: u64,
+    prev_committed_word: Option<String>,
+    trailing_chars: usize,
+    backspaces_seen: usize,
+    demoted: bool,
+    pending_lexicon: Option<PendingLexiconCommit>,
+}
+
+/// A candidate the user either dismissed without selecting or immediately deleted/undid after
+/// committing, keyed by the code that produced it. Retyping the same code within the window
+/// demotes it so the next candidate moves up to #1.
 #[derive(Debug, Clone)]
 pub struct RejectedCandidate {
     pub text: String,
     pub ts_ms: u64,
 }
 
-/// A dismissal only counts when the user immediately retypes the same code (they looked at the
-/// head candidate, dropped it, and are trying again). Cancelling a word and reusing its code much
-/// later means something else, so the entry expires quickly.
+/// A dismissal or post-commit delete only counts when the user immediately retypes the same code.
+/// Reusing the code much later means something else, so the entry expires quickly.
 const REJECTION_WINDOW_MS: u64 = 10 * 1000;
 const REJECTION_MAX_CODES: usize = 512;
+const REJECTION_MAX_PER_CODE: usize = 16;
 
 pub struct ZhuoEngineCore {
     pub system_dict: Arc<SystemDict>,
@@ -145,8 +166,8 @@ impl ZhuoEngineCore {
         lex.shutdown_compact()
     }
 
-    /// Remember that `text` was the head candidate for `code` when the user dismissed the
-    /// composition without selecting anything, so retyping the same code ranks it lower.
+    /// Remember that `text` for `code` was rejected (dismissed before commit or deleted right
+    /// after commit), so retyping the same code within the window ranks it behind unseen peers.
     pub fn note_rejected_candidate(&self, code: &str, text: &str, ts_ms: u64) {
         if code.is_empty() || text.is_empty() {
             return;
@@ -158,20 +179,28 @@ impl ZhuoEngineCore {
             map.clear();
         }
         let list = map.entry(code.to_string()).or_default();
-        if let Some(entry) = list.iter_mut().find(|e| e.text == text) {
+        // Drop expired entries and refresh active ones so a multi-step correction chain
+        // (`#1 -> del -> #2 -> del -> #3`) keeps earlier mistakes demoted until resolved.
+        list.retain(|e| ts_ms.saturating_sub(e.ts_ms) <= REJECTION_WINDOW_MS);
+        for entry in list.iter_mut() {
             entry.ts_ms = ts_ms;
+        }
+        if let Some(pos) = list.iter().position(|e| e.text == text) {
+            let mut entry = list.remove(pos);
+            entry.ts_ms = ts_ms;
+            list.push(entry);
         } else {
             list.push(RejectedCandidate {
                 text: text.to_string(),
                 ts_ms,
             });
-            if list.len() > 8 {
+            if list.len() > REJECTION_MAX_PER_CODE {
                 list.remove(0);
             }
         }
     }
 
-    /// Candidates of `code` the user dismissed without selecting, newest last.
+    /// Candidates of `code` the user rejected, oldest first / newest last.
     pub fn rejected_texts(&self, code: &str, now_ms: u64) -> Vec<String> {
         let Ok(map) = self.rejected.read() else {
             return Vec::new();
@@ -198,6 +227,32 @@ impl ZhuoEngineCore {
         }
     }
 
+    /// Clear all temporary demotions for `code` once the user accepts a commit and moves on.
+    pub fn clear_rejected_code(&self, code: &str) {
+        if code.is_empty() {
+            return;
+        }
+        let Ok(mut map) = self.rejected.write() else {
+            return;
+        };
+        map.remove(code);
+    }
+
+    /// When every candidate for `code` has been cycled through, keep only the most recently
+    /// rejected candidate demoted so rotation wraps cleanly back to the earliest candidate.
+    fn retain_only_latest_rejected(&self, code: &str) {
+        let Ok(mut map) = self.rejected.write() else {
+            return;
+        };
+        if let Some(list) = map.get_mut(code) {
+            if list.len() > 1 {
+                let latest = list.pop().unwrap();
+                list.clear();
+                list.push(latest);
+            }
+        }
+    }
+
     pub fn create_session(self: &Arc<Self>) -> InputSession {
         InputSession::new(Arc::clone(self))
     }
@@ -217,6 +272,7 @@ pub struct InputSession {
     caps_lock_active: bool,
     punct_state: PunctuationState,
     last_committed_word: Option<String>,
+    last_commit: Option<LastCommitContext>,
     active_app_id: String,
     last_ts_ms: u64,
     last_tz_offset: i16,
@@ -240,6 +296,7 @@ impl InputSession {
             caps_lock_active: false,
             punct_state: PunctuationState::default(),
             last_committed_word: None,
+            last_commit: None,
             active_app_id: String::new(),
             last_ts_ms: 0,
             last_tz_offset: 0,
@@ -270,6 +327,7 @@ impl InputSession {
         } else {
             self.input_mode = InputMode::Chinese;
         }
+        self.finalize_last_commit_if_accepted();
         self.reset_composition();
         self.build_outcome(false, None, None)
     }
@@ -286,6 +344,7 @@ impl InputSession {
         } else {
             None
         };
+        self.finalize_last_commit_if_accepted();
         self.reset_composition();
         let mut lex = write_lock(&self.engine.user_lexicon);
         let _ = lex.maybe_compact();
@@ -394,6 +453,7 @@ impl InputSession {
             .collect();
         out.push_str(&self.raw_input);
         self.punct_state.observe_committed(&out);
+        self.finalize_last_commit_if_accepted();
         self.reset_composition();
         Some(out)
     }
@@ -411,49 +471,68 @@ impl InputSession {
                         .collect();
                     out.push_str(&self.raw_input);
                     self.remember_committed_english(&out);
+                    self.last_commit = None;
                     commit_text = Some(out);
                 }
                 ShiftToggleAction::CommitCandidate => {
                     if let Some(c) = self.candidates.get(self.highlighted).cloned() {
-                        if let Ok(mut lex) = self.engine.user_lexicon.write() {
-                            let mut prev = self.last_committed_word.clone();
-                            for seg in &self.locked_segments {
-                                if !seg.syllables.is_empty() {
-                                    lex.record_commit(
-                                        &seg.text,
-                                        &seg.syllables,
-                                        prev.as_deref(),
-                                        self.last_ts_ms,
-                                    );
-                                    prev = Some(seg.text.clone());
-                                }
-                            }
-                            if !c.syllables.is_empty() {
-                                lex.record_commit(
-                                    &c.text,
-                                    &c.syllables,
-                                    prev.as_deref(),
-                                    self.last_ts_ms,
-                                );
-                            } else if matches!(c.source, CandidateSource::RawAscii) {
-                                lex.record_english_commit(&c.text, self.last_ts_ms);
-                            }
-                        }
+                        self.finalize_last_commit_if_accepted();
+                        let prev_committed = self.last_committed_word.clone();
+                        let full_code = self.full_composition_code();
                         let mut out: String = self
                             .locked_segments
                             .iter()
                             .map(|s| s.text.as_str())
                             .collect();
                         out.push_str(&c.text);
+                        if matches!(c.source, CandidateSource::RawAscii) {
+                            if let Ok(mut lex) = self.engine.user_lexicon.write() {
+                                lex.record_english_commit(&c.text, self.last_ts_ms);
+                            }
+                            self.last_commit = None;
+                        } else {
+                            let mut segments: Vec<(String, Vec<SyllableId>)> = self
+                                .locked_segments
+                                .iter()
+                                .filter(|seg| !seg.syllables.is_empty())
+                                .map(|seg| (seg.text.clone(), seg.syllables.clone()))
+                                .collect();
+                            if !c.syllables.is_empty() {
+                                segments.push((c.text.clone(), c.syllables.clone()));
+                            }
+                            let pending = if segments.is_empty() {
+                                None
+                            } else {
+                                Some(PendingLexiconCommit {
+                                    segments,
+                                    combined: None,
+                                    prev_committed_word: prev_committed.clone(),
+                                    ts_ms: self.last_ts_ms,
+                                })
+                            };
+                            if !full_code.is_empty() {
+                                self.record_last_commit(
+                                    full_code,
+                                    out.clone(),
+                                    prev_committed,
+                                    pending,
+                                );
+                            } else if let Some(p) = pending {
+                                self.flush_pending_lexicon_commit(p);
+                            }
+                        }
                         self.last_committed_word = Some(c.text);
                         commit_text = Some(out);
                     }
                 }
                 ShiftToggleAction::DiscardPreedit => {
                     self.note_rejected_composition();
+                    self.last_commit = None;
                 }
             }
             self.reset_composition();
+        } else {
+            self.finalize_last_commit_if_accepted();
         }
         self.input_mode = match self.input_mode {
             InputMode::Chinese => InputMode::Ascii,
@@ -639,6 +718,7 @@ impl InputSession {
             self.caps_lock_active = new_caps;
             if new_caps {
                 let committed = self.flush_composition_raw();
+                self.finalize_last_commit_if_accepted();
                 return self.build_outcome(committed.is_some(), committed, Some("大写".to_string()));
             } else {
                 let badge = match self.input_mode {
@@ -766,16 +846,42 @@ impl InputSession {
             return self.build_outcome(true, None, None);
         }
 
+        // Observe immediate post-commit Backspace (including Option/Ctrl+Backspace) or Undo
+        // (`Cmd+Z` / `Ctrl+Z`) while idle in Chinese mode, keeping the key passthrough (`consumed = false`)
+        // so the host editor still deletes or undoes the committed text.
+        if self.is_empty() && self.input_mode == InputMode::Chinese {
+            if event.key == KeyCode::Backspace {
+                let whole_delete = event
+                    .modifiers
+                    .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META);
+                self.observe_post_commit_delete(event.timestamp_ms, whole_delete);
+                self.punct_state.last_char_was_ascii_digit = false;
+                return self.build_outcome(false, None, None);
+            }
+            let pure_undo = (event.modifiers.contains(Modifiers::META)
+                || event.modifiers.contains(Modifiers::CONTROL))
+                && !event.modifiers.intersects(Modifiers::SHIFT | Modifiers::ALT);
+            if pure_undo && matches!(event.key, KeyCode::Char('z' | 'Z')) {
+                self.observe_post_commit_delete(event.timestamp_ms, true);
+                self.punct_state.last_char_was_ascii_digit = false;
+                return self.build_outcome(false, None, None);
+            }
+        }
+
         // Pass through any non-Shift modifier combos (Cmd+C, Ctrl+A, etc.)
         if event
             .modifiers
             .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
         {
+            if self.is_empty() {
+                self.finalize_last_commit_if_accepted();
+            }
             return self.build_outcome(false, None, None);
         }
 
         // 3. ASCII mode: pass everything straight through
         if self.input_mode == InputMode::Ascii {
+            self.finalize_last_commit_if_accepted();
             return self.build_outcome(false, None, None);
         }
 
@@ -787,6 +893,9 @@ impl InputSession {
         }
         if caps_mod {
             self.caps_lock_active = true;
+            if self.is_empty() {
+                self.finalize_last_commit_if_accepted();
+            }
             if let Some(mut flushed) = self.flush_composition_raw() {
                 if let KeyCode::Char(ch) = event.key {
                     if !ch.is_control() {
@@ -815,6 +924,10 @@ impl InputSession {
         let cfg = read_lock(&self.engine.config).clone();
 
         if !is_composing {
+            // Any non-delete/non-undo key after a commit means either the user accepted the commit
+            // (so clear any stale demotion chain for that code) or is starting to retype right after
+            // deleting it (demoted == true, so preserve the demotion list for the upcoming redecode).
+            self.finalize_last_commit_if_accepted();
             if let KeyCode::Char(ch) = event.key {
                 // Letters or Shuangpin ';' start composing
                 let is_pinyin_start = ch.is_ascii_alphabetic()
@@ -912,6 +1025,7 @@ impl InputSession {
                     .collect();
                 text.push_str(&self.raw_input);
                 self.remember_committed_english(&text);
+                self.last_commit = None;
                 self.reset_composition();
                 self.punct_state.observe_committed(&text);
                 self.build_outcome(true, Some(text), None)
@@ -1006,17 +1120,24 @@ impl InputSession {
                 // Punctuation / other char while composing: commit top candidate + mapped punct
                 let committed = self.commit_candidate_at(self.highlighted).commit_text.unwrap_or_default();
                 let mut combined = committed;
+                let suffix_chars;
                 if cfg.punctuation_mode == PunctuationMode::Chinese {
                     if let Some(mapped) = self
                         .punct_state
                         .map_chinese_punct(ch, cfg.smart_numeric_punct)
                     {
+                        suffix_chars = mapped.chars().count();
                         combined.push_str(mapped);
                     } else {
+                        suffix_chars = 1;
                         combined.push(ch);
                     }
                 } else {
+                    suffix_chars = 1;
                     combined.push(ch);
+                }
+                if let Some(ref mut ctx) = self.last_commit {
+                    ctx.trailing_chars = suffix_chars;
                 }
                 self.punct_state.observe_committed(&combined);
                 self.build_outcome(true, Some(combined), None)
@@ -1089,35 +1210,150 @@ impl InputSession {
         }
     }
 
-    /// Retyping a code whose head candidate the user already dismissed must not show it first again.
+    /// Retyping a code whose candidate the user dismissed or immediately deleted after commit must
+    /// not show that candidate first again.
     ///
-    /// Dismissed words are pushed behind the best remaining candidate (instead of a fixed score
-    /// penalty) so the demotion works no matter how large the original score gap was.
+    /// Rejected candidates are stably moved behind all unseen non-ASCII candidates so the original
+    /// #2 candidate shifts to #1, #3 to #2, and repeated wrong-pick/delete cycles keep advancing
+    /// cleanly without rejected words lingering in slots #2/#3.
     fn apply_rejection_penalties(&mut self) {
         let code = self.raw_input.to_ascii_lowercase();
         let rejected = self.engine.rejected_texts(&code, self.last_ts_ms);
         if rejected.is_empty() {
             return;
         }
-        let Some(best_kept) = self
-            .candidates
-            .iter()
-            .find(|c| !rejected.contains(&c.text))
-            .map(|c| c.score)
-        else {
-            return;
-        };
-        let mut demoted = false;
-        for cand in &mut self.candidates {
-            if rejected.contains(&cand.text) && cand.score >= best_kept {
-                cand.score = best_kept - 1;
-                demoted = true;
+        let mut kept: Vec<Candidate> = Vec::with_capacity(self.candidates.len());
+        let mut demoted: Vec<(usize, Candidate)> = Vec::new();
+        for cand in self.candidates.drain(..) {
+            if let Some(rej_order) = rejected.iter().position(|r| r == &cand.text) {
+                demoted.push((rej_order, cand));
+            } else {
+                kept.push(cand);
             }
         }
-        if demoted {
-            self.candidates
-                .sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.consumed_bytes.cmp(&a.consumed_bytes)));
-            self.highlighted = 0;
+        if demoted.is_empty() {
+            self.candidates = kept;
+            return;
+        }
+        // Order demoted candidates oldest-rejected first, most-recently-rejected last.
+        demoted.sort_by_key(|(rej_order, _)| *rej_order);
+        let demoted_cands: Vec<Candidate> = demoted.into_iter().map(|(_, c)| c).collect();
+
+        let last_non_ascii_kept = kept
+            .iter()
+            .rposition(|c| !matches!(c.source, CandidateSource::RawAscii));
+
+        if let Some(last_pos) = last_non_ascii_kept {
+            // Keep unseen candidates (and any trailing RawAscii) in their exact original order,
+            // placing demoted candidates right after the last unseen non-ASCII candidate.
+            let insert_at = last_pos + 1;
+            let tail = kept.split_off(insert_at);
+            kept.extend(demoted_cands);
+            kept.extend(tail);
+            self.candidates = kept;
+        } else {
+            // Every non-ASCII candidate has been rejected once: wrap around to the earliest
+            // rejected candidate while keeping the just-deleted one at the back.
+            let mut wrapped = demoted_cands;
+            wrapped.extend(kept);
+            self.candidates = wrapped;
+            self.engine.retain_only_latest_rejected(&code);
+        }
+        self.highlighted = 0;
+    }
+
+    fn full_composition_code(&self) -> String {
+        let mut code = String::with_capacity(
+            self.locked_segments
+                .iter()
+                .map(|s| s.raw_slice.len())
+                .sum::<usize>()
+                + self.raw_input.len(),
+        );
+        for seg in &self.locked_segments {
+            code.push_str(&seg.raw_slice);
+        }
+        code.push_str(&self.raw_input);
+        code.to_ascii_lowercase()
+    }
+
+    fn record_last_commit(
+        &mut self,
+        code: String,
+        text: String,
+        prev_committed_word: Option<String>,
+        pending_lexicon: Option<PendingLexiconCommit>,
+    ) {
+        self.last_commit = Some(LastCommitContext {
+            code,
+            text,
+            committed_at_ms: self.last_ts_ms,
+            prev_committed_word,
+            trailing_chars: 0,
+            backspaces_seen: 0,
+            demoted: false,
+            pending_lexicon,
+        });
+    }
+
+    fn flush_pending_lexicon_commit(&self, pending: PendingLexiconCommit) {
+        if let Ok(mut lex) = self.engine.user_lexicon.write() {
+            let mut prev = pending.prev_committed_word.clone();
+            for (word, syllables) in &pending.segments {
+                if !syllables.is_empty() {
+                    lex.record_commit(word, syllables, prev.as_deref(), pending.ts_ms);
+                    prev = Some(word.clone());
+                }
+            }
+            if let Some((final_text, all_syllables)) = &pending.combined {
+                if !all_syllables.is_empty() && all_syllables.len() <= 8 {
+                    lex.record_commit(
+                        final_text,
+                        all_syllables,
+                        pending.prev_committed_word.as_deref(),
+                        pending.ts_ms,
+                    );
+                }
+            }
+        }
+    }
+
+    fn observe_post_commit_delete(&mut self, ts_ms: u64, whole_delete_or_undo: bool) {
+        let Some(ref mut ctx) = self.last_commit else {
+            return;
+        };
+        if ctx.demoted {
+            return;
+        }
+        if ts_ms.saturating_sub(ctx.committed_at_ms) > REJECTION_WINDOW_MS {
+            self.finalize_last_commit_if_accepted();
+            return;
+        }
+        let should_demote = if whole_delete_or_undo {
+            true
+        } else {
+            ctx.backspaces_seen += 1;
+            ctx.backspaces_seen > ctx.trailing_chars
+        };
+        if should_demote {
+            ctx.demoted = true;
+            // Cancel deferred UserLexicon learning so mistaken picks never pollute word frequency.
+            ctx.pending_lexicon = None;
+            self.engine
+                .note_rejected_candidate(&ctx.code, &ctx.text, ts_ms);
+            // Restore pre-commit bigram context so retyping does not condition on the deleted error.
+            self.last_committed_word = ctx.prev_committed_word.clone();
+        }
+    }
+
+    fn finalize_last_commit_if_accepted(&mut self) {
+        if let Some(ctx) = self.last_commit.take() {
+            if !ctx.demoted {
+                if let Some(pending) = ctx.pending_lexicon {
+                    self.flush_pending_lexicon_commit(pending);
+                }
+                self.engine.clear_rejected_code(&ctx.code);
+            }
         }
     }
 
@@ -1185,42 +1421,61 @@ impl InputSession {
         }
 
         // Complete commit!
+        self.finalize_last_commit_if_accepted();
+        let full_code = self.full_composition_code();
+        let prev_committed_word = self.last_committed_word.clone();
         let mut final_text = String::new();
         let mut all_syllables = Vec::new();
+        let mut segments: Vec<(String, Vec<SyllableId>)> = Vec::new();
         for seg in &self.locked_segments {
             final_text.push_str(&seg.text);
             all_syllables.extend(seg.syllables.iter().copied());
+            if !seg.syllables.is_empty() {
+                segments.push((seg.text.clone(), seg.syllables.clone()));
+            }
         }
         final_text.push_str(&cand.text);
         all_syllables.extend(cand.syllables.iter().copied());
+        if !cand.syllables.is_empty() {
+            segments.push((cand.text.clone(), cand.syllables.clone()));
+        }
 
-        // Learn individual segments & combined phrase in UserLexicon
-        if let Ok(mut lex) = self.engine.user_lexicon.write() {
-            let mut prev = self.last_committed_word.clone();
-            for seg in &self.locked_segments {
-                if !seg.syllables.is_empty() {
-                    lex.record_commit(&seg.text, &seg.syllables, prev.as_deref(), self.last_ts_ms);
-                    prev = Some(seg.text.clone());
-                }
-            }
-            if !cand.syllables.is_empty() {
-                lex.record_commit(&cand.text, &cand.syllables, prev.as_deref(), self.last_ts_ms);
-            } else if matches!(cand.source, CandidateSource::RawAscii) {
+        let combined = if !self.locked_segments.is_empty()
+            && !all_syllables.is_empty()
+            && all_syllables.len() <= 8
+        {
+            Some((final_text.clone(), all_syllables))
+        } else {
+            None
+        };
+
+        if matches!(cand.source, CandidateSource::RawAscii) {
+            if let Ok(mut lex) = self.engine.user_lexicon.write() {
                 // ASCII words carry no syllables: remember them separately so the next `wind*`
                 // composition can offer them straight away.
                 lex.record_english_commit(&cand.text, self.last_ts_ms);
             }
-            // If user built a multi-segment phrase (<= 8 chars), learn whole phrase too!
-            if !self.locked_segments.is_empty()
-                && !all_syllables.is_empty()
-                && all_syllables.len() <= 8
-            {
-                lex.record_commit(
-                    &final_text,
-                    &all_syllables,
-                    self.last_committed_word.as_deref(),
-                    self.last_ts_ms,
+            self.last_commit = None;
+        } else {
+            let pending = if segments.is_empty() && combined.is_none() {
+                None
+            } else {
+                Some(PendingLexiconCommit {
+                    segments,
+                    combined,
+                    prev_committed_word: prev_committed_word.clone(),
+                    ts_ms: self.last_ts_ms,
+                })
+            };
+            if !full_code.is_empty() {
+                self.record_last_commit(
+                    full_code,
+                    final_text.clone(),
+                    prev_committed_word,
+                    pending,
                 );
+            } else if let Some(p) = pending {
+                self.flush_pending_lexicon_commit(p);
             }
         }
 
@@ -1303,6 +1558,12 @@ impl InputSession {
             charset: cfg.charset,
             hud_badge,
         }
+    }
+}
+
+impl Drop for InputSession {
+    fn drop(&mut self) {
+        self.finalize_last_commit_if_accepted();
     }
 }
 
@@ -2658,5 +2919,311 @@ mod tests {
             "selecting #2 user candidate on abbrev `cs` must promote it to #1, got {:?}",
             ab2.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
         );
+    }
+
+    fn type_chars_at(session: &mut InputSession, text: &str, ts_ms: u64) -> KeyOutcome {
+        let mut last = session.process_key(KeyEvent {
+            kind: KeyEventKind::KeyUp,
+            key: KeyCode::Space,
+            unicode: None,
+            modifiers: Modifiers::empty(),
+            timestamp_ms: ts_ms,
+            tz_offset_minutes: 480,
+        });
+        for ch in text.chars() {
+            last = session.process_key(KeyEvent {
+                kind: KeyEventKind::KeyDown,
+                key: KeyCode::Char(ch),
+                unicode: Some(ch),
+                modifiers: Modifiers::empty(),
+                timestamp_ms: ts_ms,
+                tz_offset_minutes: 480,
+            });
+        }
+        last
+    }
+
+    fn press_key_at(
+        session: &mut InputSession,
+        key: KeyCode,
+        modifiers: Modifiers,
+        ts_ms: u64,
+    ) -> KeyOutcome {
+        let unicode = match key {
+            KeyCode::Char(c) => Some(c),
+            KeyCode::Space => Some(' '),
+            _ => None,
+        };
+        session.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key,
+            unicode,
+            modifiers,
+            timestamp_ms: ts_ms,
+            tz_offset_minutes: 480,
+        })
+    }
+
+    fn rotation_test_engine() -> Arc<ZhuoEngineCore> {
+        let mut b = DictBuilder::new();
+        let shi = lookup_syllable("shi").unwrap();
+        let ha = lookup_syllable("ha").unwrap();
+        let ce = lookup_syllable("ce").unwrap();
+        let wo = lookup_syllable("wo").unwrap();
+        b.add_entries([
+            zhuo_dict::RawWordEntry {
+                word: "是".into(),
+                syllables: vec![shi],
+                weight: 90_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "时".into(),
+                syllables: vec![shi],
+                weight: 70_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "十".into(),
+                syllables: vec![shi],
+                weight: 50_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "事".into(),
+                syllables: vec![shi],
+                weight: 30_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "哈".into(),
+                syllables: vec![ha],
+                weight: 80_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "蛤".into(),
+                syllables: vec![ha],
+                weight: 40_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "测试".into(),
+                syllables: vec![ce, shi],
+                weight: 90_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "侧视".into(),
+                syllables: vec![ce, shi],
+                weight: 60_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "策士".into(),
+                syllables: vec![ce, shi],
+                weight: 40_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "我".into(),
+                syllables: vec![wo],
+                weight: 85_000.0,
+            },
+        ]);
+        let dict = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let user = UserLexicon::in_memory();
+        Arc::new(ZhuoEngineCore::new(dict, user, EngineConfig::default()))
+    }
+
+    #[test]
+    fn backspace_after_commit_rotates_candidates_sequentially_and_protects_reduplication() {
+        let eng = rotation_test_engine();
+        let mut s = eng.create_session();
+
+        // 1) Normal reduplication (`哈哈`) without Backspace MUST keep #1 unchanged.
+        let r_ha1 = type_chars_at(&mut s, "ha", 10_000);
+        assert_eq!(r_ha1.candidates[0].text, "哈");
+        assert_eq!(
+            press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 10_100)
+                .commit_text
+                .as_deref(),
+            Some("哈")
+        );
+        let r_ha2 = type_chars_at(&mut s, "ha", 10_300);
+        assert_eq!(r_ha2.candidates[0].text, "哈");
+        assert_eq!(
+            press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 10_400)
+                .commit_text
+                .as_deref(),
+            Some("哈")
+        );
+
+        // 2) Sequential wrong-pick + Backspace + retype rotates #1 -> #2 -> #3 -> #4 cleanly,
+        //    and rejected words sink behind unseen Chinese peers instead of cluttering #2/#3.
+        let s1 = type_chars_at(&mut s, "shi", 20_000);
+        assert_eq!(s1.candidates[0].text, "是");
+        assert_eq!(s1.candidates[1].text, "时");
+        assert_eq!(s1.candidates[2].text, "十");
+        assert_eq!(s1.candidates[3].text, "事");
+        assert_eq!(
+            press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 20_100)
+                .commit_text
+                .as_deref(),
+            Some("是")
+        );
+        let bs1 = press_key_at(&mut s, KeyCode::Backspace, Modifiers::empty(), 20_500);
+        assert!(!bs1.consumed, "idle Backspace must still pass through to host editor");
+
+        let s2 = type_chars_at(&mut s, "shi", 21_000);
+        let texts2: Vec<&str> = s2.candidates.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts2[0], "时", "expected #2 candidate promoted to #1, got {texts2:?}");
+        assert_eq!(texts2[1], "十", "expected #3 candidate shifted to #2, got {texts2:?}");
+        assert_eq!(texts2[2], "事", "expected #4 candidate shifted to #3, got {texts2:?}");
+
+        assert_eq!(
+            press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 21_100)
+                .commit_text
+                .as_deref(),
+            Some("时")
+        );
+        assert!(!press_key_at(&mut s, KeyCode::Backspace, Modifiers::empty(), 21_500).consumed);
+
+        let s3 = type_chars_at(&mut s, "shi", 22_000);
+        let texts3: Vec<&str> = s3.candidates.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts3[0], "十", "expected #3 candidate promoted to #1, got {texts3:?}");
+        assert_eq!(texts3[1], "事", "expected #4 candidate shifted to #2, got {texts3:?}");
+
+        assert_eq!(
+            press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 22_100)
+                .commit_text
+                .as_deref(),
+            Some("十")
+        );
+        assert!(!press_key_at(&mut s, KeyCode::Backspace, Modifiers::empty(), 22_500).consumed);
+
+        let s4 = type_chars_at(&mut s, "shi", 23_000);
+        assert_eq!(s4.candidates[0].text, "事");
+        assert_eq!(
+            press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 23_100)
+                .commit_text
+                .as_deref(),
+            Some("事")
+        );
+
+        // 3) Accepting `事` and moving on to another word clears the temporary demotion list for
+        //    `shi`, so `是` is no longer banished to the tail when retyping `shi` next.
+        let _ = type_chars_at(&mut s, "ha", 23_500);
+        let _ = press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 23_600);
+        assert!(eng.rejected_texts("shi", 24_000).is_empty());
+        let s_after = type_chars_at(&mut s, "shi", 24_000);
+        assert_eq!(s_after.candidates[0].text, "事");
+        assert_eq!(s_after.candidates[1].text, "是");
+        s.reset_composition();
+
+        // 4) Exhausting all Chinese candidates for a 2-option code wraps cleanly without getting stuck.
+        let _ = type_chars_at(&mut s, "ha", 40_000);
+        assert_eq!(
+            press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 40_100)
+                .commit_text
+                .as_deref(),
+            Some("哈")
+        );
+        let _ = press_key_at(&mut s, KeyCode::Backspace, Modifiers::empty(), 40_200);
+        let wrap1 = type_chars_at(&mut s, "ha", 40_400);
+        assert_eq!(wrap1.candidates[0].text, "蛤");
+        assert_eq!(
+            press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 40_500)
+                .commit_text
+                .as_deref(),
+            Some("蛤")
+        );
+        let _ = press_key_at(&mut s, KeyCode::Backspace, Modifiers::empty(), 40_600);
+        let wrap2 = type_chars_at(&mut s, "ha", 40_800);
+        assert_eq!(wrap2.candidates[0].text, "哈");
+    }
+
+    #[test]
+    fn post_commit_undo_word_delete_punct_refresh_and_expiry_edges() {
+        let eng = rotation_test_engine();
+        let mut s = eng.create_session();
+
+        // 1) Multi-char word: repeated Backspaces + Option+Backspace word delete + Cmd+Z undo.
+        let _ = type_chars_at(&mut s, "wo", 10_000);
+        let _ = press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 10_100);
+        assert_eq!(s.last_committed_word.as_deref(), Some("我"));
+
+        let _ = type_chars_at(&mut s, "ceshi", 10_500);
+        assert_eq!(
+            press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 10_600)
+                .commit_text
+                .as_deref(),
+            Some("测试")
+        );
+        // Press Backspace twice for the 2-char phrase; pre-commit context restores to "我".
+        assert!(!press_key_at(&mut s, KeyCode::Backspace, Modifiers::empty(), 10_800).consumed);
+        assert!(!press_key_at(&mut s, KeyCode::Backspace, Modifiers::empty(), 10_900).consumed);
+        assert_eq!(s.last_committed_word.as_deref(), Some("我"));
+
+        let c2 = type_chars_at(&mut s, "ceshi", 11_200);
+        assert_eq!(c2.candidates[0].text, "侧视");
+        assert_eq!(
+            press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 11_300)
+                .commit_text
+                .as_deref(),
+            Some("侧视")
+        );
+        // Option+Backspace (macOS word delete) triggers demotion in a single keypress.
+        assert!(!press_key_at(&mut s, KeyCode::Backspace, Modifiers::ALT, 11_500).consumed);
+        let c3 = type_chars_at(&mut s, "ceshi", 11_800);
+        assert_eq!(c3.candidates[0].text, "策士");
+        s.reset_composition();
+
+        // Cmd+Z undo also demotes the just-committed word while passing through to host.
+        let eng_undo = rotation_test_engine();
+        let mut su = eng_undo.create_session();
+        let _ = type_chars_at(&mut su, "ceshi", 20_000);
+        assert_eq!(
+            press_key_at(&mut su, KeyCode::Space, Modifiers::empty(), 20_100)
+                .commit_text
+                .as_deref(),
+            Some("测试")
+        );
+        let undo_res = press_key_at(&mut su, KeyCode::Char('z'), Modifiers::META, 20_400);
+        assert!(!undo_res.consumed);
+        let after_undo = type_chars_at(&mut su, "ceshi", 20_800);
+        assert_eq!(after_undo.candidates[0].text, "侧视");
+
+        // 2) Punctuation-triggered commit (`shi,` -> `是，`): 1 Backspace only deletes `，`
+        //    (no demotion); 2 Backspaces delete `是` too (triggers demotion).
+        let eng_p = rotation_test_engine();
+        let mut sp = eng_p.create_session();
+        let _ = type_chars_at(&mut sp, "shi", 30_000);
+        let p_commit = press_key_at(&mut sp, KeyCode::Char(','), Modifiers::empty(), 30_100);
+        assert_eq!(p_commit.commit_text.as_deref(), Some("是，"));
+        let _ = press_key_at(&mut sp, KeyCode::Backspace, Modifiers::empty(), 30_300);
+        let p_retype1 = type_chars_at(&mut sp, "shi", 30_500);
+        assert_eq!(p_retype1.candidates[0].text, "是");
+        let p_commit2 = press_key_at(&mut sp, KeyCode::Char(','), Modifiers::empty(), 30_600);
+        assert_eq!(p_commit2.commit_text.as_deref(), Some("是，"));
+        let _ = press_key_at(&mut sp, KeyCode::Backspace, Modifiers::empty(), 30_800);
+        let _ = press_key_at(&mut sp, KeyCode::Backspace, Modifiers::empty(), 30_900);
+        let p_retype2 = type_chars_at(&mut sp, "shi", 31_100);
+        assert_eq!(p_retype2.candidates[0].text, "时");
+
+        // 3) Multi-step correction refreshes earlier rejected entries so step 1 doesn't expire
+        //    mid-chain, while a stale Backspace past REJECTION_WINDOW_MS (10s) does not demote.
+        let eng_t = rotation_test_engine();
+        let mut st = eng_t.create_session();
+        let _ = type_chars_at(&mut st, "shi", 50_000);
+        let _ = press_key_at(&mut st, KeyCode::Space, Modifiers::empty(), 50_100); // 是
+        let _ = press_key_at(&mut st, KeyCode::Backspace, Modifiers::empty(), 50_500);
+        let _ = type_chars_at(&mut st, "shi", 56_000); // 时
+        let _ = press_key_at(&mut st, KeyCode::Space, Modifiers::empty(), 56_100);
+        let _ = press_key_at(&mut st, KeyCode::Backspace, Modifiers::empty(), 56_500);
+        // At t=62_000, >10s elapsed since first delete (50_500) but <10s since second (56_500).
+        let mid_chain = type_chars_at(&mut st, "shi", 62_000);
+        assert_eq!(mid_chain.candidates[0].text, "十");
+        st.reset_composition();
+
+        // Stale Backspace (>10s after commit) must not demote.
+        let eng_exp = rotation_test_engine();
+        let mut se = eng_exp.create_session();
+        let _ = type_chars_at(&mut se, "shi", 80_000);
+        let _ = press_key_at(&mut se, KeyCode::Space, Modifiers::empty(), 80_100);
+        let _ = press_key_at(&mut se, KeyCode::Backspace, Modifiers::empty(), 90_500);
+        let after_stale = type_chars_at(&mut se, "shi", 91_000);
+        assert_eq!(after_stale.candidates[0].text, "是");
     }
 }

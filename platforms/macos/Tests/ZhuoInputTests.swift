@@ -406,6 +406,44 @@ final class ZhuoInputTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(sendKey(char: " ", keyCode: 49))
     }
 
+    @MainActor
+    func testBackspaceAfterCommitRotatesCandidatesAndKeepsReduplication() {
+        // 1) Typing the same pinyin twice WITHOUT Backspace keeps #1 candidate for reduplication.
+        typeAscii("ha")
+        let haFirst = ZhuoCandidatePanel.shared.lastResponse?.candidates.first?.text
+        XCTAssertNotNil(haFirst)
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        typeAscii("ha")
+        XCTAssertEqual(ZhuoCandidatePanel.shared.lastResponse?.candidates.first?.text, haFirst)
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+
+        // 2) Wrong #1 pick -> idle Backspace (passed through to host) -> retype same pinyin:
+        //    original #2 moves to #1, and repeating moves original #3 to #1.
+        typeAscii("shi")
+        let initial = ZhuoCandidatePanel.shared.lastResponse?.candidates.map(\.text) ?? []
+        XCTAssertGreaterThanOrEqual(initial.count, 3)
+
+        // Commit #1, then press Backspace while idle (must return false / not consumed).
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, initial[0])
+        XCTAssertFalse(sendKey(char: "", keyCode: 51))
+
+        // Retype `shi`: #2 must now lead.
+        typeAscii("shi")
+        let afterFirstDelete = ZhuoCandidatePanel.shared.lastResponse?.candidates.map(\.text) ?? []
+        XCTAssertEqual(afterFirstDelete.first, initial[1])
+
+        // Commit the new #1 (initial[1]), delete again, and retype `shi`: #3 must now lead.
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+        XCTAssertEqual(client.insertedStrings.last, initial[1])
+        XCTAssertFalse(sendKey(char: "", keyCode: 51))
+
+        typeAscii("shi")
+        let afterSecondDelete = ZhuoCandidatePanel.shared.lastResponse?.candidates.map(\.text) ?? []
+        XCTAssertEqual(afterSecondDelete.first, initial[2])
+        XCTAssertTrue(sendKey(char: " ", keyCode: 49))
+    }
+
     func testInputSourceMetadataAndVersion() {
         XCTAssertEqual(InputSourceRegistrar.bundleIdentifier, "com.youdroid.inputmethod.zhuo")
         XCTAssertEqual(InputSourceRegistrar.primaryModeID, "com.youdroid.inputmethod.zhuo.pinyin")
