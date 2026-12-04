@@ -3226,4 +3226,106 @@ mod tests {
         let after_stale = type_chars_at(&mut se, "shi", 91_000);
         assert_eq!(after_stale.candidates[0].text, "是");
     }
+
+    #[test]
+    fn trailing_complete_syllable_in_phrase_not_hijacked_by_learned_prefix_split() {
+        let mut b = DictBuilder::new();
+        let jin = lookup_syllable("jin").unwrap();
+        let rong = lookup_syllable("rong").unwrap();
+        let gang = lookup_syllable("gang").unwrap();
+        let gan = lookup_syllable("gan").unwrap();
+        let guo = lookup_syllable("guo").unwrap();
+        let ga = lookup_syllable("ga").unwrap();
+        let yi = lookup_syllable("yi").unwrap();
+        let ge = lookup_syllable("ge").unwrap();
+        let fang = lookup_syllable("fang").unwrap();
+        let fan = lookup_syllable("fan").unwrap();
+        b.add_entries([
+            zhuo_dict::RawWordEntry {
+                word: "金融".into(),
+                syllables: vec![jin, rong],
+                weight: 90_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "港".into(),
+                syllables: vec![gang],
+                weight: 40_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "刚".into(),
+                syllables: vec![gang],
+                weight: 35_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "坩埚".into(),
+                syllables: vec![gan, guo],
+                weight: 70_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "尴尬".into(),
+                syllables: vec![gan, ga],
+                weight: 85_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "一个".into(),
+                syllables: vec![yi, ge],
+                weight: 95_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "方".into(),
+                syllables: vec![fang],
+                weight: 50_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "反感".into(),
+                syllables: vec![fan, gan],
+                weight: 85_000.0,
+            },
+        ]);
+        let dict = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let mut user = UserLexicon::in_memory();
+        // Heavily boost `坩埚` and `尴尬` in UserLexicon to mirror the reported scenario.
+        for i in 0..5u64 {
+            user.record_commit("坩埚", &[gan, guo], None, 1_000_000 + i);
+            user.record_commit("尴尬", &[gan, ga], None, 1_000_010 + i);
+        }
+        let eng = Arc::new(ZhuoEngineCore::new(dict, user, EngineConfig::default()));
+        let mut s = eng.create_session();
+
+        // `jinronggang` must keep `gang` intact as `jin'rong'gang`, not `jin'rong'gan'g`.
+        let out = type_chars_at(&mut s, "jinronggang", 2_000_000);
+        assert_eq!(out.preedit_text, "jin'rong'gang");
+        assert_eq!(out.candidates[0].text, "金融港");
+        assert!(
+            out.candidates
+                .iter()
+                .all(|c| c.text != "金融坩埚" && c.text != "金融尴尬"),
+            "unexpected gan+g prefix split in jinronggang: {:?}",
+            out.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+
+        // Typing the next vowel `a` (`jinrongganga`) immediately resolves to `金融尴尬`.
+        let out_a = press_key_at(&mut s, KeyCode::Char('a'), Modifiers::empty(), 2_000_100);
+        assert_eq!(out_a.candidates[0].text, "金融尴尬");
+        s.reset_composition();
+
+        // Explicit apostrophe (`jinronggan'g`) still produces `金融坩埚`.
+        let out_apos = type_chars_at(&mut s, "jinronggan'g", 2_000_200);
+        assert!(
+            out_apos
+                .candidates
+                .iter()
+                .any(|c| c.text == "金融坩埚" || c.text == "金融尴尬"),
+            "expected gan'g completion with explicit apostrophe, got {:?}",
+            out_apos.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+        s.reset_composition();
+
+        // `yigefang` keeps `fang` intact (`一个方`), and `yigefanga` shifts to `一个反感`.
+        let out_fang = type_chars_at(&mut s, "yigefang", 2_000_300);
+        assert_eq!(out_fang.preedit_text, "yi'ge'fang");
+        assert_eq!(out_fang.candidates[0].text, "一个方");
+        let out_fanga = press_key_at(&mut s, KeyCode::Char('a'), Modifiers::empty(), 2_000_400);
+        assert_eq!(out_fanga.candidates[0].text, "一个反感");
+    }
 }

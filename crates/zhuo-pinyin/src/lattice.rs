@@ -218,53 +218,6 @@ fn build_full_pinyin_dag(
             }
         }
 
-        // 3) Trailing prefix edges: the token that ends the input may still be an unfinished
-        // syllable while typing (`zhongg` -> `zhong` + `guo`, `gongne` -> `gong` + `neng`).
-        let tail_len = n - i;
-        if !whole_is_syllable && (1..=5).contains(&tail_len) {
-            let tail = &bytes[i..n];
-            if !tail.contains(&b'\'') {
-                if let Ok(tail_str) = std::str::from_utf8(tail) {
-                    let exact = lookup_syllable(tail_str);
-                    // A whole-input syllable (`ji`) is never silently extended, and a bare one-letter
-                    // tail (`nv|e`) would only produce junk like `nv` + `er`, so a completion needs a
-                    // real unfinished syllable: no syllable yet, a nasal, or 2+ letters after another
-                    // syllable. Nasals (`gongn`, `gongm`) are syllables themselves, yet they are
-                    // nearly always the start of a longer one; without completions for them the input
-                    // cannot reach the end and typo correction would rewrite `gongn` as `gong`.
-                    // A doubled nasal (`enn`, `tiann`) is a stuck key instead, left to typo recovery.
-                    let forced_completion =
-                        is_nasal_syllable(tail_str) && (i == 0 || bytes[i] != bytes[i - 1]);
-                    let allow_extend =
-                        exact.is_none() || (i > 0 && (tail_len >= 2 || forced_completion));
-                    if allow_extend {
-                        for syl in prefixes_of(tail_str) {
-                            // A completed syllable keeps its zero-penalty edge; only longer syllables
-                            // are worth adding as unfinished-syllable completions.
-                            if Some(syl) == exact {
-                                continue;
-                            }
-                            // Completing a tail that is no syllable yet is what the user aims at, while
-                            // extending an already valid syllable (`fan|ti` -> `fan|tie`, `shou|ji` ->
-                            // `shou|jia`) is only a guess and must stay below the exact readings.
-                            let penalty_q8 = if exact.is_none() || forced_completion {
-                                TRAILING_PREFIX_PENALTY_Q8
-                            } else {
-                                SPECULATIVE_EXTENSION_PENALTY_Q8
-                            };
-                            edges.push(SyllableEdge {
-                                start: i as u16,
-                                end: n as u16,
-                                syllable: syl,
-                                match_kind: MatchKind::Prefix,
-                                penalty_q8,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
         i += 1;
     }
 
@@ -287,6 +240,104 @@ fn build_full_pinyin_dag(
             && spanned_by_exact[s]
         {
             e.penalty_q8 = e.penalty_q8.saturating_add(VOWEL_HIATUS_PENALTY_Q8);
+        }
+    }
+
+    // Compute positions reachable from 0 purely via unpenalized Exact syllables (skipping `'`),
+    // then mark interior positions of any reachable trailing Exact syllable `(s..n)`.
+    //
+    // This generalizes the `whole_is_syllable` guard to multi-syllable inputs: when the tail is
+    // already a complete, cleanly reachable syllable (`jin|rong|gang`, `yi|ge|fang`, `yi|ge|jin`),
+    // we must not bisect it with a trailing `Prefix` edge (`gan + g`, `fan + g`, `ji + n`) that
+    // lets two-char guesses (`金融坩埚`, `金融尴尬`, `一个反感`) hijack the intended syllable.
+    // Meanwhile, inputs whose only trailing Exact syllable is a penalized vowel-hiatus split
+    // (`quang` -> `qu|ang` bisecting `quan`, `yuang`, `tuang`, `tiang`) or has an explicit
+    // apostrophe (`jinronggan'g`) still allow normal trailing prefix completion.
+    let mut exact_reachable = vec![false; n + 1];
+    exact_reachable[0] = true;
+    let mut edge_idx = 0usize;
+    for pos in 0..n {
+        if exact_reachable[pos] && bytes[pos] == b'\'' {
+            exact_reachable[pos + 1] = true;
+        }
+        while edge_idx < edges.len() && (edges[edge_idx].start as usize) < pos {
+            edge_idx += 1;
+        }
+        while edge_idx < edges.len() && (edges[edge_idx].start as usize) == pos {
+            let e = &edges[edge_idx];
+            if exact_reachable[pos] && e.match_kind == MatchKind::Exact && e.penalty_q8 == 0 {
+                exact_reachable[e.end as usize] = true;
+            }
+            edge_idx += 1;
+        }
+    }
+    let mut inside_trailing_exact = vec![false; n + 1];
+    for e in edges.iter() {
+        let s = e.start as usize;
+        let end = e.end as usize;
+        if e.match_kind == MatchKind::Exact
+            && e.penalty_q8 == 0
+            && end == n
+            && end > s + 1
+            && exact_reachable[s]
+        {
+            for flag in &mut inside_trailing_exact[(s + 1)..end] {
+                *flag = true;
+            }
+        }
+    }
+
+    // 3) Trailing prefix edges: the token that ends the input may still be an unfinished
+    // syllable while typing (`zhongg` -> `zhong` + `guo`, `gongne` -> `gong` + `neng`).
+    if !whole_is_syllable {
+        let start_min = n.saturating_sub(5);
+        for i in start_min..n {
+            if bytes[i] == b'\'' || inside_trailing_exact[i] {
+                continue;
+            }
+            let tail_len = n - i;
+            let tail = &bytes[i..n];
+            if tail.contains(&b'\'') {
+                continue;
+            }
+            if let Ok(tail_str) = std::str::from_utf8(tail) {
+                let exact = lookup_syllable(tail_str);
+                // A whole-input syllable (`ji`) is never silently extended, and a bare one-letter
+                // tail (`nv|e`) would only produce junk like `nv` + `er`, so a completion needs a
+                // real unfinished syllable: no syllable yet, a nasal, or 2+ letters after another
+                // syllable. Nasals (`gongn`, `gongm`) are syllables themselves, yet they are
+                // nearly always the start of a longer one; without completions for them the input
+                // cannot reach the end and typo correction would rewrite `gongn` as `gong`.
+                // A doubled nasal (`enn`, `tiann`) is a stuck key instead, left to typo recovery.
+                let forced_completion =
+                    is_nasal_syllable(tail_str) && (i == 0 || bytes[i] != bytes[i - 1]);
+                let allow_extend =
+                    exact.is_none() || (i > 0 && (tail_len >= 2 || forced_completion));
+                if allow_extend {
+                    for syl in prefixes_of(tail_str) {
+                        // A completed syllable keeps its zero-penalty edge; only longer syllables
+                        // are worth adding as unfinished-syllable completions.
+                        if Some(syl) == exact {
+                            continue;
+                        }
+                        // Completing a tail that is no syllable yet is what the user aims at, while
+                        // extending an already valid syllable (`fan|ti` -> `fan|tie`, `shou|ji` ->
+                        // `shou|jia`) is only a guess and must stay below the exact readings.
+                        let penalty_q8 = if exact.is_none() || forced_completion {
+                            TRAILING_PREFIX_PENALTY_Q8
+                        } else {
+                            SPECULATIVE_EXTENSION_PENALTY_Q8
+                        };
+                        edges.push(SyllableEdge {
+                            start: i as u16,
+                            end: n as u16,
+                            syllable: syl,
+                            match_kind: MatchKind::Prefix,
+                            penalty_q8,
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -595,6 +646,58 @@ mod tests {
             .edges
             .iter()
             .any(|e| e.match_kind == MatchKind::Prefix && e.start == 5 && e.end == 6));
+    }
+
+    #[test]
+    fn trailing_complete_syllable_in_phrase_is_not_bisected_by_prefix_edge() {
+        // Multi-syllable inputs ending with a complete reachable syllable (`jinrong|gang`,
+        // `yige|fang`, `yige|jin`) must not bisect that tail syllable with a trailing Prefix edge.
+        for (raw, bad_start) in [("jinronggang", 10u16), ("yigefang", 7u16), ("yigejin", 6u16)] {
+            let lat = build_syllable_dag(raw, PinyinSchema::FullPinyin, FuzzyFlags::empty());
+            assert!(
+                !lat.edges
+                    .iter()
+                    .any(|e| e.match_kind == MatchKind::Prefix && e.start == bad_start),
+                "unexpected bisecting Prefix edge at {bad_start} in `{raw}`: {:?}",
+                lat.edges
+                    .iter()
+                    .filter(|e| e.match_kind == MatchKind::Prefix)
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        // Explicit apostrophe (`jinronggan'g`) still allows trailing prefix completion.
+        let lat_apos =
+            build_syllable_dag("jinronggan'g", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(lat_apos.edges.iter().any(|e| {
+            e.match_kind == MatchKind::Prefix
+                && e.start == 11
+                && e.end == 12
+                && e.syllable.text() == "guo"
+        }));
+
+        // Genuine unfinished tails & vowel-hiatus `-uang`/`-iang` stems (`quang` -> `quan|g`,
+        // `yuang` -> `yuan|g`, `tiang` -> `tian|g`, etc.) keep their trailing Prefix completions.
+        for (raw, expected_start, expected_syl) in [
+            ("jinronggangg", 11u16, "gan"),
+            ("yigefanga", 7u16, "gan"),
+            ("quang", 4u16, "guo"),
+            ("yuang", 4u16, "gong"),
+            ("tuang", 4u16, "gou"),
+            ("xuang", 4u16, "gou"),
+            ("diang", 4u16, "gong"),
+            ("tiang", 4u16, "gong"),
+        ] {
+            let lat = build_syllable_dag(raw, PinyinSchema::FullPinyin, FuzzyFlags::empty());
+            assert!(
+                lat.edges.iter().any(|e| {
+                    e.match_kind == MatchKind::Prefix
+                        && e.start == expected_start
+                        && e.syllable.text() == expected_syl
+                }),
+                "expected Prefix `{expected_syl}` at {expected_start} in `{raw}`"
+            );
+        }
     }
 
     #[test]
