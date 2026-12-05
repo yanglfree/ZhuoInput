@@ -155,6 +155,7 @@ final class KeyboardViewController: UIInputViewController {
   private static let idleHeight: CGFloat = 264
   private static let composingHeight: CGFloat = 286
   private static let idlePuncts: [String] = ["，", "。", "？", "！", "、", "：", "；", "…", "@", "~"]
+  private static let layoutPrefKey = "zhuo.keyboard.preferredChineseIsT9"
 
   private var enginePtr: OpaquePointer?
   private var sessionPtr: OpaquePointer?
@@ -212,6 +213,7 @@ final class KeyboardViewController: UIInputViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    loadPersistedLayoutPreference()
     palette = resolvedPalette()
     setupUI()
     initEngineIfNeeded()
@@ -238,10 +240,12 @@ final class KeyboardViewController: UIInputViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    loadPersistedLayoutPreference()
     initEngineIfNeeded()
     syncConfigAndPhrases()
     applyTheme()
     if let s = sessionPtr {
+      zhuo_session_set_t9(s, isT9Mode)
       var res = ZhuoKeyResult()
       let appId = "com.apple.UIKit.KeyboardExtension"
       appId.withCString { cApp in
@@ -1036,13 +1040,22 @@ final class KeyboardViewController: UIInputViewController {
 
   // MARK: - Actions & Input Routing
 
+  private func loadPersistedLayoutPreference() {
+    if let saved = UserDefaults.standard.object(forKey: Self.layoutPrefKey) as? Bool {
+      preferredChineseIsT9 = saved
+      if isChineseMode {
+        isT9Mode = saved
+      }
+      userToggledLayout = true
+    }
+  }
+
   private func toggleLayoutMode() {
     guard let s = sessionPtr else { return }
     userToggledLayout = true
     isT9Mode.toggle()
-    if isChineseMode {
-      preferredChineseIsT9 = isT9Mode
-    }
+    preferredChineseIsT9 = isT9Mode
+    UserDefaults.standard.set(preferredChineseIsT9, forKey: Self.layoutPrefKey)
     if isT9Mode && !isChineseMode {
       // Switching to 9-key enters Chinese mode so digits compose pinyin
       var res = ZhuoKeyResult()
@@ -1285,6 +1298,9 @@ final class KeyboardViewController: UIInputViewController {
     }
     if let eng = enginePtr {
       sessionPtr = zhuo_session_new(eng)
+      if let s = sessionPtr {
+        zhuo_session_set_t9(s, isT9Mode)
+      }
       syncConfigAndPhrases()
     }
   }
@@ -1304,6 +1320,7 @@ final class KeyboardViewController: UIInputViewController {
          let layout = obj["default_layout"] as? String {
         isT9Mode = (layout == "t9")
         preferredChineseIsT9 = isT9Mode
+        UserDefaults.standard.set(preferredChineseIsT9, forKey: Self.layoutPrefKey)
         if let s = sessionPtr {
           zhuo_session_set_t9(s, isT9Mode)
         }

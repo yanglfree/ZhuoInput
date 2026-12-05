@@ -2981,6 +2981,84 @@ mod tests {
     }
 
     #[test]
+    fn t9_multi_syllable_high_fanout_phrases_like_ganshenme_and_zhongguo() {
+        let sys_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/compiled/system.zdict");
+        if !sys_path.exists() {
+            return;
+        }
+        let sys = zhuo_dict::SystemDict::open_mmap(&sys_path).unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "zhuo_t9_sys_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let user = zhuo_dict::UserLexicon::open_or_create(&tmp).unwrap();
+        let eng = Arc::new(ZhuoEngineCore::new(sys, user, EngineConfig::default()));
+        let mut s = InputSession::new(eng);
+        s.set_t9_mode(true);
+
+        // Full T9: 426743663 = gan(426) + shen(7436) + me(63) -> 干什么
+        let r_gsm = type_chars(&mut s, "426743663");
+        let gsm_cands: Vec<&str> = r_gsm.candidates.iter().map(|c| c.text.as_str()).collect();
+        assert!(
+            gsm_cands.contains(&"干什么"),
+            "T9 '426743663' must surface '干什么', got {:?} (preedit={:?})",
+            gsm_cands,
+            r_gsm.preedit_text
+        );
+        s.reset_composition();
+
+        // Abbrev T9: 476 = g(4) + s(7) + m(6) -> 干什么
+        let _ = type_chars(&mut s, "476");
+        let abbr_all: Vec<String> = s
+            .candidates_range(0, 20)
+            .iter()
+            .map(|c| c.text.clone())
+            .collect();
+        assert!(
+            abbr_all.iter().any(|w| w == "干什么"),
+            "T9 abbrev '476' must include '干什么', got {:?}",
+            abbr_all
+        );
+        s.reset_composition();
+
+        // 743663 = shen(7436) + me(63) -> 什么 (shen is 4-letter syllable behind pi/qi/ri/si/pie/qie/she)
+        let r_sm = type_chars(&mut s, "743663");
+        assert_eq!(
+            r_sm.candidates.first().map(|c| c.text.as_str()),
+            Some("什么"),
+            "T9 '743663' must rank '什么' #1, got {:?}",
+            r_sm.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+        s.reset_composition();
+
+        // 94664486 = zhong(94664) + guo(486) -> 中国
+        let r_zg = type_chars(&mut s, "94664486");
+        assert_eq!(
+            r_zg.candidates.first().map(|c| c.text.as_str()),
+            Some("中国"),
+            "T9 '94664486' must rank '中国' #1, got {:?}",
+            r_zg.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+        s.reset_composition();
+
+        // 64924426743663 = ni'zai'gan'shen'me -> 你在干什么
+        let r_sent = type_chars(&mut s, "64924426743663");
+        assert_eq!(
+            r_sent.candidates.first().map(|c| c.text.as_str()),
+            Some("你在干什么"),
+            "T9 sentence '64924426743663' must decode '你在干什么', got {:?}",
+            r_sent.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn lower_ranked_candidate_promotes_to_top1_across_peers_sentences_and_abbrev() {
         let mut b = DictBuilder::new();
         let mut raw = vec![

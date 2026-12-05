@@ -712,6 +712,21 @@ fn collect_word_edges<'a>(
             by_start[e.start as usize].push(e);
         }
     }
+    if lattice.is_t9 {
+        // In T9, each digit maps to 3-4 letters so a single offset often has 10-20 exact syllables.
+        // Prioritize non-prefix, lower-penalty, LONGER syllables first (`shen` len 4 before `pi` len 2).
+        for bucket in &mut by_start {
+            bucket.sort_by(|a, b| {
+                let a_pref = a.match_kind == MatchKind::Prefix;
+                let b_pref = b.match_kind == MatchKind::Prefix;
+                a_pref
+                    .cmp(&b_pref)
+                    .then_with(|| a.penalty_q8.cmp(&b.penalty_q8))
+                    .then_with(|| (b.end - b.start).cmp(&(a.end - a.start)))
+                    .then_with(|| a.syllable.0.cmp(&b.syllable.0))
+            });
+        }
+    }
 
     let mut out = Vec::with_capacity(lattice.raw_len * 16);
     let mut sys_buf: Vec<DictEntryRef<'a>> = Vec::with_capacity(24);
@@ -726,135 +741,152 @@ fn collect_word_edges<'a>(
         path_bnds.clear();
         let mut path_count = 0usize;
         let edge_base = out.len();
-        enum_paths(
-            start,
-            start,
-            0,
-            false,
-            false,
-            lattice.raw_len,
-            &by_start,
-            &lattice.apostrophes,
-            &mut path_syls,
-            &mut path_bnds,
-            &mut path_count,
-            &mut |end, syls, bnds, edge_penalty, has_typo, has_prefix| {
-                let limit = if syls.len() == 1 {
-                    if start == 0 {
-                        if lattice.raw_len == 1 { 10 } else { 24 }
-                    } else if has_prefix {
-                        2
-                    } else {
-                        16
-                    }
+        let mut emit_path = |end: usize,
+                             syls: &[SyllableId],
+                             bnds: &[(u16, u16)],
+                             edge_penalty: i32,
+                             has_typo: bool,
+                             has_prefix: bool| {
+            let limit = if syls.len() == 1 {
+                if start == 0 {
+                    if lattice.raw_len == 1 { 10 } else { 24 }
                 } else if has_prefix {
-                    4
+                    2
                 } else {
-                    12
-                };
-                system.lookup_exact_into(syls, limit, &mut sys_buf);
-
-                let syl_len = syls.len().min(MAX_EDGE_SYLS);
-                let mut syl_arr = [SyllableId::INVALID; MAX_EDGE_SYLS];
-                syl_arr[..syl_len].copy_from_slice(&syls[..syl_len]);
-                let mut bnd_arr = [(0u16, 0u16); MAX_EDGE_SYLS];
-                bnd_arr[..syl_len].copy_from_slice(&bnds[..syl_len]);
-
-                // A bulk-imported word the system dictionary has never seen gets no unigram
-                // evidence: discount unused imports by `UNKNOWN_USER_WORD_PENALTY_Q8` so they
-                // cannot shadow common system words (`异格` vs `一个`). Words the user actually
-                // committed (`is_used`) resolve their exact system unigram even outside `sys_buf`'s
-                // top-N window, and only take a mild OOV floor when genuinely absent.
-                for hit in user.lookup_exact_detailed(syls, now_ms) {
-                    let sys_unigram = sys_buf
-                        .iter()
-                        .find(|e| e.word == hit.word)
-                        .map(|e| e.unigram_q8)
-                        .or_else(|| {
-                            if hit.is_used {
-                                system.lookup_unigram_q8(syls, &hit.word)
-                            } else {
-                                None
-                            }
-                        });
-                    let sys_q8 = match sys_unigram {
-                        Some(q8) => (q8 as i32) / 4,
-                        None if hit.is_used => -(UNKNOWN_USER_WORD_PENALTY_Q8 / 2),
-                        None => -UNKNOWN_USER_WORD_PENALTY_Q8,
-                    };
-                    let base_score = hit.boost as i32 + sys_q8 - edge_penalty
-                        + (syl_len as i32 * tuning.multi_char_len_bonus_q8);
-                    // Cap per-segment user boost inside Viterbi so splitting a word into multiple
-                    // user-known characters cannot accumulate N * boost > N * segment_penalty.
-                    let viterbi_boost_cap = if syl_len == 1 { 620 } else { 1150 };
-                    let viterbi_len_bonus = if syl_len > 1 {
-                        (syl_len as i32) * tuning.multi_char_len_bonus_q8
-                    } else {
-                        0
-                    };
-                    let viterbi_score = (hit.boost as i32).min(viterbi_boost_cap) + sys_q8
-                        - edge_penalty
-                        + viterbi_len_bonus;
-                    let (word_hash, first_char_hash, last_char_hash, char_len) =
-                        word_hashes(&hit.word);
-                    out.push(WordEdge {
-                        start: start as u16,
-                        end: end as u16,
-                        word: Cow::Owned(hit.word),
-                        word_hash,
-                        first_char_hash,
-                        last_char_hash,
-                        char_len,
-                        syllables: syl_arr,
-                        boundaries: bnd_arr,
-                        syl_len: syl_len as u8,
-                        base_score,
-                        viterbi_score,
-                        user_boost: hit.boost,
-                        is_user: true,
-                        is_used: hit.is_used,
-                        is_key_mru: hit.is_key_mru,
-                        has_typo,
-                        has_prefix,
-                    });
+                    16
                 }
+            } else if has_prefix {
+                4
+            } else {
+                12
+            };
+            system.lookup_exact_into(syls, limit, &mut sys_buf);
 
-                // Lookup system dict
-                let len_bonus = if syl_len > 1 {
+            let syl_len = syls.len().min(MAX_EDGE_SYLS);
+            let mut syl_arr = [SyllableId::INVALID; MAX_EDGE_SYLS];
+            syl_arr[..syl_len].copy_from_slice(&syls[..syl_len]);
+            let mut bnd_arr = [(0u16, 0u16); MAX_EDGE_SYLS];
+            bnd_arr[..syl_len].copy_from_slice(&bnds[..syl_len]);
+
+            // A bulk-imported word the system dictionary has never seen gets no unigram
+            // evidence: discount unused imports by `UNKNOWN_USER_WORD_PENALTY_Q8` so they
+            // cannot shadow common system words (`异格` vs `一个`). Words the user actually
+            // committed (`is_used`) resolve their exact system unigram even outside `sys_buf`'s
+            // top-N window, and only take a mild OOV floor when genuinely absent.
+            for hit in user.lookup_exact_detailed(syls, now_ms) {
+                let sys_unigram = sys_buf
+                    .iter()
+                    .find(|e| e.word == hit.word)
+                    .map(|e| e.unigram_q8)
+                    .or_else(|| {
+                        if hit.is_used {
+                            system.lookup_unigram_q8(syls, &hit.word)
+                        } else {
+                            None
+                        }
+                    });
+                let sys_q8 = match sys_unigram {
+                    Some(q8) => (q8 as i32) / 4,
+                    None if hit.is_used => -(UNKNOWN_USER_WORD_PENALTY_Q8 / 2),
+                    None => -UNKNOWN_USER_WORD_PENALTY_Q8,
+                };
+                let base_score = hit.boost as i32 + sys_q8 - edge_penalty
+                    + (syl_len as i32 * tuning.multi_char_len_bonus_q8);
+                // Cap per-segment user boost inside Viterbi so splitting a word into multiple
+                // user-known characters cannot accumulate N * boost > N * segment_penalty.
+                let viterbi_boost_cap = if syl_len == 1 { 620 } else { 1150 };
+                let viterbi_len_bonus = if syl_len > 1 {
                     (syl_len as i32) * tuning.multi_char_len_bonus_q8
                 } else {
                     0
                 };
-                for &entry in &sys_buf {
-                    if user.is_suppressed(entry.word) {
-                        continue;
-                    }
-                    let (word_hash, first_char_hash, last_char_hash, char_len) =
-                        word_hashes(entry.word);
-                    let score = entry.unigram_q8 as i32 - edge_penalty + len_bonus;
-                    out.push(WordEdge {
-                        start: start as u16,
-                        end: end as u16,
-                        word: Cow::Borrowed(entry.word),
-                        word_hash,
-                        first_char_hash,
-                        last_char_hash,
-                        char_len,
-                        syllables: syl_arr,
-                        boundaries: bnd_arr,
-                        syl_len: syl_len as u8,
-                        base_score: score,
-                        viterbi_score: score,
-                        user_boost: 0,
-                        is_user: false,
-                        is_used: false,
-                        is_key_mru: false,
-                        has_typo,
-                        has_prefix,
-                    });
+                let viterbi_score = (hit.boost as i32).min(viterbi_boost_cap) + sys_q8
+                    - edge_penalty
+                    + viterbi_len_bonus;
+                let (word_hash, first_char_hash, last_char_hash, char_len) =
+                    word_hashes(&hit.word);
+                out.push(WordEdge {
+                    start: start as u16,
+                    end: end as u16,
+                    word: Cow::Owned(hit.word),
+                    word_hash,
+                    first_char_hash,
+                    last_char_hash,
+                    char_len,
+                    syllables: syl_arr,
+                    boundaries: bnd_arr,
+                    syl_len: syl_len as u8,
+                    base_score,
+                    viterbi_score,
+                    user_boost: hit.boost,
+                    is_user: true,
+                    is_used: hit.is_used,
+                    is_key_mru: hit.is_key_mru,
+                    has_typo,
+                    has_prefix,
+                });
+            }
+
+            // Lookup system dict
+            let len_bonus = if syl_len > 1 {
+                (syl_len as i32) * tuning.multi_char_len_bonus_q8
+            } else {
+                0
+            };
+            for &entry in &sys_buf {
+                if user.is_suppressed(entry.word) {
+                    continue;
                 }
-            },
-        );
+                let (word_hash, first_char_hash, last_char_hash, char_len) =
+                    word_hashes(entry.word);
+                let score = entry.unigram_q8 as i32 - edge_penalty + len_bonus;
+                out.push(WordEdge {
+                    start: start as u16,
+                    end: end as u16,
+                    word: Cow::Borrowed(entry.word),
+                    word_hash,
+                    first_char_hash,
+                    last_char_hash,
+                    char_len,
+                    syllables: syl_arr,
+                    boundaries: bnd_arr,
+                    syl_len: syl_len as u8,
+                    base_score: score,
+                    viterbi_score: score,
+                    user_boost: 0,
+                    is_user: false,
+                    is_used: false,
+                    is_key_mru: false,
+                    has_typo,
+                    has_prefix,
+                });
+            }
+        };
+
+        if lattice.is_t9 {
+            enum_paths_t9(
+                start,
+                lattice.raw_len,
+                &by_start,
+                &lattice.apostrophes,
+                &mut emit_path,
+            );
+        } else {
+            enum_paths(
+                start,
+                start,
+                0,
+                false,
+                false,
+                lattice.raw_len,
+                &by_start,
+                &lattice.apostrophes,
+                &mut path_syls,
+                &mut path_bnds,
+                &mut path_count,
+                &mut emit_path,
+            );
+        }
         if start > 0 && out.len().saturating_sub(edge_base) > 16 {
             let mut one_syl_prefixes = Vec::new();
             let mut kept = Vec::with_capacity(out.len() - edge_base);
@@ -950,6 +982,147 @@ fn enum_paths<F>(
     }
 }
 
+/// Breadth-first syllable-path enumerator for T9 lattices where each position has 10-20 valid
+/// exact syllables. Emits every depth-1 syllable unconditionally (never starving longer syllables
+/// like `shen` behind shorter `pi`/`qi`/`ri`/`si`) and expands depths 2..=5 longest-first with
+/// bounded per-depth budgets so phrases like `426743663` (`gan'shen'me` -> `干什么`) are always
+/// discovered in sub-millisecond time.
+fn enum_paths_t9<F>(
+    root_start: usize,
+    raw_len: usize,
+    by_start: &[Vec<&SyllableEdge>],
+    apostrophes: &[usize],
+    emit: &mut F,
+) where
+    F: FnMut(usize, &[SyllableId], &[(u16, u16)], i32, bool, bool),
+{
+    struct PartialPath {
+        end: usize,
+        syls: [SyllableId; MAX_EDGE_SYLS],
+        bnds: [(u16, u16); MAX_EDGE_SYLS],
+        len: usize,
+        penalty: i32,
+        has_typo: bool,
+    }
+
+    let mut frontier: Vec<PartialPath> = Vec::with_capacity(24);
+    let mut non_prefix_frontier = 0usize;
+    for &edge in &by_start[root_start] {
+        let is_prefix = edge.match_kind == MatchKind::Prefix;
+        if is_prefix && edge.end as usize != raw_len {
+            continue;
+        }
+        let syl_slice = [edge.syllable];
+        let bnd_slice = [(edge.start, edge.end)];
+        let pen = edge.penalty_q8 as i32;
+        let has_typo = edge.match_kind == MatchKind::Typo;
+        emit(edge.end as usize, &syl_slice, &bnd_slice, pen, has_typo, is_prefix);
+
+        if !is_prefix && non_prefix_frontier < 18 && (edge.end as usize) < raw_len {
+            non_prefix_frontier += 1;
+            let mut syls = [SyllableId::INVALID; MAX_EDGE_SYLS];
+            let mut bnds = [(0u16, 0u16); MAX_EDGE_SYLS];
+            syls[0] = edge.syllable;
+            bnds[0] = (edge.start, edge.end);
+            frontier.push(PartialPath {
+                end: edge.end as usize,
+                syls,
+                bnds,
+                len: 1,
+                penalty: pen,
+                has_typo,
+            });
+        }
+    }
+
+    // Per-depth expansion budgets (index = target syllable count 2..=5).
+    const DEPTH_EMIT_BUDGET: [usize; 6] = [0, 0, 240, 320, 160, 80];
+    const DEPTH_FRONTIER_CAP: [usize; 6] = [0, 18, 48, 36, 20, 0];
+    const MAX_EDGES_PER_NODE: usize = 16;
+
+    for depth in 2..=MAX_EDGE_SYLS {
+        if frontier.is_empty() {
+            break;
+        }
+        let emit_budget = DEPTH_EMIT_BUDGET[depth];
+        let next_cap = DEPTH_FRONTIER_CAP[depth];
+        let mut emitted = 0usize;
+        let mut next_frontier: Vec<PartialPath> = Vec::with_capacity(next_cap.min(64));
+
+        'outer: for cur in &frontier {
+            let next_pos = if apostrophes.contains(&cur.end) {
+                cur.end + 1
+            } else {
+                cur.end
+            };
+            if next_pos >= by_start.len() {
+                continue;
+            }
+            let mut non_prefix_seen = 0usize;
+            for &edge in &by_start[next_pos] {
+                let is_prefix = edge.match_kind == MatchKind::Prefix;
+                if is_prefix {
+                    if edge.end as usize != raw_len {
+                        continue;
+                    }
+                    if !(cur.len == 1 || (cur.len == 2 && root_start == 0)) {
+                        continue;
+                    }
+                } else {
+                    if non_prefix_seen >= MAX_EDGES_PER_NODE {
+                        continue;
+                    }
+                    non_prefix_seen += 1;
+                }
+
+                let mut syls = cur.syls;
+                let mut bnds = cur.bnds;
+                syls[cur.len] = edge.syllable;
+                bnds[cur.len] = (edge.start, edge.end);
+                let new_len = cur.len + 1;
+                let new_pen = cur.penalty + edge.penalty_q8 as i32;
+                let new_typo = cur.has_typo || edge.match_kind == MatchKind::Typo;
+
+                emit(
+                    edge.end as usize,
+                    &syls[..new_len],
+                    &bnds[..new_len],
+                    new_pen,
+                    new_typo,
+                    is_prefix,
+                );
+                emitted += 1;
+
+                if !is_prefix && next_cap > 0 && (edge.end as usize) < raw_len {
+                    next_frontier.push(PartialPath {
+                        end: edge.end as usize,
+                        syls,
+                        bnds,
+                        len: new_len,
+                        penalty: new_pen,
+                        has_typo: new_typo,
+                    });
+                }
+
+                if emitted >= emit_budget {
+                    break 'outer;
+                }
+            }
+        }
+
+        if next_frontier.len() > next_cap {
+            // Keep paths that span more digits with lower penalty so 3-4 letter syllables win.
+            next_frontier.sort_by(|a, b| {
+                a.penalty
+                    .cmp(&b.penalty)
+                    .then_with(|| b.end.cmp(&a.end))
+            });
+            next_frontier.truncate(next_cap);
+        }
+        frontier = next_frontier;
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PathNode {
     parent: Option<u32>,
@@ -1013,7 +1186,11 @@ fn run_beam_viterbi<'a>(
         hash_str(prev_str)
     };
 
-    let beam_width = tuning.beam_width.max(3);
+    let beam_width = if lattice.is_t9 {
+        tuning.beam_width.max(16)
+    } else {
+        tuning.beam_width.max(3)
+    };
     let max_per_sig = tuning.max_per_state_sig.clamp(1, beam_width);
     let mut nodes: Vec<PathNode> = Vec::with_capacity(n * beam_width * 12);
     let mut beams: Vec<Vec<BeamState<'a>>> = vec![Vec::new(); n + 1];
@@ -1199,8 +1376,8 @@ fn collect_abbrev_sequences(lattice: &SyllableLattice) -> Vec<AbbrevSeq> {
     let mut results: Vec<AbbrevSeq> = Vec::new();
     let mut seq = Vec::new();
     let mut constraints = Vec::new();
-    let dfs_cap = if lattice.is_t9 { 32 } else { 16 };
-    let out_cap = if lattice.is_t9 { 12 } else { 6 };
+    let dfs_cap = if lattice.is_t9 { 96 } else { 16 };
+    let out_cap = if lattice.is_t9 { 48 } else { 6 };
     abbrev_dfs(
         0,
         lattice.raw_len,
