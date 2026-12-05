@@ -151,11 +151,259 @@ private final class ThemedKeyButton: UIButton {
   }
 }
 
+private enum DeckOverlay {
+  case none
+  case symbols
+  case numeric
+  case expanded
+}
+
+private struct SymbolItem {
+  let text: String
+  let badge: String?
+
+  init(_ text: String, badge: String? = nil) {
+    self.text = text
+    self.badge = badge
+  }
+}
+
+private struct SymbolCategory {
+  let title: String
+  let items: [SymbolItem]
+}
+
+private enum SymbolCatalog {
+  static let frequentCurated: [SymbolItem] = [
+    SymbolItem("，"), SymbolItem("。"), SymbolItem("？"), SymbolItem("！"),
+    SymbolItem("："), SymbolItem("#", badge: "英"), SymbolItem("《"), SymbolItem("》"),
+    SymbolItem("“"), SymbolItem("”"), SymbolItem("+", badge: "英"), SymbolItem("-", badge: "英"),
+    SymbolItem(":", badge: "英"), SymbolItem("[", badge: "英"), SymbolItem("]", badge: "英"), SymbolItem("/", badge: "英"),
+    SymbolItem("(", badge: "英"), SymbolItem(")", badge: "英"), SymbolItem("$", badge: "英"), SymbolItem("￥"),
+    SymbolItem("（"), SymbolItem("）"), SymbolItem("【"), SymbolItem("】"),
+    SymbolItem("、"), SymbolItem("；"), SymbolItem("……"), SymbolItem("~", badge: "英"),
+    SymbolItem("—"), SymbolItem("@", badge: "英"), SymbolItem("%", badge: "英"), SymbolItem("=", badge: "英"),
+    SymbolItem("_", badge: "英"), SymbolItem("·"), SymbolItem("×"), SymbolItem("÷"),
+  ]
+
+  static let categories: [SymbolCategory] = [
+    SymbolCategory(title: "常用", items: frequentCurated),
+    SymbolCategory(
+      title: "中文",
+      items: [
+        "，", "。", "？", "！", "、", "：", "；", "“",
+        "”", "‘", "’", "（", "）", "【", "】", "《",
+        "》", "「", "」", "『", "』", "〈", "〉", "〔",
+        "〕", "〖", "〗", "……", "——", "—", "～", "·",
+        "￥", "•", "‧", "﹏", "＿", "＋", "－", "＝",
+        "／", "＼", "｜", "＠", "＃", "％", "＆", "＊",
+      ].map { SymbolItem($0) }
+    ),
+    SymbolCategory(
+      title: "英文",
+      items: [
+        ",", ".", "?", "!", ":", ";", "'", "\"",
+        "(", ")", "[", "]", "{", "}", "<", ">",
+        "/", "\\", "|", "@", "#", "$", "%", "^",
+        "&", "*", "-", "_", "+", "=", "~", "`",
+        "€", "£", "¥", "¢", "§", "©", "®", "™",
+      ].map { SymbolItem($0) }
+    ),
+    SymbolCategory(
+      title: "网络",
+      items: [
+        ".com", ".cn", ".net", ".org",
+        "www.", "https://", "http://", "://",
+        "@qq.com", "@163.com", "@gmail.com", "@icloud.com",
+        "@outlook.com", ".io", ".dev", ".top",
+        ".me", ".edu", ".gov", ".app",
+        "/", "_", "-", "#",
+      ].map { SymbolItem($0) }
+    ),
+    SymbolCategory(
+      title: "数学",
+      items: [
+        "+", "-", "×", "÷", "=", "≠", "≈", "±",
+        "<", ">", "≤", "≥", "%", "‰", "∞", "√",
+        "∛", "²", "³", "ⁿ", "π", "∑", "∏", "∫",
+        "∂", "∆", "∠", "⊥", "∥", "°", "′", "″",
+        "∵", "∴", "∈", "∉", "∪", "∩", "⊂", "∅",
+      ].map { SymbolItem($0) }
+    ),
+    SymbolCategory(
+      title: "序号",
+      items: [
+        "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧",
+        "⑨", "⑩", "⑪", "⑫", "⑴", "⑵", "⑶", "⑷",
+        "⑸", "⑹", "⑺", "⑻", "⑼", "⑽", "⒈", "⒉",
+        "⒊", "⒋", "⒌", "⒍", "⒎", "⒏", "⒐", "⒑",
+        "Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ", "Ⅶ", "Ⅷ",
+        "Ⅸ", "Ⅹ", "㈠", "㈡", "㈢", "㈣", "㈤", "㈥",
+      ].map { SymbolItem($0) }
+    ),
+    SymbolCategory(
+      title: "箭头",
+      items: [
+        "←", "→", "↑", "↓", "↖", "↗", "↘", "↙",
+        "↔", "↕", "⇐", "⇒", "⇑", "⇓", "⇔", "↩",
+        "↪", "↻", "↺", "➔", "➜", "➤", "➢", "▶",
+        "◀", "▲", "▼", "⇄",
+      ].map { SymbolItem($0) }
+    ),
+    SymbolCategory(
+      title: "特殊",
+      items: [
+        "★", "☆", "●", "○", "◆", "◇", "■", "□",
+        "▲", "△", "▼", "▽", "♥", "♡", "♠", "♣",
+        "♦", "✓", "✔", "✕", "✖", "✗", "☀", "☁",
+        "☂", "❄", "⚡", "♪", "♫", "©", "®", "™",
+        "§", "℃", "℉", "¥", "$", "€", "£", "※",
+      ].map { SymbolItem($0) }
+    ),
+    SymbolCategory(
+      title: "拼音",
+      items: [
+        "ā", "á", "ǎ", "à", "ō", "ó", "ǒ", "ò",
+        "ē", "é", "ě", "è", "ī", "í", "ǐ", "ì",
+        "ū", "ú", "ǔ", "ù", "ǖ", "ǘ", "ǚ", "ǜ",
+        "ü", "ê", "ń", "ň", "ǹ", "ɑ", "ɡ", "ˉ",
+      ].map { SymbolItem($0) }
+    ),
+    SymbolCategory(
+      title: "注音",
+      items: [
+        "ㄅ", "ㄆ", "ㄇ", "ㄈ", "ㄉ", "ㄊ", "ㄋ", "ㄌ",
+        "ㄍ", "ㄎ", "ㄏ", "ㄐ", "ㄑ", "ㄒ", "ㄓ", "ㄔ",
+        "ㄕ", "ㄖ", "ㄗ", "ㄘ", "ㄙ", "ㄧ", "ㄨ", "ㄩ",
+        "ㄚ", "ㄛ", "ㄜ", "ㄝ", "ㄞ", "ㄟ", "ㄠ", "ㄡ",
+        "ㄢ", "ㄣ", "ㄤ", "ㄥ", "ㄦ", "ˊ", "ˇ", "ˋ",
+      ].map { SymbolItem($0) }
+    ),
+    SymbolCategory(
+      title: "希腊",
+      items: [
+        "α", "β", "γ", "δ", "ε", "ζ", "η", "θ",
+        "λ", "μ", "ν", "ξ", "π", "ρ", "σ", "τ",
+        "φ", "χ", "ψ", "ω", "Δ", "Θ", "Λ", "Ξ",
+        "Π", "Σ", "Φ", "Ω",
+      ].map { SymbolItem($0) }
+    ),
+  ]
+
+  static func isAsciiLookalike(_ text: String) -> Bool {
+    guard text.count == 1, let scalar = text.unicodeScalars.first else { return false }
+    return scalar.isASCII && !scalar.properties.isAlphabetic && !CharacterSet.decimalDigits.contains(scalar)
+  }
+}
+
+/// Flat grid cell for the Sogou-style categorized symbol panel with hairline borders and optional `英` badge.
+private final class SymbolGridCellButton: UIButton {
+  private var currentPalette: KeyboardPalette = .dark
+  private var badgeLabel: UILabel?
+  private let rightBorder = UIView()
+  private let bottomBorder = UIView()
+  var onTap: (() -> Void)?
+
+  init(item: SymbolItem, showRightBorder: Bool, onTap: @escaping () -> Void) {
+    self.onTap = onTap
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+
+    setTitle(item.text, for: .normal)
+    let fontSize: CGFloat = item.text.count >= 5 ? 12 : (item.text.count >= 2 ? 14 : 18)
+    titleLabel?.font = .systemFont(ofSize: fontSize, weight: .regular)
+    titleLabel?.adjustsFontSizeToFitWidth = true
+    titleLabel?.minimumScaleFactor = 0.72
+    titleLabel?.lineBreakMode = .byClipping
+
+    if let badge = item.badge {
+      let lbl = UILabel()
+      lbl.text = badge
+      lbl.font = .systemFont(ofSize: 9, weight: .regular)
+      lbl.isUserInteractionEnabled = false
+      lbl.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(lbl)
+      NSLayoutConstraint.activate([
+        lbl.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+        lbl.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+      ])
+      badgeLabel = lbl
+    }
+
+    rightBorder.isHidden = !showRightBorder
+    rightBorder.isUserInteractionEnabled = false
+    rightBorder.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(rightBorder)
+
+    bottomBorder.isUserInteractionEnabled = false
+    bottomBorder.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(bottomBorder)
+
+    NSLayoutConstraint.activate([
+      heightAnchor.constraint(equalToConstant: 43),
+      rightBorder.topAnchor.constraint(equalTo: topAnchor),
+      rightBorder.bottomAnchor.constraint(equalTo: bottomAnchor),
+      rightBorder.trailingAnchor.constraint(equalTo: trailingAnchor),
+      rightBorder.widthAnchor.constraint(equalToConstant: 0.5),
+
+      bottomBorder.leadingAnchor.constraint(equalTo: leadingAnchor),
+      bottomBorder.trailingAnchor.constraint(equalTo: trailingAnchor),
+      bottomBorder.bottomAnchor.constraint(equalTo: bottomAnchor),
+      bottomBorder.heightAnchor.constraint(equalToConstant: 0.5),
+    ])
+
+    addAction(UIAction { [weak self] _ in
+      self?.onTap?()
+    }, for: .touchUpInside)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override var isHighlighted: Bool {
+    didSet {
+      backgroundColor = isHighlighted ? currentPalette.keyHighlighted : .clear
+    }
+  }
+
+  func apply(palette: KeyboardPalette) {
+    currentPalette = palette
+    setTitleColor(palette.textPrimary, for: .normal)
+    badgeLabel?.textColor = palette.textSecondary
+    rightBorder.backgroundColor = palette.separator
+    bottomBorder.backgroundColor = palette.separator
+    backgroundColor = isHighlighted ? palette.keyHighlighted : .clear
+  }
+}
+
+/// `UIScrollView` that allows dragging to cancel touches on child `UIButton`s so scrolling
+/// over dense symbol/syllable/candidate grids always feels fluid.
+private final class KeyboardScrollView: UIScrollView {
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    delaysContentTouches = false
+    canCancelContentTouches = true
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func touchesShouldCancel(in view: UIView) -> Bool {
+    true
+  }
+}
+
 final class KeyboardViewController: UIInputViewController {
   private static let idleHeight: CGFloat = 264
   private static let composingHeight: CGFloat = 286
   private static let idlePuncts: [String] = ["，", "。", "？", "！", "、", "：", "；", "…", "@", "~"]
+  private static let numericRailSymbols: [String] = ["+", "-", "*", "/", ".", ":", "%", "@", "#", "="]
   private static let layoutPrefKey = "zhuo.keyboard.preferredChineseIsT9"
+  private static let recentSymbolsPrefKey = "zhuo.keyboard.recentSymbols"
 
   private var enginePtr: OpaquePointer?
   private var sessionPtr: OpaquePointer?
@@ -166,12 +414,18 @@ final class KeyboardViewController: UIInputViewController {
   private var lastConfigRaw: String?
 
   private var isShifted = false
-  private var isSymbolsMode = false
-  private var isExpanded = false
+  private var deckOverlay: DeckOverlay = .none
   private var isChineseMode = true
   private var isTraditional = false
   private var isComposing = false
   private var activeT9Syllable: String?
+
+  // Symbol panel state
+  private var selectedSymbolCategoryIndex = 0
+  private var isSymbolLocked = false
+  private var recentSymbols: [String] = []
+  private var symbolCategoryButtons: [UIButton] = []
+  private var symbolGridCells: [SymbolGridCellButton] = []
 
   private var palette: KeyboardPalette = .dark
   private var themedKeys: [ThemedKeyButton] = []
@@ -192,7 +446,7 @@ final class KeyboardViewController: UIInputViewController {
   private let preeditLabel = UILabel()
   private let preeditSeparator = UIView()
   private let topBarContainer = UIView()
-  private let candidateScroll = UIScrollView()
+  private let candidateScroll = KeyboardScrollView()
   private let candidateStack = UIStackView()
   private let rightBarButton = UIButton(type: .system)
   private let headerBottomSeparator = UIView()
@@ -202,10 +456,28 @@ final class KeyboardViewController: UIInputViewController {
   private let qwertyStack = UIStackView()
   private let t9RootView = UIView()
   private let t9RailContainer = UIView()
-  private let t9LeftScroll = UIScrollView()
+  private let t9LeftScroll = KeyboardScrollView()
   private let t9LeftStack = UIStackView()
-  private let symbolsStack = UIStackView()
-  private let expandedScroll = UIScrollView()
+
+  // Sogou-style categorized symbol panel
+  private let symbolsRootView = UIView()
+  private let symbolCategoryScroll = KeyboardScrollView()
+  private let symbolCategoryStack = UIStackView()
+  private let symbolVerticalDivider = UIView()
+  private let symbolGridScroll = KeyboardScrollView()
+  private let symbolGridStack = UIStackView()
+  private let symbolBottomDivider = UIView()
+  private let symbolReturnButton = UIButton(type: .system)
+  private let symbolLockButton = UIButton(type: .system)
+  private let symbolBackspaceButton = UIButton(type: .system)
+
+  // Dedicated 9-key numeric pad (`123`)
+  private let numericRootView = UIView()
+  private let numericRailContainer = UIView()
+  private let numericRailScroll = KeyboardScrollView()
+  private let numericRailStack = UIStackView()
+
+  private let expandedScroll = KeyboardScrollView()
   private let expandedStack = UIStackView()
 
   private var heightConstraint: NSLayoutConstraint?
@@ -214,6 +486,7 @@ final class KeyboardViewController: UIInputViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     loadPersistedLayoutPreference()
+    loadRecentSymbols()
     palette = resolvedPalette()
     setupUI()
     initEngineIfNeeded()
@@ -221,6 +494,7 @@ final class KeyboardViewController: UIInputViewController {
     applyTheme()
     refreshHeaderIdle()
     renderT9LeftRail()
+    renderNumericLeftRail()
     syncDynamicKeyLabels()
     syncDeckVisibility()
   }
@@ -388,9 +662,10 @@ final class KeyboardViewController: UIInputViewController {
     buildQwertyDeck()
     buildT9Deck()
     buildSymbolsDeck()
+    buildNumericDeck()
     buildExpandedDeck()
 
-    for sub in [qwertyStack, t9RootView, symbolsStack, expandedScroll] {
+    for sub in [qwertyStack, t9RootView, symbolsRootView, numericRootView, expandedScroll] {
       sub.translatesAutoresizingMaskIntoConstraints = false
       deckContainer.addSubview(sub)
       NSLayoutConstraint.activate([
@@ -484,8 +759,7 @@ final class KeyboardViewController: UIInputViewController {
     row4.spacing = 6
 
     let symBtn = registerKey(title: "123", fontSize: 15, fontWeight: .medium, style: .action) { [weak self] in
-      self?.isSymbolsMode = true
-      self?.syncDeckVisibility()
+      self?.openDeckOverlay(.numeric)
     }
     symBtn.widthAnchor.constraint(equalToConstant: 48).isActive = true
     row4.addArrangedSubview(symBtn)
@@ -567,8 +841,7 @@ final class KeyboardViewController: UIInputViewController {
     centerRow4.spacing = gap
 
     let numBtn = registerKey(title: "123", fontSize: 15, fontWeight: .medium, style: .action) { [weak self] in
-      self?.isSymbolsMode = true
-      self?.syncDeckVisibility()
+      self?.openDeckOverlay(.numeric)
     }
     numBtn.widthAnchor.constraint(equalToConstant: 48).isActive = true
     centerRow4.addArrangedSubview(numBtn)
@@ -627,8 +900,7 @@ final class KeyboardViewController: UIInputViewController {
     ])
 
     let symLeftBtn = registerKey(title: "符", fontSize: 16, fontWeight: .medium, style: .action) { [weak self] in
-      self?.isSymbolsMode = true
-      self?.syncDeckVisibility()
+      self?.openDeckOverlay(.symbols)
     }
 
     // Right Column: 4 equal rows aligned cleanly with Rows 1..4
@@ -692,65 +964,418 @@ final class KeyboardViewController: UIInputViewController {
     ])
   }
 
-  // MARK: - Symbols / Numbers Deck
+  // MARK: - Sogou-Style Categorized Symbol Panel (`符` / `符号`)
 
   private func buildSymbolsDeck() {
-    symbolsStack.axis = .vertical
-    symbolsStack.spacing = 6
-    symbolsStack.distribution = .fillEqually
+    let bodyView = UIView()
+    bodyView.translatesAutoresizingMaskIntoConstraints = false
+    symbolsRootView.addSubview(bodyView)
 
-    let rows = [
-      ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
-      ["，", "。", "？", "！", "：", "；", "“", "”", "（", "）"],
-      ["@", "#", "%", "+", "-", "*", "/", "=", "_", "⌫"],
-    ]
-    for row in rows {
-      let line = UIStackView()
-      line.axis = .horizontal
-      line.spacing = 4
-      line.distribution = .fillEqually
-      for sym in row {
-        if sym == "⌫" {
-          let bs = registerKey(symbolName: "delete.left", fontSize: 16, style: .action) { [weak self] in
-            self?.handleMobileKey(1)
-          }
-          attachBackspaceRepeat(to: bs)
-          line.addArrangedSubview(bs)
-        } else {
-          line.addArrangedSubview(
-            registerKey(title: sym, fontSize: 17, fontWeight: .regular, style: .primary) { [weak self] in
-              self?.handleDirectSymbol(sym)
-            }
-          )
+    symbolCategoryScroll.showsVerticalScrollIndicator = false
+    symbolCategoryScroll.alwaysBounceVertical = true
+    symbolCategoryScroll.translatesAutoresizingMaskIntoConstraints = false
+    bodyView.addSubview(symbolCategoryScroll)
+
+    symbolCategoryStack.axis = .vertical
+    symbolCategoryStack.spacing = 0
+    symbolCategoryStack.translatesAutoresizingMaskIntoConstraints = false
+    symbolCategoryScroll.addSubview(symbolCategoryStack)
+
+    symbolVerticalDivider.translatesAutoresizingMaskIntoConstraints = false
+    bodyView.addSubview(symbolVerticalDivider)
+
+    symbolGridScroll.showsVerticalScrollIndicator = false
+    symbolGridScroll.alwaysBounceVertical = true
+    symbolGridScroll.translatesAutoresizingMaskIntoConstraints = false
+    bodyView.addSubview(symbolGridScroll)
+
+    symbolGridStack.axis = .vertical
+    symbolGridStack.spacing = 0
+    symbolGridStack.translatesAutoresizingMaskIntoConstraints = false
+    symbolGridScroll.addSubview(symbolGridStack)
+
+    // Bottom bar: 返回 | 🔒(lock) | ⌫
+    symbolBottomDivider.translatesAutoresizingMaskIntoConstraints = false
+    symbolsRootView.addSubview(symbolBottomDivider)
+
+    let bottomBar = UIView()
+    bottomBar.translatesAutoresizingMaskIntoConstraints = false
+    symbolsRootView.addSubview(bottomBar)
+
+    symbolReturnButton.setTitle("返回", for: .normal)
+    symbolReturnButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+    symbolReturnButton.translatesAutoresizingMaskIntoConstraints = false
+    symbolReturnButton.addAction(UIAction { [weak self] _ in
+      self?.openDeckOverlay(.none)
+    }, for: .touchUpInside)
+    bottomBar.addSubview(symbolReturnButton)
+
+    symbolLockButton.translatesAutoresizingMaskIntoConstraints = false
+    symbolLockButton.addAction(UIAction { [weak self] _ in
+      self?.toggleSymbolLock()
+    }, for: .touchUpInside)
+    bottomBar.addSubview(symbolLockButton)
+
+    let bsCfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+    symbolBackspaceButton.setImage(UIImage(systemName: "delete.left", withConfiguration: bsCfg), for: .normal)
+    symbolBackspaceButton.translatesAutoresizingMaskIntoConstraints = false
+    symbolBackspaceButton.addAction(UIAction { [weak self] _ in
+      self?.handleMobileKey(1)
+    }, for: .touchUpInside)
+    attachBackspaceRepeat(to: symbolBackspaceButton)
+    bottomBar.addSubview(symbolBackspaceButton)
+
+    NSLayoutConstraint.activate([
+      bodyView.topAnchor.constraint(equalTo: symbolsRootView.topAnchor),
+      bodyView.leadingAnchor.constraint(equalTo: symbolsRootView.leadingAnchor),
+      bodyView.trailingAnchor.constraint(equalTo: symbolsRootView.trailingAnchor),
+      bodyView.bottomAnchor.constraint(equalTo: symbolBottomDivider.topAnchor),
+
+      symbolCategoryScroll.topAnchor.constraint(equalTo: bodyView.topAnchor),
+      symbolCategoryScroll.bottomAnchor.constraint(equalTo: bodyView.bottomAnchor),
+      symbolCategoryScroll.leadingAnchor.constraint(equalTo: bodyView.leadingAnchor),
+      symbolCategoryScroll.widthAnchor.constraint(equalToConstant: 72),
+
+      symbolCategoryStack.topAnchor.constraint(equalTo: symbolCategoryScroll.contentLayoutGuide.topAnchor),
+      symbolCategoryStack.bottomAnchor.constraint(equalTo: symbolCategoryScroll.contentLayoutGuide.bottomAnchor),
+      symbolCategoryStack.leadingAnchor.constraint(equalTo: symbolCategoryScroll.contentLayoutGuide.leadingAnchor),
+      symbolCategoryStack.trailingAnchor.constraint(equalTo: symbolCategoryScroll.contentLayoutGuide.trailingAnchor),
+      symbolCategoryStack.widthAnchor.constraint(equalTo: symbolCategoryScroll.frameLayoutGuide.widthAnchor),
+
+      symbolVerticalDivider.topAnchor.constraint(equalTo: bodyView.topAnchor),
+      symbolVerticalDivider.bottomAnchor.constraint(equalTo: bodyView.bottomAnchor),
+      symbolVerticalDivider.leadingAnchor.constraint(equalTo: symbolCategoryScroll.trailingAnchor),
+      symbolVerticalDivider.widthAnchor.constraint(equalToConstant: 0.5),
+
+      symbolGridScroll.topAnchor.constraint(equalTo: bodyView.topAnchor),
+      symbolGridScroll.bottomAnchor.constraint(equalTo: bodyView.bottomAnchor),
+      symbolGridScroll.leadingAnchor.constraint(equalTo: symbolVerticalDivider.trailingAnchor),
+      symbolGridScroll.trailingAnchor.constraint(equalTo: bodyView.trailingAnchor),
+
+      symbolGridStack.topAnchor.constraint(equalTo: symbolGridScroll.contentLayoutGuide.topAnchor),
+      symbolGridStack.bottomAnchor.constraint(equalTo: symbolGridScroll.contentLayoutGuide.bottomAnchor),
+      symbolGridStack.leadingAnchor.constraint(equalTo: symbolGridScroll.contentLayoutGuide.leadingAnchor),
+      symbolGridStack.trailingAnchor.constraint(equalTo: symbolGridScroll.contentLayoutGuide.trailingAnchor),
+      symbolGridStack.widthAnchor.constraint(equalTo: symbolGridScroll.frameLayoutGuide.widthAnchor),
+
+      symbolBottomDivider.leadingAnchor.constraint(equalTo: symbolsRootView.leadingAnchor),
+      symbolBottomDivider.trailingAnchor.constraint(equalTo: symbolsRootView.trailingAnchor),
+      symbolBottomDivider.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
+      symbolBottomDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+      bottomBar.leadingAnchor.constraint(equalTo: symbolsRootView.leadingAnchor),
+      bottomBar.trailingAnchor.constraint(equalTo: symbolsRootView.trailingAnchor),
+      bottomBar.bottomAnchor.constraint(equalTo: symbolsRootView.bottomAnchor),
+      bottomBar.heightAnchor.constraint(equalToConstant: 40),
+
+      symbolReturnButton.topAnchor.constraint(equalTo: bottomBar.topAnchor),
+      symbolReturnButton.bottomAnchor.constraint(equalTo: bottomBar.bottomAnchor),
+      symbolReturnButton.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
+      symbolReturnButton.widthAnchor.constraint(equalToConstant: 72),
+
+      symbolLockButton.topAnchor.constraint(equalTo: bottomBar.topAnchor),
+      symbolLockButton.bottomAnchor.constraint(equalTo: bottomBar.bottomAnchor),
+      symbolLockButton.centerXAnchor.constraint(equalTo: bottomBar.centerXAnchor),
+      symbolLockButton.widthAnchor.constraint(equalToConstant: 64),
+
+      symbolBackspaceButton.topAnchor.constraint(equalTo: bottomBar.topAnchor),
+      symbolBackspaceButton.bottomAnchor.constraint(equalTo: bottomBar.bottomAnchor),
+      symbolBackspaceButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
+      symbolBackspaceButton.widthAnchor.constraint(equalToConstant: 64),
+    ])
+
+    // Build category sidebar buttons
+    symbolCategoryButtons.removeAll()
+    for (idx, cat) in SymbolCatalog.categories.enumerated() {
+      let btn = UIButton(type: .system)
+      btn.setTitle(cat.title, for: .normal)
+      btn.titleLabel?.font = .systemFont(ofSize: 15, weight: .regular)
+      btn.translatesAutoresizingMaskIntoConstraints = false
+      btn.heightAnchor.constraint(equalToConstant: 43).isActive = true
+      btn.addAction(UIAction { [weak self] _ in
+        self?.selectSymbolCategory(idx)
+      }, for: .touchUpInside)
+      symbolCategoryStack.addArrangedSubview(btn)
+      symbolCategoryButtons.append(btn)
+    }
+
+    renderSymbolGrid()
+    updateSymbolLockAppearance()
+  }
+
+  private func selectSymbolCategory(_ index: Int) {
+    guard index >= 0 && index < SymbolCatalog.categories.count else { return }
+    selectedSymbolCategoryIndex = index
+    updateSymbolCategoryAppearance()
+    renderSymbolGrid()
+  }
+
+  private func itemsForSelectedSymbolCategory() -> [SymbolItem] {
+    if selectedSymbolCategoryIndex == 0 {
+      // Frequent: prepend recently used symbols without duplicating curated entries
+      var seen = Set<String>()
+      var combined: [SymbolItem] = []
+      for raw in recentSymbols {
+        if seen.insert(raw).inserted {
+          let badge = SymbolCatalog.isAsciiLookalike(raw) ? "英" : nil
+          combined.append(SymbolItem(raw, badge: badge))
         }
       }
-      symbolsStack.addArrangedSubview(line)
+      for item in SymbolCatalog.frequentCurated {
+        if seen.insert(item.text).inserted {
+          combined.append(item)
+        }
+      }
+      return combined
+    }
+    return SymbolCatalog.categories[selectedSymbolCategoryIndex].items
+  }
+
+  private func renderSymbolGrid() {
+    symbolGridStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    symbolGridCells.removeAll()
+    symbolGridScroll.setContentOffset(.zero, animated: false)
+
+    let items = itemsForSelectedSymbolCategory()
+    let cols = 4
+    let rowCount = (items.count + cols - 1) / cols
+    for r in 0..<rowCount {
+      let row = UIStackView()
+      row.axis = .horizontal
+      row.spacing = 0
+      row.distribution = .fillEqually
+      for c in 0..<cols {
+        let idx = r * cols + c
+        if idx < items.count {
+          let item = items[idx]
+          let cell = SymbolGridCellButton(item: item, showRightBorder: c < cols - 1) { [weak self] in
+            self?.handleSymbolGridTap(item.text)
+          }
+          cell.apply(palette: palette)
+          symbolGridCells.append(cell)
+          row.addArrangedSubview(cell)
+        } else {
+          let spacer = UIView()
+          spacer.translatesAutoresizingMaskIntoConstraints = false
+          spacer.heightAnchor.constraint(equalToConstant: 43).isActive = true
+          row.addArrangedSubview(spacer)
+        }
+      }
+      symbolGridStack.addArrangedSubview(row)
+    }
+  }
+
+  private func updateSymbolCategoryAppearance() {
+    for (idx, btn) in symbolCategoryButtons.enumerated() {
+      let active = idx == selectedSymbolCategoryIndex
+      btn.titleLabel?.font = .systemFont(ofSize: 15, weight: active ? .semibold : .regular)
+      btn.setTitleColor(active ? palette.textPrimary : palette.textSecondary, for: .normal)
+      btn.backgroundColor = active ? palette.actionKeyHighlighted : .clear
+    }
+  }
+
+  private func toggleSymbolLock() {
+    isSymbolLocked.toggle()
+    updateSymbolLockAppearance()
+  }
+
+  private func updateSymbolLockAppearance() {
+    let icon = isSymbolLocked ? "lock.fill" : "lock.open"
+    let cfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+    symbolLockButton.setImage(UIImage(systemName: icon, withConfiguration: cfg), for: .normal)
+    symbolLockButton.tintColor = isSymbolLocked ? palette.candidateHighlight : palette.textSecondary
+  }
+
+  private func handleSymbolGridTap(_ sym: String) {
+    handleDirectSymbol(sym)
+    recordRecentSymbol(sym)
+    if !isSymbolLocked {
+      openDeckOverlay(.none)
+    } else if selectedSymbolCategoryIndex == 0 {
+      // Keep layout stable while locked in Frequent; next open reflects updated order
+    }
+  }
+
+  private func loadRecentSymbols() {
+    if let saved = UserDefaults.standard.stringArray(forKey: Self.recentSymbolsPrefKey) {
+      recentSymbols = Array(saved.prefix(12))
+    }
+  }
+
+  private func recordRecentSymbol(_ sym: String) {
+    recentSymbols.removeAll { $0 == sym }
+    recentSymbols.insert(sym, at: 0)
+    if recentSymbols.count > 12 {
+      recentSymbols = Array(recentSymbols.prefix(12))
+    }
+    UserDefaults.standard.set(recentSymbols, forKey: Self.recentSymbolsPrefKey)
+  }
+
+  // MARK: - Dedicated 9-Key Numeric Pad (`123`)
+
+  private func buildNumericDeck() {
+    let gap: CGFloat = 6
+
+    let centerStack = UIStackView()
+    centerStack.axis = .vertical
+    centerStack.spacing = gap
+    centerStack.distribution = .fillEqually
+    centerStack.translatesAutoresizingMaskIntoConstraints = false
+
+    let digitRows = [
+      ["1", "2", "3"],
+      ["4", "5", "6"],
+      ["7", "8", "9"],
+    ]
+    var rowViews: [UIView] = []
+    for row in digitRows {
+      let line = UIStackView()
+      line.axis = .horizontal
+      line.spacing = gap
+      line.distribution = .fillEqually
+      for d in row {
+        line.addArrangedSubview(
+          registerKey(title: d, fontSize: 20, fontWeight: .regular, style: .primary) { [weak self] in
+            self?.handleDirectSymbol(d)
+          }
+        )
+      }
+      centerStack.addArrangedSubview(line)
+      rowViews.append(line)
     }
 
-    let bottom = UIStackView()
-    bottom.axis = .horizontal
-    bottom.spacing = 6
+    // Center Row 4: 返回 | 0 | .
+    let row4 = UIStackView()
+    row4.axis = .horizontal
+    row4.spacing = gap
 
     let backBtn = registerKey(title: "返回", fontSize: 15, fontWeight: .medium, style: .action) { [weak self] in
-      self?.isSymbolsMode = false
-      self?.syncDeckVisibility()
+      self?.openDeckOverlay(.none)
     }
-    backBtn.widthAnchor.constraint(equalToConstant: 68).isActive = true
-    bottom.addArrangedSubview(backBtn)
+    backBtn.widthAnchor.constraint(equalToConstant: 56).isActive = true
+    row4.addArrangedSubview(backBtn)
 
-    let spaceBtn = registerKey(title: "空格", fontSize: 15, fontWeight: .regular, style: .primary) { [weak self] in
-      self?.handleMobileKey(6)
+    let zeroBtn = registerKey(title: "0", fontSize: 20, fontWeight: .regular, style: .primary) { [weak self] in
+      self?.handleDirectSymbol("0")
     }
-    spaceBtn.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    bottom.addArrangedSubview(spaceBtn)
+    zeroBtn.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    row4.addArrangedSubview(zeroBtn)
 
-    let retBtn = registerKey(title: "换行", fontSize: 15, fontWeight: .semibold, style: .accent) { [weak self] in
-      self?.handleConfirmKey()
+    let dotBtn = registerKey(title: ".", fontSize: 20, fontWeight: .semibold, style: .action) { [weak self] in
+      self?.handleDirectSymbol(".")
     }
-    retBtn.widthAnchor.constraint(equalToConstant: 74).isActive = true
-    bottom.addArrangedSubview(retBtn)
+    dotBtn.widthAnchor.constraint(equalToConstant: 48).isActive = true
+    row4.addArrangedSubview(dotBtn)
 
-    symbolsStack.addArrangedSubview(bottom)
+    centerStack.addArrangedSubview(row4)
+    rowViews.append(row4)
+
+    // Left rail: math/numeric symbols spanning Rows 1..3 + "符" aligned to Row 4
+    numericRailContainer.layer.cornerRadius = 7
+    numericRailContainer.clipsToBounds = true
+    numericRailContainer.translatesAutoresizingMaskIntoConstraints = false
+
+    numericRailScroll.showsVerticalScrollIndicator = false
+    numericRailScroll.alwaysBounceVertical = true
+    numericRailScroll.translatesAutoresizingMaskIntoConstraints = false
+    numericRailContainer.addSubview(numericRailScroll)
+
+    numericRailStack.axis = .vertical
+    numericRailStack.spacing = 0
+    numericRailStack.translatesAutoresizingMaskIntoConstraints = false
+    numericRailScroll.addSubview(numericRailStack)
+
+    NSLayoutConstraint.activate([
+      numericRailScroll.topAnchor.constraint(equalTo: numericRailContainer.topAnchor),
+      numericRailScroll.bottomAnchor.constraint(equalTo: numericRailContainer.bottomAnchor),
+      numericRailScroll.leadingAnchor.constraint(equalTo: numericRailContainer.leadingAnchor),
+      numericRailScroll.trailingAnchor.constraint(equalTo: numericRailContainer.trailingAnchor),
+
+      numericRailStack.topAnchor.constraint(equalTo: numericRailScroll.contentLayoutGuide.topAnchor),
+      numericRailStack.bottomAnchor.constraint(equalTo: numericRailScroll.contentLayoutGuide.bottomAnchor),
+      numericRailStack.leadingAnchor.constraint(equalTo: numericRailScroll.contentLayoutGuide.leadingAnchor),
+      numericRailStack.trailingAnchor.constraint(equalTo: numericRailScroll.contentLayoutGuide.trailingAnchor),
+      numericRailStack.widthAnchor.constraint(equalTo: numericRailScroll.frameLayoutGuide.widthAnchor),
+    ])
+
+    let toSymBtn = registerKey(title: "符", fontSize: 16, fontWeight: .medium, style: .action) { [weak self] in
+      self?.openDeckOverlay(.symbols)
+    }
+
+    // Right rail: ⌫ | 空格 | : | 换行
+    let rightStack = UIStackView()
+    rightStack.axis = .vertical
+    rightStack.spacing = gap
+    rightStack.distribution = .fillEqually
+    rightStack.translatesAutoresizingMaskIntoConstraints = false
+
+    let bsBtn = registerKey(symbolName: "delete.left", fontSize: 18, style: .action) { [weak self] in
+      self?.handleMobileKey(1)
+    }
+    attachBackspaceRepeat(to: bsBtn)
+    rightStack.addArrangedSubview(bsBtn)
+
+    rightStack.addArrangedSubview(
+      registerKey(title: "空格", fontSize: 15, fontWeight: .regular, style: .action) { [weak self] in
+        self?.handleDirectSymbol(" ")
+      }
+    )
+
+    rightStack.addArrangedSubview(
+      registerKey(title: ":", fontSize: 18, fontWeight: .medium, style: .action) { [weak self] in
+        self?.handleDirectSymbol(":")
+      }
+    )
+
+    rightStack.addArrangedSubview(
+      registerKey(title: "换行", fontSize: 15, fontWeight: .semibold, style: .accent) { [weak self] in
+        self?.handleConfirmKey()
+      }
+    )
+
+    numericRootView.addSubview(numericRailContainer)
+    numericRootView.addSubview(toSymBtn)
+    numericRootView.addSubview(centerStack)
+    numericRootView.addSubview(rightStack)
+
+    let row3 = rowViews[2]
+    NSLayoutConstraint.activate([
+      numericRailContainer.topAnchor.constraint(equalTo: numericRootView.topAnchor),
+      numericRailContainer.leadingAnchor.constraint(equalTo: numericRootView.leadingAnchor),
+      numericRailContainer.widthAnchor.constraint(equalToConstant: 56),
+      numericRailContainer.bottomAnchor.constraint(equalTo: row3.bottomAnchor),
+
+      toSymBtn.topAnchor.constraint(equalTo: row4.topAnchor),
+      toSymBtn.bottomAnchor.constraint(equalTo: row4.bottomAnchor),
+      toSymBtn.leadingAnchor.constraint(equalTo: numericRootView.leadingAnchor),
+      toSymBtn.widthAnchor.constraint(equalToConstant: 56),
+
+      centerStack.topAnchor.constraint(equalTo: numericRootView.topAnchor),
+      centerStack.bottomAnchor.constraint(equalTo: numericRootView.bottomAnchor),
+      centerStack.leadingAnchor.constraint(equalTo: numericRailContainer.trailingAnchor, constant: gap),
+      centerStack.trailingAnchor.constraint(equalTo: rightStack.leadingAnchor, constant: -gap),
+
+      rightStack.topAnchor.constraint(equalTo: numericRootView.topAnchor),
+      rightStack.bottomAnchor.constraint(equalTo: numericRootView.bottomAnchor),
+      rightStack.trailingAnchor.constraint(equalTo: numericRootView.trailingAnchor),
+      rightStack.widthAnchor.constraint(equalToConstant: 64),
+    ])
+  }
+
+  private func renderNumericLeftRail() {
+    numericRailStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    for (idx, sym) in Self.numericRailSymbols.enumerated() {
+      if idx > 0 {
+        let line = UIView()
+        line.backgroundColor = palette.railDivider
+        line.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        numericRailStack.addArrangedSubview(line)
+      }
+      let btn = makeRailItem(sym, active: false, fontSize: 17) { [weak self] in
+        self?.handleDirectSymbol(sym)
+      }
+      numericRailStack.addArrangedSubview(btn)
+    }
   }
 
   private func buildExpandedDeck() {
@@ -791,10 +1416,21 @@ final class KeyboardViewController: UIInputViewController {
     headerBottomSeparator.backgroundColor = palette.separator
     rightBarButton.tintColor = palette.textSecondary
     t9RailContainer.backgroundColor = palette.railBackground
+    numericRailContainer.backgroundColor = palette.railBackground
+    symbolCategoryScroll.backgroundColor = palette.railBackground
+    symbolVerticalDivider.backgroundColor = palette.separator
+    symbolBottomDivider.backgroundColor = palette.separator
+    symbolReturnButton.setTitleColor(palette.textPrimary, for: .normal)
+    symbolBackspaceButton.tintColor = palette.textPrimary
 
     for key in themedKeys {
       key.apply(palette: palette)
     }
+    for cell in symbolGridCells {
+      cell.apply(palette: palette)
+    }
+    updateSymbolCategoryAppearance()
+    updateSymbolLockAppearance()
     updateRightBarButtonIcon()
     if !isComposing {
       refreshHeaderIdle()
@@ -806,6 +1442,7 @@ final class KeyboardViewController: UIInputViewController {
       }
     }
     renderT9LeftRail()
+    renderNumericLeftRail()
   }
 
   private func registerKey(
@@ -833,11 +1470,27 @@ final class KeyboardViewController: UIInputViewController {
 
   // MARK: - Deck & Header State
 
+  private func openDeckOverlay(_ overlay: DeckOverlay) {
+    deckOverlay = overlay
+    if overlay == .symbols {
+      updateSymbolCategoryAppearance()
+      renderSymbolGrid()
+    } else if overlay == .expanded {
+      renderExpandedCandidates()
+    }
+    syncDeckVisibility()
+    updateRightBarButtonIcon()
+    if !isComposing {
+      refreshHeaderIdle()
+    }
+  }
+
   private func syncDeckVisibility() {
-    qwertyStack.isHidden = isSymbolsMode || isExpanded || isT9Mode
-    t9RootView.isHidden = isSymbolsMode || isExpanded || !isT9Mode
-    symbolsStack.isHidden = !isSymbolsMode || isExpanded
-    expandedScroll.isHidden = !isExpanded
+    qwertyStack.isHidden = deckOverlay != .none || isT9Mode
+    t9RootView.isHidden = deckOverlay != .none || !isT9Mode
+    symbolsRootView.isHidden = deckOverlay != .symbols
+    numericRootView.isHidden = deckOverlay != .numeric
+    expandedScroll.isHidden = deckOverlay != .expanded
   }
 
   private func syncDynamicKeyLabels() {
@@ -854,7 +1507,7 @@ final class KeyboardViewController: UIInputViewController {
   private func updateRightBarButtonIcon() {
     let iconName: String
     if isComposing {
-      iconName = isExpanded ? "chevron.up" : "chevron.down"
+      iconName = (deckOverlay == .expanded) ? "chevron.up" : "chevron.down"
     } else {
       iconName = "keyboard.chevron.compact.down"
     }
@@ -865,12 +1518,7 @@ final class KeyboardViewController: UIInputViewController {
 
   private func handleRightBarButtonTap() {
     if isComposing {
-      isExpanded.toggle()
-      if isExpanded {
-        renderExpandedCandidates()
-      }
-      updateRightBarButtonIcon()
-      syncDeckVisibility()
+      openDeckOverlay(deckOverlay == .expanded ? .none : .expanded)
     } else {
       dismissKeyboard()
     }
@@ -896,11 +1544,9 @@ final class KeyboardViewController: UIInputViewController {
       }
     )
     candidateStack.addArrangedSubview(
-      makeToolbarPill("符号", highlighted: isSymbolsMode) { [weak self] in
+      makeToolbarPill("符号", highlighted: deckOverlay == .symbols) { [weak self] in
         guard let self else { return }
-        self.isSymbolsMode.toggle()
-        self.syncDeckVisibility()
-        self.refreshHeaderIdle()
+        self.openDeckOverlay(self.deckOverlay == .symbols ? .none : .symbols)
       }
     )
   }
@@ -970,7 +1616,7 @@ final class KeyboardViewController: UIInputViewController {
         guard let self, let sess = self.sessionPtr else { return }
         var res = ZhuoKeyResult()
         if zhuo_session_select_candidate_at(sess, UInt32(i), &res) {
-          self.isExpanded = false
+          self.deckOverlay = .none
           self.applyResult(res)
         }
       }
@@ -1063,7 +1709,7 @@ final class KeyboardViewController: UIInputViewController {
         applyResult(res)
       }
     }
-    isSymbolsMode = false
+    deckOverlay = .none
     activeT9Syllable = nil
     zhuo_session_set_t9(s, isT9Mode)
     syncDeckVisibility()
@@ -1121,8 +1767,7 @@ final class KeyboardViewController: UIInputViewController {
       if isComposing {
         handleCharacter("1")
       } else {
-        isSymbolsMode = true
-        syncDeckVisibility()
+        openDeckOverlay(.symbols)
       }
       return
     }
@@ -1226,7 +1871,9 @@ final class KeyboardViewController: UIInputViewController {
     if !composingNow {
       preeditContainer.isHidden = true
       preeditLabel.text = nil
-      isExpanded = false
+      if deckOverlay == .expanded {
+        deckOverlay = .none
+      }
       activeT9Syllable = nil
       refreshHeaderIdle()
     } else {
