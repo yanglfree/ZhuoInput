@@ -528,11 +528,25 @@ private final class SymbolGridCellButton: UIButton {
   }
 }
 
-/// `UIScrollView` that allows dragging to cancel touches on child `UIButton`s so scrolling
-/// over dense symbol/syllable/candidate grids always feels fluid.
+private enum KeyboardScrollAxis {
+  case horizontal
+  case vertical
+}
+
+/// `UIScrollView` tuned for keyboard grids and candidate strips:
+/// - Instant touch-down (`delaysContentTouches = false`) so taps feel crisp.
+/// - Axis-locked pan gating so slight angled thumb roll during a tap never cancels a button
+///   or triggers an unwanted micro-bounce when content already fits.
+/// - Optional edge/gap hit snapping (`snapStack`) so touches in leading padding or inter-item
+///   gaps inside the candidate bar or T9 rail still land on the intended item on the first tap.
 private final class KeyboardScrollView: UIScrollView {
-  override init(frame: CGRect) {
-    super.init(frame: frame)
+  let scrollAxis: KeyboardScrollAxis
+  weak var snapStack: UIStackView?
+  var snapLeadingEdge = false
+
+  init(axis: KeyboardScrollAxis = .vertical) {
+    self.scrollAxis = axis
+    super.init(frame: .zero)
     delaysContentTouches = false
     canCancelContentTouches = true
   }
@@ -545,10 +559,174 @@ private final class KeyboardScrollView: UIScrollView {
   override func touchesShouldCancel(in view: UIView) -> Bool {
     true
   }
+
+  override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    if gestureRecognizer === panGestureRecognizer {
+      let t = panGestureRecognizer.translation(in: self)
+      let v = panGestureRecognizer.velocity(in: self)
+      let dx = abs(t.x) > 0.5 ? abs(t.x) : abs(v.x)
+      let dy = abs(t.y) > 0.5 ? abs(t.y) : abs(v.y)
+      switch scrollAxis {
+      case .horizontal:
+        if !alwaysBounceHorizontal && contentSize.width <= bounds.width + 1 {
+          return false
+        }
+        if dx < dy * 1.15 {
+          return false
+        }
+      case .vertical:
+        if !alwaysBounceVertical && contentSize.height <= bounds.height + 1 {
+          return false
+        }
+        if dy < dx * 1.15 {
+          return false
+        }
+      }
+    }
+    return super.gestureRecognizerShouldBegin(gestureRecognizer)
+  }
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    let hit = super.hitTest(point, with: event)
+    guard let stack = snapStack,
+          self.point(inside: point, with: event),
+          hit == nil || hit === self || hit === stack else {
+      return hit
+    }
+    let controls = stack.arrangedSubviews.compactMap { $0 as? UIControl }.filter {
+      !$0.isHidden && $0.isUserInteractionEnabled
+    }
+    guard let first = controls.first else { return hit }
+    let ptInStack = convert(point, to: stack)
+
+    if scrollAxis == .horizontal {
+      if snapLeadingEdge && ptInStack.x <= first.frame.minX {
+        return first
+      }
+      var best: UIControl?
+      var bestDist: CGFloat = 12
+      for ctrl in controls {
+        let dist: CGFloat
+        if ptInStack.x < ctrl.frame.minX {
+          dist = ctrl.frame.minX - ptInStack.x
+        } else if ptInStack.x > ctrl.frame.maxX {
+          dist = ptInStack.x - ctrl.frame.maxX
+        } else {
+          dist = 0
+        }
+        if dist < bestDist {
+          bestDist = dist
+          best = ctrl
+        }
+      }
+      return best ?? hit
+    } else {
+      if snapLeadingEdge && ptInStack.y <= first.frame.minY {
+        return first
+      }
+      var best: UIControl?
+      var bestDist: CGFloat = 8
+      for ctrl in controls {
+        let dist: CGFloat
+        if ptInStack.y < ctrl.frame.minY {
+          dist = ctrl.frame.minY - ptInStack.y
+        } else if ptInStack.y > ctrl.frame.maxY {
+          dist = ptInStack.y - ctrl.frame.maxY
+        } else {
+          dist = 0
+        }
+        if dist < bestDist {
+          bestDist = dist
+          best = ctrl
+        }
+      }
+      return best ?? hit
+    }
+  }
+}
+
+/// Full-height candidate button with generous tap target, instant press highlight,
+/// and reliable tap/long-press separation inside `KeyboardScrollView`.
+private final class CandidateBarButton: UIButton {
+  private let minWidth: CGFloat
+  private var highlightedFill: UIColor = .clear
+  private var normalTextColor: UIColor = .white
+  var hitInsets: UIEdgeInsets
+  var isCandidateHighlighted: Bool
+  var didTriggerLongPress = false
+
+  init(title: String, highlighted: Bool, isFirst: Bool, palette: KeyboardPalette) {
+    self.minWidth = isFirst ? 56 : 46
+    self.hitInsets = isFirst
+      ? UIEdgeInsets(top: -10, left: -16, bottom: -4, right: -4)
+      : UIEdgeInsets(top: -8, left: -4, bottom: -4, right: -4)
+    self.isCandidateHighlighted = highlighted
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+    layer.cornerRadius = 6
+    setTitle(title, for: .normal)
+    titleLabel?.font = .systemFont(ofSize: 18, weight: highlighted ? .semibold : .regular)
+    titleLabel?.lineBreakMode = .byClipping
+    contentHorizontalAlignment = .center
+    applyStyle(highlighted: highlighted, palette: palette)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    bounds.inset(by: hitInsets).contains(point)
+  }
+
+  func applyStyle(highlighted: Bool, palette: KeyboardPalette) {
+    isCandidateHighlighted = highlighted
+    normalTextColor = highlighted ? palette.candidateHighlight : palette.textPrimary
+    highlightedFill = palette.actionKeyHighlighted
+    setTitleColor(normalTextColor, for: .normal)
+    setTitleColor(normalTextColor, for: .highlighted)
+    backgroundColor = isHighlighted ? highlightedFill : .clear
+  }
+
+  override var isHighlighted: Bool {
+    didSet {
+      backgroundColor = isHighlighted ? highlightedFill : .clear
+    }
+  }
+
+  override var intrinsicContentSize: CGSize {
+    let titleSize = titleLabel?.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 42)) ?? .zero
+    return CGSize(width: max(minWidth, ceil(titleSize.width) + 24), height: 42)
+  }
+}
+
+/// Header container that forwards slightly-high taps on the lower edge of the preedit strip
+/// directly into the candidate strip below, while preserving caret sliding on the preedit text.
+private final class CandidateHeaderView: UIView {
+  weak var preeditContainer: UIView?
+  weak var topBarContainer: UIView?
+  var isComposingProvider: (() -> Bool)?
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    if isComposingProvider?() == true,
+       let preedit = preeditContainer,
+       !preedit.isHidden,
+       let topBar = topBarContainer {
+      let ptInPreedit = convert(point, to: preedit)
+      if ptInPreedit.y >= preedit.bounds.height - 8 && ptInPreedit.y <= preedit.bounds.height {
+        let ptInTopBar = CGPoint(x: convert(point, to: topBar).x, y: 4)
+        if let candidateHit = topBar.hitTest(ptInTopBar, with: event) {
+          return candidateHit
+        }
+      }
+    }
+    return super.hitTest(point, with: event)
+  }
 }
 
 final class KeyboardViewController: UIInputViewController {
-  private static let idleHeight: CGFloat = 264
+  private static let idleHeight: CGFloat = 266
   private static let composingHeight: CGFloat = 286
   private static let idlePuncts: [String] = ["，", "。", "？", "！", "、", "：", "；", "…", "@", "~"]
   private static let numericRailSymbols: [String] = ["+", "-", "*", "/", ".", ":", "%", "@", "#", "="]
@@ -602,6 +780,7 @@ final class KeyboardViewController: UIInputViewController {
   private var emojiTabButtons: [UIButton] = []
 
   private var palette: KeyboardPalette = .dark
+  private var lastAppliedDark: Bool?
   private var themedKeys: [ThemedKeyButton] = []
   private var letterButtons: [ThemedKeyButton] = []
 
@@ -621,12 +800,12 @@ final class KeyboardViewController: UIInputViewController {
   private var numericConfirmButton: ThemedKeyButton?
 
   // Header UI
-  private let headerContainer = UIView()
+  private let headerContainer = CandidateHeaderView()
   private let preeditContainer = UIView()
   private let preeditLabel = UILabel()
   private let preeditSeparator = UIView()
   private let topBarContainer = UIView()
-  private let candidateScroll = KeyboardScrollView()
+  private let candidateScroll = KeyboardScrollView(axis: .horizontal)
   private let candidateStack = UIStackView()
   private let rightBarButton = UIButton(type: .system)
   private let headerBottomSeparator = UIView()
@@ -636,15 +815,15 @@ final class KeyboardViewController: UIInputViewController {
   private let qwertyStack = UIStackView()
   private let t9RootView = UIView()
   private let t9RailContainer = UIView()
-  private let t9LeftScroll = KeyboardScrollView()
+  private let t9LeftScroll = KeyboardScrollView(axis: .vertical)
   private let t9LeftStack = UIStackView()
 
   // Sogou-style categorized symbol panel
   private let symbolsRootView = UIView()
-  private let symbolCategoryScroll = KeyboardScrollView()
+  private let symbolCategoryScroll = KeyboardScrollView(axis: .vertical)
   private let symbolCategoryStack = UIStackView()
   private let symbolVerticalDivider = UIView()
-  private let symbolGridScroll = KeyboardScrollView()
+  private let symbolGridScroll = KeyboardScrollView(axis: .vertical)
   private let symbolGridStack = UIStackView()
   private let symbolBottomDivider = UIView()
   private let symbolReturnButton = UIButton(type: .system)
@@ -654,20 +833,20 @@ final class KeyboardViewController: UIInputViewController {
   // Dedicated 9-key numeric pad (`123`)
   private let numericRootView = UIView()
   private let numericRailContainer = UIView()
-  private let numericRailScroll = KeyboardScrollView()
+  private let numericRailScroll = KeyboardScrollView(axis: .vertical)
   private let numericRailStack = UIStackView()
 
   // Categorized Emoji panel
   private let emojiRootView = UIView()
-  private let emojiGridScroll = KeyboardScrollView()
+  private let emojiGridScroll = KeyboardScrollView(axis: .vertical)
   private let emojiGridStack = UIStackView()
   private let emojiBottomDivider = UIView()
   private let emojiReturnButton = UIButton(type: .system)
-  private let emojiTabScroll = KeyboardScrollView()
+  private let emojiTabScroll = KeyboardScrollView(axis: .horizontal)
   private let emojiTabStack = UIStackView()
   private let emojiBackspaceButton = UIButton(type: .system)
 
-  private let expandedScroll = KeyboardScrollView()
+  private let expandedScroll = KeyboardScrollView(axis: .vertical)
   private let expandedStack = UIStackView()
 
   private var heightConstraint: NSLayoutConstraint?
@@ -682,7 +861,7 @@ final class KeyboardViewController: UIInputViewController {
     setupUI()
     initEngineIfNeeded()
     registerDarwinObserver()
-    applyTheme()
+    applyTheme(force: true)
     refreshHeaderIdle()
     renderT9LeftRail()
     renderNumericLeftRail()
@@ -796,7 +975,13 @@ final class KeyboardViewController: UIInputViewController {
       root.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4),
     ])
 
-    // Header: compact preedit strip (hidden when idle) + 40pt toolbar/candidate strip
+    // Header: compact preedit strip (hidden when idle) + 42pt toolbar/candidate strip
+    headerContainer.preeditContainer = preeditContainer
+    headerContainer.topBarContainer = topBarContainer
+    headerContainer.isComposingProvider = { [weak self] in
+      self?.isComposing ?? false
+    }
+
     let headerStack = UIStackView()
     headerStack.axis = .vertical
     headerStack.spacing = 0
@@ -810,13 +995,13 @@ final class KeyboardViewController: UIInputViewController {
     ])
 
     preeditContainer.translatesAutoresizingMaskIntoConstraints = false
-    preeditContainer.heightAnchor.constraint(equalToConstant: 22).isActive = true
+    preeditContainer.heightAnchor.constraint(equalToConstant: 20).isActive = true
     preeditContainer.setContentHuggingPriority(.required, for: .vertical)
     preeditContainer.isHidden = true
     let preeditPan = UIPanGestureRecognizer(target: self, action: #selector(handlePreeditPan(_:)))
     preeditContainer.addGestureRecognizer(preeditPan)
 
-    preeditLabel.font = .systemFont(ofSize: 13, weight: .medium)
+    preeditLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
     preeditLabel.lineBreakMode = .byTruncatingHead
     preeditLabel.translatesAutoresizingMaskIntoConstraints = false
     preeditContainer.addSubview(preeditLabel)
@@ -825,7 +1010,7 @@ final class KeyboardViewController: UIInputViewController {
     preeditContainer.addSubview(preeditSeparator)
 
     NSLayoutConstraint.activate([
-      preeditLabel.leadingAnchor.constraint(equalTo: preeditContainer.leadingAnchor, constant: 12),
+      preeditLabel.leadingAnchor.constraint(equalTo: preeditContainer.leadingAnchor, constant: 14),
       preeditLabel.trailingAnchor.constraint(equalTo: preeditContainer.trailingAnchor, constant: -12),
       preeditLabel.centerYAnchor.constraint(equalTo: preeditContainer.centerYAnchor),
       preeditSeparator.leadingAnchor.constraint(equalTo: preeditContainer.leadingAnchor),
@@ -836,11 +1021,13 @@ final class KeyboardViewController: UIInputViewController {
     headerStack.addArrangedSubview(preeditContainer)
 
     topBarContainer.translatesAutoresizingMaskIntoConstraints = false
-    topBarContainer.heightAnchor.constraint(equalToConstant: 40).isActive = true
+    topBarContainer.heightAnchor.constraint(equalToConstant: 42).isActive = true
     topBarContainer.setContentHuggingPriority(.required, for: .vertical)
 
     candidateScroll.showsHorizontalScrollIndicator = false
-    candidateScroll.alwaysBounceHorizontal = true
+    candidateScroll.alwaysBounceHorizontal = false
+    candidateScroll.snapStack = candidateStack
+    candidateScroll.snapLeadingEdge = true
     candidateScroll.translatesAutoresizingMaskIntoConstraints = false
     topBarContainer.addSubview(candidateScroll)
 
@@ -867,7 +1054,7 @@ final class KeyboardViewController: UIInputViewController {
 
       candidateStack.topAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.topAnchor),
       candidateStack.bottomAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.bottomAnchor),
-      candidateStack.leadingAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.leadingAnchor, constant: 8),
+      candidateStack.leadingAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.leadingAnchor, constant: 14),
       candidateStack.trailingAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.trailingAnchor, constant: -8),
       candidateStack.heightAnchor.constraint(equalTo: candidateScroll.frameLayoutGuide.heightAnchor),
 
@@ -1142,7 +1329,9 @@ final class KeyboardViewController: UIInputViewController {
     t9RailContainer.translatesAutoresizingMaskIntoConstraints = false
 
     t9LeftScroll.showsVerticalScrollIndicator = false
-    t9LeftScroll.alwaysBounceVertical = true
+    t9LeftScroll.alwaysBounceVertical = false
+    t9LeftScroll.snapStack = t9LeftStack
+    t9LeftScroll.snapLeadingEdge = true
     t9LeftScroll.translatesAutoresizingMaskIntoConstraints = false
     t9RailContainer.addSubview(t9LeftScroll)
 
@@ -1541,7 +1730,9 @@ final class KeyboardViewController: UIInputViewController {
     numericRailContainer.translatesAutoresizingMaskIntoConstraints = false
 
     numericRailScroll.showsVerticalScrollIndicator = false
-    numericRailScroll.alwaysBounceVertical = true
+    numericRailScroll.alwaysBounceVertical = false
+    numericRailScroll.snapStack = numericRailStack
+    numericRailScroll.snapLeadingEdge = true
     numericRailScroll.translatesAutoresizingMaskIntoConstraints = false
     numericRailContainer.addSubview(numericRailScroll)
 
@@ -1845,19 +2036,28 @@ final class KeyboardViewController: UIInputViewController {
 
   // MARK: - Theme
 
-  private func resolvedPalette() -> KeyboardPalette {
+  private func isDarkAppearance() -> Bool {
     switch textDocumentProxy.keyboardAppearance {
     case .dark:
-      return .dark
+      return true
     case .light:
-      return .light
+      return false
     default:
-      return traitCollection.userInterfaceStyle == .dark ? .dark : .light
+      return traitCollection.userInterfaceStyle == .dark
     }
   }
 
-  private func applyTheme() {
-    palette = resolvedPalette()
+  private func resolvedPalette() -> KeyboardPalette {
+    isDarkAppearance() ? .dark : .light
+  }
+
+  private func applyTheme(force: Bool = false) {
+    let dark = isDarkAppearance()
+    if !force && lastAppliedDark == dark {
+      return
+    }
+    lastAppliedDark = dark
+    palette = dark ? .dark : .light
     // Keep root and header transparent so the system keyboard backdrop (including iOS 26 rounded
     // glass sheet and bottom globe dock) flows seamlessly behind the keys without a top color seam.
     view.backgroundColor = .clear
@@ -1895,8 +2095,8 @@ final class KeyboardViewController: UIInputViewController {
       refreshHeaderIdle()
     } else {
       for (idx, sub) in candidateStack.arrangedSubviews.enumerated() {
-        if let btn = sub as? UIButton {
-          btn.setTitleColor(idx == 0 ? palette.candidateHighlight : palette.textPrimary, for: .normal)
+        if let btn = sub as? CandidateBarButton {
+          btn.applyStyle(highlighted: idx == 0, palette: palette)
         }
       }
     }
@@ -2018,7 +2218,9 @@ final class KeyboardViewController: UIInputViewController {
 
   private func refreshHeaderIdle() {
     candidateStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    candidateStack.alignment = .center
     candidateStack.spacing = 8
+    candidateScroll.setContentOffset(.zero, animated: false)
 
     candidateStack.addArrangedSubview(
       makeToolbarPill(isT9Mode ? "26键" : "9键", highlighted: isT9Mode) { [weak self] in
@@ -2087,6 +2289,7 @@ final class KeyboardViewController: UIInputViewController {
 
   private func renderCandidates(_ res: ZhuoKeyResult) {
     candidateStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    candidateStack.alignment = .fill
     candidateStack.spacing = 2
     candidateScroll.setContentOffset(.zero, animated: false)
 
@@ -2098,19 +2301,17 @@ final class KeyboardViewController: UIInputViewController {
         let item = ptr[i]
         let title = item.text != nil ? String(cString: item.text) : ""
         let highlighted = i == Int(res.highlighted_index)
-        var cfg = UIButton.Configuration.plain()
-        cfg.title = title
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 11)
-        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-          var out = incoming
-          out.font = .systemFont(ofSize: 18, weight: highlighted ? .semibold : .regular)
-          return out
-        }
-        let btn = UIButton(configuration: cfg)
-        btn.tintColor = highlighted ? palette.candidateHighlight : palette.textPrimary
+        let btn = CandidateBarButton(title: title, highlighted: highlighted, isFirst: i == 0, palette: palette)
         btn.tag = i
-        btn.addAction(UIAction { [weak self] _ in
+        btn.addAction(UIAction { [weak btn] _ in
+          btn?.didTriggerLongPress = false
+        }, for: .touchDown)
+        btn.addAction(UIAction { [weak self, weak btn] _ in
           guard let self, let sess = self.sessionPtr else { return }
+          if btn?.didTriggerLongPress == true {
+            btn?.didTriggerLongPress = false
+            return
+          }
           self.triggerKeyHaptic()
           var next = ZhuoKeyResult()
           if zhuo_session_select_candidate_at(sess, UInt32(i), &next) {
@@ -2131,16 +2332,7 @@ final class KeyboardViewController: UIInputViewController {
       let item = ptr[i]
       let title = item.text != nil ? String(cString: item.text) : ""
       let highlighted = i == Int(res.highlighted_index)
-      var cfg = UIButton.Configuration.plain()
-      cfg.title = title
-      cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 11)
-      cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-        var out = incoming
-        out.font = .systemFont(ofSize: 18, weight: highlighted ? .semibold : .regular)
-        return out
-      }
-      let btn = UIButton(configuration: cfg)
-      btn.tintColor = highlighted ? palette.candidateHighlight : palette.textPrimary
+      let btn = CandidateBarButton(title: title, highlighted: highlighted, isFirst: i == 0, palette: palette)
       btn.addAction(UIAction { [weak self] _ in
         guard let self, let sess = self.sessionPtr else { return }
         self.triggerKeyHaptic()
@@ -2157,6 +2349,7 @@ final class KeyboardViewController: UIInputViewController {
     guard gesture.state == .began,
           let idx = gesture.view?.tag,
           let s = sessionPtr else { return }
+    (gesture.view as? CandidateBarButton)?.didTriggerLongPress = true
     if enableHaptics { impactMedium.impactOccurred() }
     var next = ZhuoKeyResult()
     if zhuo_session_suppress_candidate_at(s, UInt32(idx), &next) {
