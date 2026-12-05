@@ -66,6 +66,8 @@ private final class ThemedKeyButton: UIButton {
   private var currentPalette: KeyboardPalette = .dark
   private var cornerLabel: UILabel?
   var onTap: (() -> Void)?
+  var onPressDown: ((ThemedKeyButton) -> Void)?
+  var onPressEnd: (() -> Void)?
 
   init(
     title: String? = nil,
@@ -112,8 +114,18 @@ private final class ThemedKeyButton: UIButton {
     }
 
     addAction(UIAction { [weak self] _ in
+      guard let self else { return }
+      self.onPressDown?(self)
+    }, for: .touchDown)
+    addAction(UIAction { [weak self] _ in
+      self?.onPressEnd?()
       self?.onTap?()
     }, for: .touchUpInside)
+    for ev: UIControl.Event in [.touchUpOutside, .touchCancel, .touchDragExit] {
+      addAction(UIAction { [weak self] _ in
+        self?.onPressEnd?()
+      }, for: ev)
+    }
   }
 
   @available(*, unavailable)
@@ -155,7 +167,145 @@ private enum DeckOverlay {
   case none
   case symbols
   case numeric
+  case emoji
   case expanded
+}
+
+private enum ShiftState {
+  case off
+  case once
+  case locked
+}
+
+private struct EmojiCategory {
+  let icon: String
+  let title: String
+  let emojis: [String]
+}
+
+private enum EmojiCatalog {
+  static let frequentDefault: [String] = [
+    "😂", "🤣", "😊", "😍", "😘", "😭", "😅",
+    "🙏", "👍", "👌", "👏", "❤️", "🔥", "🎉",
+    "🤔", "😎", "🥳", "😴", "🥺", "😤", "🤝",
+  ]
+
+  static let categories: [EmojiCategory] = [
+    EmojiCategory(icon: "🕒", title: "常用", emojis: frequentDefault),
+    EmojiCategory(
+      icon: "😀",
+      title: "表情",
+      emojis: [
+        "😀", "😃", "😄", "😁", "😆", "😅", "🤣",
+        "😂", "🙂", "😉", "😊", "😇", "🥰", "😍",
+        "🤩", "😘", "😋", "😜", "🤪", "🤨", "🧐",
+        "🤓", "😎", "🥳", "😏", "😒", "😞", "😔",
+        "😟", "😕", "🙁", "😣", "😖", "😫", "😩",
+        "🥺", "😢", "😭", "😤", "😠", "😡", "🤬",
+        "🤯", "😳", "🥵", "🥶", "😱", "😨", "😰",
+        "😓", "🤗", "🤔", "🤭", "🤫", "🤥", "😶",
+        "😐", "😑", "😬", "🙄", "😯", "😮", "😲",
+        "🥱", "😴", "🤤", "😪", "😵", "🤐", "🤢",
+        "🤮", "🤧", "😷", "🤒", "🤕", "🤑", "🤠",
+      ]
+    ),
+    EmojiCategory(
+      icon: "👍",
+      title: "手势",
+      emojis: [
+        "👍", "👎", "👌", "✌️", "🤞", "🤟", "🤘",
+        "🤙", "👈", "👉", "👆", "👇", "☝️", "✋",
+        "🤚", "🖐️", "🖖", "👋", "👏", "🙌", "👐",
+        "🤲", "🤝", "🙏", "✍️", "💪", "🫶", "🫡",
+        "🤦", "🤷", "🙇", "🙋", "💁", "🙆", "🙅",
+      ]
+    ),
+    EmojiCategory(
+      icon: "🐱",
+      title: "动物",
+      emojis: [
+        "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻",
+        "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸",
+        "🐵", "🙈", "🙉", "🙊", "🐔", "🐧", "🐦",
+        "🦆", "🦅", "🦉", "🐺", "🐴", "🦄", "🐝",
+        "🦋", "🐌", "🐞", "🐢", "🐍", "🐙", "🐬",
+        "🐳", "🦈", "🌸", "🌹", "🌻", "🍀", "🌈",
+      ]
+    ),
+    EmojiCategory(
+      icon: "🍔",
+      title: "食物",
+      emojis: [
+        "🍎", "🍐", "🍊", "🍋", "🍉", "🍇", "🍓",
+        "🍒", "🍑", "🥭", "🍍", "🥑", "🌽", "🍔",
+        "🍟", "🍕", "🌭", "🥪", "🌮", "🍜", "🍣",
+        "🍱", "🥟", "🍚", "🍙", "🍰", "🎂", "🍩",
+        "🍪", "🍫", "🍿", "☕", "🍵", "🧋", "🍺",
+        "🍻", "🥂", "🍷", "🥤", "🍦", "🍧", "🍨",
+      ]
+    ),
+    EmojiCategory(
+      icon: "⚽",
+      title: "活动",
+      emojis: [
+        "⚽", "🏀", "🏈", "⚾", "🎾", "🏐", "🏓",
+        "🏸", "🥊", "🎱", "🎮", "🎲", "🎯", "🎳",
+        "🎸", "🎹", "🎤", "🎧", "🎬", "🎨", "✈️",
+        "🚀", "🚗", "🚲", "⛵", "🏖️", "🏔️", "🏕️",
+        "🎉", "🎊", "🎁", "🎈", "🏆", "🥇", "🎵",
+      ]
+    ),
+    EmojiCategory(
+      icon: "❤️",
+      title: "心与物",
+      emojis: [
+        "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤",
+        "🤍", "💔", "❤️‍🔥", "💕", "💖", "💗", "💓",
+        "✨", "⭐", "🌟", "💫", "🔥", "💥", "💯",
+        "✅", "❌", "⚠️", "❓", "❗", "💡", "📌",
+        "📎", "📝", "📅", "⏰", "📱", "💻", "🔒",
+      ]
+    ),
+  ]
+}
+
+/// Thread-safe weak bridge so C Darwin notification callbacks never dereference a deallocated VC.
+private final class DarwinConfigObserverRegistry {
+  static let shared = DarwinConfigObserverRegistry()
+  private let lock = NSLock()
+  private final class WeakBox {
+    weak var value: KeyboardViewController?
+    init(_ value: KeyboardViewController) { self.value = value }
+  }
+  private var boxes: [ObjectIdentifier: WeakBox] = [:]
+
+  func register(_ controller: KeyboardViewController) -> UnsafeMutableRawPointer {
+    let key = ObjectIdentifier(controller)
+    lock.lock()
+    boxes[key] = WeakBox(controller)
+    lock.unlock()
+    return Unmanaged.passUnretained(controller).toOpaque()
+  }
+
+  func unregister(_ controller: KeyboardViewController) -> UnsafeMutableRawPointer {
+    let key = ObjectIdentifier(controller)
+    lock.lock()
+    boxes.removeValue(forKey: key)
+    lock.unlock()
+    return Unmanaged.passUnretained(controller).toOpaque()
+  }
+
+  func notifyAllOnMain() {
+    lock.lock()
+    let live = boxes.values.compactMap { $0.value }
+    boxes = boxes.filter { $0.value.value != nil }
+    lock.unlock()
+    DispatchQueue.main.async {
+      for ctrl in live {
+        ctrl.handleDarwinConfigNotification()
+      }
+    }
+  }
 }
 
 private struct SymbolItem {
@@ -403,7 +553,9 @@ final class KeyboardViewController: UIInputViewController {
   private static let idlePuncts: [String] = ["，", "。", "？", "！", "、", "：", "；", "…", "@", "~"]
   private static let numericRailSymbols: [String] = ["+", "-", "*", "/", ".", ":", "%", "@", "#", "="]
   private static let layoutPrefKey = "zhuo.keyboard.preferredChineseIsT9"
+  private static let charsetPrefKey = "zhuo.keyboard.isTraditional"
   private static let recentSymbolsPrefKey = "zhuo.keyboard.recentSymbols"
+  private static let recentEmojisPrefKey = "zhuo.keyboard.recentEmojis"
 
   private var enginePtr: OpaquePointer?
   private var sessionPtr: OpaquePointer?
@@ -411,14 +563,31 @@ final class KeyboardViewController: UIInputViewController {
   private var isT9Mode = false
   private var preferredChineseIsT9 = false
   private var userToggledLayout = false
+  private var forcedAsciiForField = false
+  private var lastObservedKeyboardType: UIKeyboardType?
+  private var lastObservedSecure: Bool?
   private var lastConfigRaw: String?
 
-  private var isShifted = false
+  private var shiftState: ShiftState = .off
+  private var lastShiftTapTime: TimeInterval = 0
   private var deckOverlay: DeckOverlay = .none
   private var isChineseMode = true
   private var isTraditional = false
+  private var preferredTraditional = false
   private var isComposing = false
   private var activeT9Syllable: String?
+  private var enableHaptics = true
+  private var enableKeyPopup = true
+
+  // Haptics
+  private let impactLight = UIImpactFeedbackGenerator(style: .light)
+  private let impactMedium = UIImpactFeedbackGenerator(style: .medium)
+  private let selectionHaptic = UISelectionFeedbackGenerator()
+
+  // Spacebar cursor-slide & preedit caret-slide tracking
+  private var spacePanAnchorX: CGFloat = 0
+  private var spacePanDidMove = false
+  private var preeditPanAnchorX: CGFloat = 0
 
   // Symbol panel state
   private var selectedSymbolCategoryIndex = 0
@@ -427,9 +596,18 @@ final class KeyboardViewController: UIInputViewController {
   private var symbolCategoryButtons: [UIButton] = []
   private var symbolGridCells: [SymbolGridCellButton] = []
 
+  // Emoji panel state
+  private var selectedEmojiCategoryIndex = 0
+  private var recentEmojis: [String] = []
+  private var emojiTabButtons: [UIButton] = []
+
   private var palette: KeyboardPalette = .dark
   private var themedKeys: [ThemedKeyButton] = []
   private var letterButtons: [ThemedKeyButton] = []
+
+  // Floating 26-key press popup preview
+  private let keyPopupView = UIView()
+  private let keyPopupLabel = UILabel()
 
   // Dynamic action buttons that adapt labels between idle and composing states
   private var t9ConfirmButton: ThemedKeyButton?
@@ -439,6 +617,8 @@ final class KeyboardViewController: UIInputViewController {
   private var qwertyConfirmButton: ThemedKeyButton?
   private var qwertyLangButton: ThemedKeyButton?
   private var qwertyShiftButton: ThemedKeyButton?
+  private var qwertySpaceButton: ThemedKeyButton?
+  private var numericConfirmButton: ThemedKeyButton?
 
   // Header UI
   private let headerContainer = UIView()
@@ -477,6 +657,16 @@ final class KeyboardViewController: UIInputViewController {
   private let numericRailScroll = KeyboardScrollView()
   private let numericRailStack = UIStackView()
 
+  // Categorized Emoji panel
+  private let emojiRootView = UIView()
+  private let emojiGridScroll = KeyboardScrollView()
+  private let emojiGridStack = UIStackView()
+  private let emojiBottomDivider = UIView()
+  private let emojiReturnButton = UIButton(type: .system)
+  private let emojiTabScroll = KeyboardScrollView()
+  private let emojiTabStack = UIStackView()
+  private let emojiBackspaceButton = UIButton(type: .system)
+
   private let expandedScroll = KeyboardScrollView()
   private let expandedStack = UIStackView()
 
@@ -485,8 +675,9 @@ final class KeyboardViewController: UIInputViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    loadPersistedLayoutPreference()
+    loadPersistedPreferences()
     loadRecentSymbols()
+    loadRecentEmojis()
     palette = resolvedPalette()
     setupUI()
     initEngineIfNeeded()
@@ -503,10 +694,14 @@ final class KeyboardViewController: UIInputViewController {
     stopBackspaceRepeat()
     unregisterDarwinObserver()
     if let s = sessionPtr {
+      if let ptr = zhuo_session_deactivate(s) {
+        zhuo_string_free(ptr)
+      }
       zhuo_session_free(s)
       sessionPtr = nil
     }
     if let e = enginePtr {
+      _ = zhuo_engine_flush_user_dict(e)
       zhuo_engine_free(e)
       enginePtr = nil
     }
@@ -514,7 +709,7 @@ final class KeyboardViewController: UIInputViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
-    loadPersistedLayoutPreference()
+    loadPersistedPreferences()
     initEngineIfNeeded()
     syncConfigAndPhrases()
     applyTheme()
@@ -526,12 +721,54 @@ final class KeyboardViewController: UIInputViewController {
         _ = zhuo_session_activate(s, cApp, &res)
       }
       applyResult(res)
+      applyPersistedCharsetIfNeeded()
     }
+    adaptToTextInputTraits(force: true)
+    updateKeyboardHeight()
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    stopBackspaceRepeat()
+    hideKeyPopup()
+    if let s = sessionPtr {
+      if let ptr = zhuo_session_deactivate(s) {
+        zhuo_string_free(ptr)
+      }
+    }
+    if let e = enginePtr {
+      _ = zhuo_engine_flush_user_dict(e)
+    }
+  }
+
+  override func didReceiveMemoryWarning() {
+    super.didReceiveMemoryWarning()
+    if let e = enginePtr {
+      _ = zhuo_engine_flush_user_dict(e)
+    }
+  }
+
+  override func viewWillLayoutSubviews() {
+    super.viewWillLayoutSubviews()
+    updateKeyboardHeight()
+  }
+
+  override func viewWillTransition(
+    to size: CGSize,
+    with coordinator: UIViewControllerTransitionCoordinator
+  ) {
+    super.viewWillTransition(to: size, with: coordinator)
+    coordinator.animate(alongsideTransition: { [weak self] _ in
+      self?.updateKeyboardHeight(forWidth: size.width, height: size.height)
+    })
   }
 
   override func textDidChange(_ textInput: UITextInput?) {
     super.textDidChange(textInput)
     applyTheme()
+    adaptToTextInputTraits(force: false)
+    syncDynamicKeyLabels()
+    applyAutoCapitalizationIfNeeded()
   }
 
   override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -576,6 +813,8 @@ final class KeyboardViewController: UIInputViewController {
     preeditContainer.heightAnchor.constraint(equalToConstant: 22).isActive = true
     preeditContainer.setContentHuggingPriority(.required, for: .vertical)
     preeditContainer.isHidden = true
+    let preeditPan = UIPanGestureRecognizer(target: self, action: #selector(handlePreeditPan(_:)))
+    preeditContainer.addGestureRecognizer(preeditPan)
 
     preeditLabel.font = .systemFont(ofSize: 13, weight: .medium)
     preeditLabel.lineBreakMode = .byTruncatingHead
@@ -663,9 +902,10 @@ final class KeyboardViewController: UIInputViewController {
     buildT9Deck()
     buildSymbolsDeck()
     buildNumericDeck()
+    buildEmojiDeck()
     buildExpandedDeck()
 
-    for sub in [qwertyStack, t9RootView, symbolsRootView, numericRootView, expandedScroll] {
+    for sub in [qwertyStack, t9RootView, symbolsRootView, numericRootView, emojiRootView, expandedScroll] {
       sub.translatesAutoresizingMaskIntoConstraints = false
       deckContainer.addSubview(sub)
       NSLayoutConstraint.activate([
@@ -675,6 +915,25 @@ final class KeyboardViewController: UIInputViewController {
         sub.bottomAnchor.constraint(equalTo: deckContainer.bottomAnchor),
       ])
     }
+
+    // Floating 26-key press popup preview
+    keyPopupView.layer.cornerRadius = 10
+    keyPopupView.layer.shadowOffset = CGSize(width: 0, height: 3)
+    keyPopupView.layer.shadowRadius = 6
+    keyPopupView.layer.shadowOpacity = 0.35
+    keyPopupView.isUserInteractionEnabled = false
+    keyPopupView.isHidden = true
+    keyPopupLabel.font = .systemFont(ofSize: 28, weight: .medium)
+    keyPopupLabel.textAlignment = .center
+    keyPopupLabel.translatesAutoresizingMaskIntoConstraints = false
+    keyPopupView.addSubview(keyPopupLabel)
+    NSLayoutConstraint.activate([
+      keyPopupLabel.topAnchor.constraint(equalTo: keyPopupView.topAnchor),
+      keyPopupLabel.bottomAnchor.constraint(equalTo: keyPopupView.bottomAnchor),
+      keyPopupLabel.leadingAnchor.constraint(equalTo: keyPopupView.leadingAnchor),
+      keyPopupLabel.trailingAnchor.constraint(equalTo: keyPopupView.trailingAnchor),
+    ])
+    view.addSubview(keyPopupView)
   }
 
   // MARK: - 26-Key QWERTY Deck
@@ -693,6 +952,7 @@ final class KeyboardViewController: UIInputViewController {
       let btn = registerKey(title: ch, fontSize: 19, fontWeight: .regular, style: .primary) { [weak self] in
         self?.handleLetter(ch)
       }
+      attachKeyPopup(to: btn)
       letterButtons.append(btn)
       row1.addArrangedSubview(btn)
     }
@@ -709,6 +969,7 @@ final class KeyboardViewController: UIInputViewController {
       let btn = registerKey(title: ch, fontSize: 19, fontWeight: .regular, style: .primary) { [weak self] in
         self?.handleLetter(ch)
       }
+      attachKeyPopup(to: btn)
       letterButtons.append(btn)
       row2.addArrangedSubview(btn)
     }
@@ -740,6 +1001,7 @@ final class KeyboardViewController: UIInputViewController {
       let btn = registerKey(title: ch, fontSize: 19, fontWeight: .regular, style: .primary) { [weak self] in
         self?.handleLetter(ch)
       }
+      attachKeyPopup(to: btn)
       letterButtons.append(btn)
       letters3.addArrangedSubview(btn)
     }
@@ -780,9 +1042,11 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     let spaceBtn = registerKey(title: "空格", fontSize: 15, fontWeight: .regular, style: .primary) { [weak self] in
-      self?.handleMobileKey(6)
+      self?.handleSpaceTap()
     }
     spaceBtn.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    attachSpaceCursorPan(to: spaceBtn)
+    qwertySpaceButton = spaceBtn
     row4.addArrangedSubview(spaceBtn)
 
     let confirmBtn = registerKey(title: "换行", fontSize: 15, fontWeight: .semibold, style: .accent) { [weak self] in
@@ -855,9 +1119,10 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     let spaceBtn = registerKey(title: "空格", fontSize: 15, fontWeight: .regular, style: .primary) { [weak self] in
-      self?.handleMobileKey(6)
+      self?.handleSpaceTap()
     }
     spaceBtn.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    attachSpaceCursorPan(to: spaceBtn)
     t9SpaceButton = spaceBtn
     centerRow4.addArrangedSubview(spaceBtn)
 
@@ -1327,11 +1592,11 @@ final class KeyboardViewController: UIInputViewController {
       }
     )
 
-    rightStack.addArrangedSubview(
-      registerKey(title: "换行", fontSize: 15, fontWeight: .semibold, style: .accent) { [weak self] in
-        self?.handleConfirmKey()
-      }
-    )
+    let numConfirm = registerKey(title: "换行", fontSize: 15, fontWeight: .semibold, style: .accent) { [weak self] in
+      self?.handleConfirmKey()
+    }
+    numericConfirmButton = numConfirm
+    rightStack.addArrangedSubview(numConfirm)
 
     numericRootView.addSubview(numericRailContainer)
     numericRootView.addSubview(toSymBtn)
@@ -1375,6 +1640,192 @@ final class KeyboardViewController: UIInputViewController {
         self?.handleDirectSymbol(sym)
       }
       numericRailStack.addArrangedSubview(btn)
+    }
+  }
+
+  // MARK: - Categorized Emoji Panel
+
+  private func buildEmojiDeck() {
+    emojiGridScroll.showsVerticalScrollIndicator = false
+    emojiGridScroll.alwaysBounceVertical = true
+    emojiGridScroll.translatesAutoresizingMaskIntoConstraints = false
+    emojiRootView.addSubview(emojiGridScroll)
+
+    emojiGridStack.axis = .vertical
+    emojiGridStack.spacing = 2
+    emojiGridStack.translatesAutoresizingMaskIntoConstraints = false
+    emojiGridScroll.addSubview(emojiGridStack)
+
+    emojiBottomDivider.translatesAutoresizingMaskIntoConstraints = false
+    emojiRootView.addSubview(emojiBottomDivider)
+
+    let bottomBar = UIView()
+    bottomBar.translatesAutoresizingMaskIntoConstraints = false
+    emojiRootView.addSubview(bottomBar)
+
+    emojiReturnButton.setTitle("返回", for: .normal)
+    emojiReturnButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+    emojiReturnButton.translatesAutoresizingMaskIntoConstraints = false
+    emojiReturnButton.addAction(UIAction { [weak self] _ in
+      self?.openDeckOverlay(.none)
+    }, for: .touchUpInside)
+    bottomBar.addSubview(emojiReturnButton)
+
+    emojiTabScroll.showsHorizontalScrollIndicator = false
+    emojiTabScroll.translatesAutoresizingMaskIntoConstraints = false
+    bottomBar.addSubview(emojiTabScroll)
+
+    emojiTabStack.axis = .horizontal
+    emojiTabStack.spacing = 4
+    emojiTabStack.alignment = .center
+    emojiTabStack.translatesAutoresizingMaskIntoConstraints = false
+    emojiTabScroll.addSubview(emojiTabStack)
+
+    let bsCfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+    emojiBackspaceButton.setImage(UIImage(systemName: "delete.left", withConfiguration: bsCfg), for: .normal)
+    emojiBackspaceButton.translatesAutoresizingMaskIntoConstraints = false
+    emojiBackspaceButton.addAction(UIAction { [weak self] _ in
+      self?.handleMobileKey(1)
+    }, for: .touchUpInside)
+    attachBackspaceRepeat(to: emojiBackspaceButton)
+    bottomBar.addSubview(emojiBackspaceButton)
+
+    NSLayoutConstraint.activate([
+      emojiGridScroll.topAnchor.constraint(equalTo: emojiRootView.topAnchor, constant: 2),
+      emojiGridScroll.leadingAnchor.constraint(equalTo: emojiRootView.leadingAnchor),
+      emojiGridScroll.trailingAnchor.constraint(equalTo: emojiRootView.trailingAnchor),
+      emojiGridScroll.bottomAnchor.constraint(equalTo: emojiBottomDivider.topAnchor, constant: -2),
+
+      emojiGridStack.topAnchor.constraint(equalTo: emojiGridScroll.contentLayoutGuide.topAnchor),
+      emojiGridStack.bottomAnchor.constraint(equalTo: emojiGridScroll.contentLayoutGuide.bottomAnchor),
+      emojiGridStack.leadingAnchor.constraint(equalTo: emojiGridScroll.contentLayoutGuide.leadingAnchor),
+      emojiGridStack.trailingAnchor.constraint(equalTo: emojiGridScroll.contentLayoutGuide.trailingAnchor),
+      emojiGridStack.widthAnchor.constraint(equalTo: emojiGridScroll.frameLayoutGuide.widthAnchor),
+
+      emojiBottomDivider.leadingAnchor.constraint(equalTo: emojiRootView.leadingAnchor),
+      emojiBottomDivider.trailingAnchor.constraint(equalTo: emojiRootView.trailingAnchor),
+      emojiBottomDivider.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
+      emojiBottomDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+      bottomBar.leadingAnchor.constraint(equalTo: emojiRootView.leadingAnchor),
+      bottomBar.trailingAnchor.constraint(equalTo: emojiRootView.trailingAnchor),
+      bottomBar.bottomAnchor.constraint(equalTo: emojiRootView.bottomAnchor),
+      bottomBar.heightAnchor.constraint(equalToConstant: 40),
+
+      emojiReturnButton.topAnchor.constraint(equalTo: bottomBar.topAnchor),
+      emojiReturnButton.bottomAnchor.constraint(equalTo: bottomBar.bottomAnchor),
+      emojiReturnButton.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
+      emojiReturnButton.widthAnchor.constraint(equalToConstant: 56),
+
+      emojiTabScroll.topAnchor.constraint(equalTo: bottomBar.topAnchor),
+      emojiTabScroll.bottomAnchor.constraint(equalTo: bottomBar.bottomAnchor),
+      emojiTabScroll.leadingAnchor.constraint(equalTo: emojiReturnButton.trailingAnchor, constant: 4),
+      emojiTabScroll.trailingAnchor.constraint(equalTo: emojiBackspaceButton.leadingAnchor, constant: -4),
+
+      emojiTabStack.topAnchor.constraint(equalTo: emojiTabScroll.contentLayoutGuide.topAnchor),
+      emojiTabStack.bottomAnchor.constraint(equalTo: emojiTabScroll.contentLayoutGuide.bottomAnchor),
+      emojiTabStack.leadingAnchor.constraint(equalTo: emojiTabScroll.contentLayoutGuide.leadingAnchor),
+      emojiTabStack.trailingAnchor.constraint(equalTo: emojiTabScroll.contentLayoutGuide.trailingAnchor),
+      emojiTabStack.heightAnchor.constraint(equalTo: emojiTabScroll.frameLayoutGuide.heightAnchor),
+
+      emojiBackspaceButton.topAnchor.constraint(equalTo: bottomBar.topAnchor),
+      emojiBackspaceButton.bottomAnchor.constraint(equalTo: bottomBar.bottomAnchor),
+      emojiBackspaceButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
+      emojiBackspaceButton.widthAnchor.constraint(equalToConstant: 56),
+    ])
+
+    emojiTabButtons.removeAll()
+    for (idx, cat) in EmojiCatalog.categories.enumerated() {
+      let btn = UIButton(type: .system)
+      btn.setTitle(cat.icon, for: .normal)
+      btn.titleLabel?.font = .systemFont(ofSize: 18)
+      btn.layer.cornerRadius = 6
+      btn.translatesAutoresizingMaskIntoConstraints = false
+      btn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+      btn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+      btn.addAction(UIAction { [weak self] _ in
+        self?.selectEmojiCategory(idx)
+      }, for: .touchUpInside)
+      emojiTabStack.addArrangedSubview(btn)
+      emojiTabButtons.append(btn)
+    }
+    renderEmojiGrid()
+  }
+
+  private func selectEmojiCategory(_ index: Int) {
+    guard index >= 0 && index < EmojiCatalog.categories.count else { return }
+    selectedEmojiCategoryIndex = index
+    if enableHaptics { selectionHaptic.selectionChanged() }
+    updateEmojiTabAppearance()
+    renderEmojiGrid()
+  }
+
+  private func emojisForSelectedCategory() -> [String] {
+    if selectedEmojiCategoryIndex == 0 {
+      var seen = Set<String>()
+      var out: [String] = []
+      for e in recentEmojis where seen.insert(e).inserted { out.append(e) }
+      for e in EmojiCatalog.frequentDefault where seen.insert(e).inserted { out.append(e) }
+      return out
+    }
+    return EmojiCatalog.categories[selectedEmojiCategoryIndex].emojis
+  }
+
+  private func renderEmojiGrid() {
+    emojiGridStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    emojiGridScroll.setContentOffset(.zero, animated: false)
+
+    let items = emojisForSelectedCategory()
+    let cols = 7
+    let rows = (items.count + cols - 1) / cols
+    for r in 0..<rows {
+      let row = UIStackView()
+      row.axis = .horizontal
+      row.spacing = 2
+      row.distribution = .fillEqually
+      for c in 0..<cols {
+        let idx = r * cols + c
+        if idx < items.count {
+          let emoji = items[idx]
+          let btn = UIButton(type: .system)
+          btn.setTitle(emoji, for: .normal)
+          btn.titleLabel?.font = .systemFont(ofSize: 26)
+          btn.heightAnchor.constraint(equalToConstant: 40).isActive = true
+          btn.addAction(UIAction { [weak self] _ in
+            self?.handleEmojiTap(emoji)
+          }, for: .touchUpInside)
+          row.addArrangedSubview(btn)
+        } else {
+          let spacer = UIView()
+          spacer.heightAnchor.constraint(equalToConstant: 40).isActive = true
+          row.addArrangedSubview(spacer)
+        }
+      }
+      emojiGridStack.addArrangedSubview(row)
+    }
+  }
+
+  private func updateEmojiTabAppearance() {
+    for (idx, btn) in emojiTabButtons.enumerated() {
+      let active = idx == selectedEmojiCategoryIndex
+      btn.backgroundColor = active ? palette.actionKeyHighlighted : .clear
+    }
+  }
+
+  private func handleEmojiTap(_ emoji: String) {
+    triggerKeyHaptic()
+    handleDirectSymbol(emoji)
+    recentEmojis.removeAll { $0 == emoji }
+    recentEmojis.insert(emoji, at: 0)
+    if recentEmojis.count > 21 {
+      recentEmojis = Array(recentEmojis.prefix(21))
+    }
+    UserDefaults.standard.set(recentEmojis, forKey: Self.recentEmojisPrefKey)
+  }
+
+  private func loadRecentEmojis() {
+    if let saved = UserDefaults.standard.stringArray(forKey: Self.recentEmojisPrefKey) {
+      recentEmojis = Array(saved.prefix(21))
     }
   }
 
@@ -1422,6 +1873,12 @@ final class KeyboardViewController: UIInputViewController {
     symbolBottomDivider.backgroundColor = palette.separator
     symbolReturnButton.setTitleColor(palette.textPrimary, for: .normal)
     symbolBackspaceButton.tintColor = palette.textPrimary
+    emojiBottomDivider.backgroundColor = palette.separator
+    emojiReturnButton.setTitleColor(palette.textPrimary, for: .normal)
+    emojiBackspaceButton.tintColor = palette.textPrimary
+    keyPopupView.backgroundColor = palette.keyHighlighted
+    keyPopupView.layer.shadowColor = palette.shadowColor.cgColor
+    keyPopupLabel.textColor = palette.textPrimary
 
     for key in themedKeys {
       key.apply(palette: palette)
@@ -1431,6 +1888,8 @@ final class KeyboardViewController: UIInputViewController {
     }
     updateSymbolCategoryAppearance()
     updateSymbolLockAppearance()
+    updateEmojiTabAppearance()
+    updateShiftButtonAppearance()
     updateRightBarButtonIcon()
     if !isComposing {
       refreshHeaderIdle()
@@ -1461,7 +1920,10 @@ final class KeyboardViewController: UIInputViewController {
       fontSize: fontSize,
       fontWeight: fontWeight,
       style: style,
-      onTap: action
+      onTap: { [weak self] in
+        self?.triggerKeyHaptic()
+        action()
+      }
     )
     btn.apply(palette: palette)
     themedKeys.append(btn)
@@ -1472,9 +1934,13 @@ final class KeyboardViewController: UIInputViewController {
 
   private func openDeckOverlay(_ overlay: DeckOverlay) {
     deckOverlay = overlay
+    hideKeyPopup()
     if overlay == .symbols {
       updateSymbolCategoryAppearance()
       renderSymbolGrid()
+    } else if overlay == .emoji {
+      updateEmojiTabAppearance()
+      renderEmojiGrid()
     } else if overlay == .expanded {
       renderExpandedCandidates()
     }
@@ -1490,12 +1956,38 @@ final class KeyboardViewController: UIInputViewController {
     t9RootView.isHidden = deckOverlay != .none || !isT9Mode
     symbolsRootView.isHidden = deckOverlay != .symbols
     numericRootView.isHidden = deckOverlay != .numeric
+    emojiRootView.isHidden = deckOverlay != .emoji
     expandedScroll.isHidden = deckOverlay != .expanded
   }
 
+  private func resolvedReturnKeyTitle() -> String {
+    switch textDocumentProxy.returnKeyType {
+    case .send:
+      return "发送"
+    case .search, .google, .yahoo:
+      return "搜索"
+    case .go:
+      return "前往"
+    case .done:
+      return "完成"
+    case .next:
+      return "下一项"
+    case .join:
+      return "加入"
+    case .route:
+      return "路线"
+    case .continue:
+      return "继续"
+    default:
+      return "换行"
+    }
+  }
+
   private func syncDynamicKeyLabels() {
-    t9ConfirmButton?.setTitle(isComposing ? "确定" : "换行", for: .normal)
-    qwertyConfirmButton?.setTitle(isComposing ? "确定" : "换行", for: .normal)
+    let retTitle = resolvedReturnKeyTitle()
+    t9ConfirmButton?.setTitle(isComposing ? "确定" : retTitle, for: .normal)
+    qwertyConfirmButton?.setTitle(isComposing ? "确定" : retTitle, for: .normal)
+    numericConfirmButton?.setTitle(retTitle, for: .normal)
     t9ClearOrPunctButton?.setTitle(isComposing ? "重输" : "。", for: .normal)
     t9SpaceButton?.setTitle(isComposing ? "选词" : "空格", for: .normal)
     let langTitle = isChineseMode ? "中/英" : "英/中"
@@ -1549,17 +2041,47 @@ final class KeyboardViewController: UIInputViewController {
         self.openDeckOverlay(self.deckOverlay == .symbols ? .none : .symbols)
       }
     )
+    candidateStack.addArrangedSubview(
+      makeToolbarIconPill("face.smiling", highlighted: deckOverlay == .emoji) { [weak self] in
+        guard let self else { return }
+        self.openDeckOverlay(self.deckOverlay == .emoji ? .none : .emoji)
+      }
+    )
   }
 
   private func makeToolbarPill(_ title: String, highlighted: Bool, action: @escaping () -> Void) -> UIButton {
-    let btn = UIButton(type: .system)
-    btn.setTitle(title, for: .normal)
-    btn.titleLabel?.font = .systemFont(ofSize: 13, weight: highlighted ? .semibold : .medium)
-    btn.setTitleColor(highlighted ? palette.candidateHighlight : palette.textPrimary, for: .normal)
+    var cfg = UIButton.Configuration.plain()
+    cfg.title = title
+    cfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
+    cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var out = incoming
+      out.font = .systemFont(ofSize: 13, weight: highlighted ? .semibold : .medium)
+      return out
+    }
+    let btn = UIButton(configuration: cfg)
+    btn.tintColor = highlighted ? palette.candidateHighlight : palette.textPrimary
     btn.backgroundColor = palette.actionKeyBackground
     btn.layer.cornerRadius = 6
-    btn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
-    btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
+    btn.addAction(UIAction { [weak self] _ in
+      self?.triggerKeyHaptic()
+      action()
+    }, for: .touchUpInside)
+    return btn
+  }
+
+  private func makeToolbarIconPill(_ symbolName: String, highlighted: Bool, action: @escaping () -> Void) -> UIButton {
+    var cfg = UIButton.Configuration.plain()
+    let symCfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+    cfg.image = UIImage(systemName: symbolName, withConfiguration: symCfg)
+    cfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 9, bottom: 5, trailing: 9)
+    let btn = UIButton(configuration: cfg)
+    btn.tintColor = highlighted ? palette.candidateHighlight : palette.textPrimary
+    btn.backgroundColor = palette.actionKeyBackground
+    btn.layer.cornerRadius = 6
+    btn.addAction(UIAction { [weak self] _ in
+      self?.triggerKeyHaptic()
+      action()
+    }, for: .touchUpInside)
     return btn
   }
 
@@ -1568,25 +2090,80 @@ final class KeyboardViewController: UIInputViewController {
     candidateStack.spacing = 2
     candidateScroll.setContentOffset(.zero, animated: false)
 
+    guard let s = sessionPtr else { return }
+    // Fetch up to 32 candidates so users can swipe horizontally across multiple pages smoothly.
+    var peekCount: UInt32 = 0
+    if let ptr = zhuo_session_peek_candidates(s, 0, 32, &peekCount), peekCount > 0 {
+      for i in 0..<Int(peekCount) {
+        let item = ptr[i]
+        let title = item.text != nil ? String(cString: item.text) : ""
+        let highlighted = i == Int(res.highlighted_index)
+        var cfg = UIButton.Configuration.plain()
+        cfg.title = title
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 11)
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+          var out = incoming
+          out.font = .systemFont(ofSize: 18, weight: highlighted ? .semibold : .regular)
+          return out
+        }
+        let btn = UIButton(configuration: cfg)
+        btn.tintColor = highlighted ? palette.candidateHighlight : palette.textPrimary
+        btn.tag = i
+        btn.addAction(UIAction { [weak self] _ in
+          guard let self, let sess = self.sessionPtr else { return }
+          self.triggerKeyHaptic()
+          var next = ZhuoKeyResult()
+          if zhuo_session_select_candidate_at(sess, UInt32(i), &next) {
+            self.applyResult(next)
+          }
+        }, for: .touchUpInside)
+        let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleCandidateLongPress(_:)))
+        lp.minimumPressDuration = 0.45
+        btn.addGestureRecognizer(lp)
+        candidateStack.addArrangedSubview(btn)
+      }
+      return
+    }
+
     let count = Int(res.candidate_count)
     guard count > 0, let ptr = res.candidates else { return }
     for i in 0..<count {
       let item = ptr[i]
       let title = item.text != nil ? String(cString: item.text) : ""
       let highlighted = i == Int(res.highlighted_index)
-      let btn = UIButton(type: .system)
-      btn.setTitle(title, for: .normal)
-      btn.titleLabel?.font = .systemFont(ofSize: 18, weight: highlighted ? .semibold : .regular)
-      btn.setTitleColor(highlighted ? palette.candidateHighlight : palette.textPrimary, for: .normal)
-      btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 11)
+      var cfg = UIButton.Configuration.plain()
+      cfg.title = title
+      cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 11)
+      cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+        var out = incoming
+        out.font = .systemFont(ofSize: 18, weight: highlighted ? .semibold : .regular)
+        return out
+      }
+      let btn = UIButton(configuration: cfg)
+      btn.tintColor = highlighted ? palette.candidateHighlight : palette.textPrimary
       btn.addAction(UIAction { [weak self] _ in
-        guard let self, let s = self.sessionPtr else { return }
+        guard let self, let sess = self.sessionPtr else { return }
+        self.triggerKeyHaptic()
         var next = ZhuoKeyResult()
-        if zhuo_session_select_candidate(s, UInt32(i), &next) {
+        if zhuo_session_select_candidate(sess, UInt32(i), &next) {
           self.applyResult(next)
         }
       }, for: .touchUpInside)
       candidateStack.addArrangedSubview(btn)
+    }
+  }
+
+  @objc private func handleCandidateLongPress(_ gesture: UILongPressGestureRecognizer) {
+    guard gesture.state == .began,
+          let idx = gesture.view?.tag,
+          let s = sessionPtr else { return }
+    if enableHaptics { impactMedium.impactOccurred() }
+    var next = ZhuoKeyResult()
+    if zhuo_session_suppress_candidate_at(s, UInt32(idx), &next) {
+      applyResult(next)
+      if deckOverlay == .expanded {
+        renderExpandedCandidates()
+      }
     }
   }
 
@@ -1621,7 +2198,11 @@ final class KeyboardViewController: UIInputViewController {
         }
       }
       btn.apply(palette: palette)
+      btn.tag = i
       btn.heightAnchor.constraint(equalToConstant: 40).isActive = true
+      let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleCandidateLongPress(_:)))
+      lp.minimumPressDuration = 0.45
+      btn.addGestureRecognizer(lp)
       rowStack?.addArrangedSubview(btn)
     }
   }
@@ -1686,19 +2267,150 @@ final class KeyboardViewController: UIInputViewController {
 
   // MARK: - Actions & Input Routing
 
-  private func loadPersistedLayoutPreference() {
+  private func loadPersistedPreferences() {
     if let saved = UserDefaults.standard.object(forKey: Self.layoutPrefKey) as? Bool {
       preferredChineseIsT9 = saved
-      if isChineseMode {
+      if isChineseMode && !forcedAsciiForField {
         isT9Mode = saved
       }
       userToggledLayout = true
+    }
+    if let savedTrad = UserDefaults.standard.object(forKey: Self.charsetPrefKey) as? Bool {
+      preferredTraditional = savedTrad
+    }
+  }
+
+  private func applyPersistedCharsetIfNeeded() {
+    guard let s = sessionPtr else { return }
+    if isTraditional != preferredTraditional {
+      var res = ZhuoKeyResult()
+      if zhuo_session_toggle_charset(s, &res) {
+        applyResult(res)
+      }
+    }
+  }
+
+  private func resolvedKeyboardHeight(forWidth width: CGFloat? = nil, height: CGFloat? = nil) -> CGFloat {
+    let w = width ?? view.bounds.width
+    let h = height ?? view.bounds.height
+    if traitCollection.userInterfaceIdiom == .pad {
+      return isComposing ? 334 : 310
+    }
+    let isLandscape: Bool
+    if w > 0 && h > 0 {
+      isLandscape = w > h && w > 500
+    } else {
+      isLandscape = traitCollection.verticalSizeClass == .compact
+    }
+    if isLandscape {
+      return isComposing ? 216 : 196
+    }
+    return isComposing ? Self.composingHeight : Self.idleHeight
+  }
+
+  private func updateKeyboardHeight(forWidth width: CGFloat? = nil, height: CGFloat? = nil) {
+    let target = resolvedKeyboardHeight(forWidth: width, height: height)
+    if heightConstraint?.constant != target {
+      heightConstraint?.constant = target
+    }
+  }
+
+  private func adaptToTextInputTraits(force: Bool) {
+    let kbType = textDocumentProxy.keyboardType ?? .default
+    let secure = textDocumentProxy.isSecureTextEntry ?? false
+    if !force && kbType == lastObservedKeyboardType && secure == lastObservedSecure {
+      return
+    }
+    lastObservedKeyboardType = kbType
+    lastObservedSecure = secure
+
+    switch kbType {
+    case .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad, .numbersAndPunctuation:
+      openDeckOverlay(.numeric)
+      return
+    case .emailAddress, .URL, .asciiCapable:
+      enterForcedAsciiMode()
+      return
+    default:
+      break
+    }
+
+    if secure {
+      enterForcedAsciiMode()
+      return
+    }
+
+    if forcedAsciiForField {
+      forcedAsciiForField = false
+      if let s = sessionPtr {
+        if !isChineseMode {
+          var res = ZhuoKeyResult()
+          if zhuo_session_toggle_input_mode(s, &res) {
+            isChineseMode = res.input_mode == 0
+          }
+        }
+        isT9Mode = preferredChineseIsT9
+        zhuo_session_set_t9(s, isT9Mode)
+      }
+      if deckOverlay == .numeric {
+        deckOverlay = .none
+      }
+      syncDeckVisibility()
+      refreshHeaderIdle()
+      renderT9LeftRail()
+      syncDynamicKeyLabels()
+    } else if deckOverlay == .numeric && force {
+      deckOverlay = .none
+      syncDeckVisibility()
+    }
+  }
+
+  private func enterForcedAsciiMode() {
+    forcedAsciiForField = true
+    deckOverlay = .none
+    if let s = sessionPtr {
+      if isChineseMode {
+        var res = ZhuoKeyResult()
+        if zhuo_session_toggle_input_mode(s, &res) {
+          isChineseMode = res.input_mode == 0
+        }
+      }
+      isT9Mode = false
+      zhuo_session_set_t9(s, false)
+    }
+    syncDeckVisibility()
+    refreshHeaderIdle()
+    syncDynamicKeyLabels()
+  }
+
+  private func applyAutoCapitalizationIfNeeded() {
+    guard !isChineseMode, !isComposing, shiftState != .locked else { return }
+    let autoCap = textDocumentProxy.autocapitalizationType ?? .none
+    switch autoCap {
+    case .allCharacters:
+      setShiftState(.locked)
+    case .sentences:
+      let before = textDocumentProxy.documentContextBeforeInput ?? ""
+      let trimmed = before.trimmingCharacters(in: .whitespaces)
+      let shouldCap = trimmed.isEmpty
+        || before.hasSuffix("\n")
+        || before.hasSuffix(". ")
+        || before.hasSuffix("! ")
+        || before.hasSuffix("? ")
+      setShiftState(shouldCap ? .once : .off)
+    case .words:
+      let before = textDocumentProxy.documentContextBeforeInput ?? ""
+      let shouldCap = before.isEmpty || before.last?.isWhitespace == true
+      setShiftState(shouldCap ? .once : .off)
+    default:
+      break
     }
   }
 
   private func toggleLayoutMode() {
     guard let s = sessionPtr else { return }
     userToggledLayout = true
+    forcedAsciiForField = false
     isT9Mode.toggle()
     preferredChineseIsT9 = isT9Mode
     UserDefaults.standard.set(preferredChineseIsT9, forKey: Self.layoutPrefKey)
@@ -1720,6 +2432,7 @@ final class KeyboardViewController: UIInputViewController {
 
   private func toggleInputMode() {
     guard let s = sessionPtr else { return }
+    forcedAsciiForField = false
     var res = ZhuoKeyResult()
     if zhuo_session_toggle_input_mode(s, &res) {
       let nextChinese = res.input_mode == 0
@@ -1731,6 +2444,11 @@ final class KeyboardViewController: UIInputViewController {
         isT9Mode = true
         zhuo_session_set_t9(s, true)
       }
+      if !nextChinese {
+        applyAutoCapitalizationIfNeeded()
+      } else {
+        setShiftState(.off)
+      }
       applyResult(res)
     }
   }
@@ -1739,27 +2457,161 @@ final class KeyboardViewController: UIInputViewController {
     guard let s = sessionPtr else { return }
     var res = ZhuoKeyResult()
     if zhuo_session_toggle_charset(s, &res) {
+      preferredTraditional = (res.charset_mode == 1)
+      UserDefaults.standard.set(preferredTraditional, forKey: Self.charsetPrefKey)
       applyResult(res)
     }
   }
 
   private func toggleShift() {
-    isShifted.toggle()
-    let icon = isShifted ? "shift.fill" : "shift"
-    let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
-    qwertyShiftButton?.setImage(UIImage(systemName: icon, withConfiguration: cfg), for: .normal)
+    let now = Date().timeIntervalSince1970
+    switch shiftState {
+    case .off:
+      setShiftState(.once)
+    case .once:
+      if now - lastShiftTapTime < 0.35 {
+        setShiftState(.locked)
+      } else {
+        setShiftState(.off)
+      }
+    case .locked:
+      setShiftState(.off)
+    }
+    lastShiftTapTime = now
+  }
+
+  private func setShiftState(_ next: ShiftState) {
+    shiftState = next
+    updateShiftButtonAppearance()
+    let upper = next != .off
     for b in letterButtons {
       let current = b.title(for: .normal) ?? ""
-      b.setTitle(isShifted ? current.uppercased() : current.lowercased(), for: .normal)
+      b.setTitle(upper ? current.uppercased() : current.lowercased(), for: .normal)
     }
   }
 
+  private func updateShiftButtonAppearance() {
+    let icon: String
+    switch shiftState {
+    case .off:
+      icon = "shift"
+    case .once:
+      icon = "shift.fill"
+    case .locked:
+      icon = "capslock.fill"
+    }
+    let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+    qwertyShiftButton?.setImage(UIImage(systemName: icon, withConfiguration: cfg), for: .normal)
+    qwertyShiftButton?.tintColor = (shiftState == .locked) ? palette.candidateHighlight : palette.textPrimary
+  }
+
   private func handleLetter(_ ch: String) {
-    let out = isShifted ? ch.uppercased() : ch
-    if isShifted {
-      toggleShift()
+    let out = (shiftState != .off) ? ch.uppercased() : ch
+    if shiftState == .once {
+      setShiftState(.off)
     }
     handleCharacter(out)
+  }
+
+  private func handleSpaceTap() {
+    if spacePanDidMove {
+      spacePanDidMove = false
+      return
+    }
+    handleMobileKey(6)
+  }
+
+  private func attachSpaceCursorPan(to button: UIButton) {
+    let pan = UIPanGestureRecognizer(target: self, action: #selector(handleSpacePan(_:)))
+    pan.cancelsTouchesInView = false
+    button.addGestureRecognizer(pan)
+  }
+
+  @objc private func handleSpacePan(_ gesture: UIPanGestureRecognizer) {
+    guard !isComposing else { return }
+    let x = gesture.translation(in: view).x
+    switch gesture.state {
+    case .began:
+      spacePanAnchorX = x
+      spacePanDidMove = false
+    case .changed:
+      let step: CGFloat = 14
+      let delta = x - spacePanAnchorX
+      if abs(delta) >= step {
+        let chars = Int(delta / step)
+        spacePanAnchorX += CGFloat(chars) * step
+        spacePanDidMove = true
+        if let btn = gesture.view as? UIButton {
+          btn.isHighlighted = false
+        }
+        textDocumentProxy.adjustTextPosition(byCharacterOffset: chars)
+        if enableHaptics { selectionHaptic.selectionChanged() }
+      }
+    case .ended, .cancelled, .failed:
+      if spacePanDidMove {
+        DispatchQueue.main.async { [weak self] in
+          self?.spacePanDidMove = false
+        }
+      }
+    default:
+      break
+    }
+  }
+
+  @objc private func handlePreeditPan(_ gesture: UIPanGestureRecognizer) {
+    guard isComposing, let s = sessionPtr else { return }
+    let x = gesture.translation(in: preeditContainer).x
+    switch gesture.state {
+    case .began:
+      preeditPanAnchorX = x
+    case .changed:
+      let step: CGFloat = 16
+      let delta = x - preeditPanAnchorX
+      if abs(delta) >= step {
+        let dir: Int32 = delta > 0 ? 1 : -1
+        preeditPanAnchorX += CGFloat(dir) * step
+        var res = ZhuoKeyResult()
+        if zhuo_session_move_caret(s, dir, false, &res) {
+          if enableHaptics { selectionHaptic.selectionChanged() }
+          applyResult(res)
+        }
+      }
+    default:
+      break
+    }
+  }
+
+  // MARK: - Key Popup & Haptics
+
+  private func triggerKeyHaptic() {
+    guard enableHaptics else { return }
+    impactLight.impactOccurred(intensity: 0.65)
+  }
+
+  private func attachKeyPopup(to button: ThemedKeyButton) {
+    button.onPressDown = { [weak self] btn in
+      self?.showKeyPopup(for: btn)
+    }
+    button.onPressEnd = { [weak self] in
+      self?.hideKeyPopup()
+    }
+  }
+
+  private func showKeyPopup(for button: ThemedKeyButton) {
+    guard enableKeyPopup, let text = button.title(for: .normal), !text.isEmpty else { return }
+    let rect = button.convert(button.bounds, to: view)
+    let popupW = max(rect.width + 14, 46)
+    let popupH: CGFloat = 50
+    let x = min(max(4, rect.midX - popupW / 2), view.bounds.width - popupW - 4)
+    let y = max(2, rect.minY - popupH - 4)
+    keyPopupLabel.text = text
+    keyPopupView.frame = CGRect(x: x, y: y, width: popupW, height: popupH)
+    keyPopupView.isHidden = false
+    view.bringSubviewToFront(keyPopupView)
+  }
+
+  private func hideKeyPopup() {
+    keyPopupView.isHidden = true
   }
 
   private func handleT9DigitTap(_ digit: String) {
@@ -1856,6 +2708,13 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
+  private func formatPreeditDisplay(_ text: String, caretUtf16: Int) -> String {
+    let utf16Count = text.utf16.count
+    guard caretUtf16 >= 0 && caretUtf16 < utf16Count else { return text }
+    let idx = String.Index(utf16Offset: caretUtf16, in: text)
+    return "\(text[..<idx])|\(text[idx...])"
+  }
+
   private func applyResult(_ res: ZhuoKeyResult) {
     isChineseMode = res.input_mode == 0
     isTraditional = res.charset_mode == 1
@@ -1865,6 +2724,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     let preedit = res.preedit_text != nil ? String(cString: res.preedit_text) : ""
+    let hudBadge = res.hud_badge != nil ? String(cString: res.hud_badge) : ""
     let composingNow = !preedit.isEmpty
     isComposing = composingNow
 
@@ -1877,16 +2737,13 @@ final class KeyboardViewController: UIInputViewController {
       activeT9Syllable = nil
       refreshHeaderIdle()
     } else {
-      preeditLabel.text = preedit
+      let displayPreedit = formatPreeditDisplay(preedit, caretUtf16: Int(res.preedit_caret_utf16))
+      preeditLabel.text = hudBadge.isEmpty ? displayPreedit : "\(displayPreedit)  ·  \(hudBadge)"
       preeditContainer.isHidden = false
       renderCandidates(res)
     }
 
-    let targetHeight = composingNow ? Self.composingHeight : Self.idleHeight
-    if heightConstraint?.constant != targetHeight {
-      heightConstraint?.constant = targetHeight
-    }
-
+    updateKeyboardHeight()
     renderT9LeftRail()
     syncDynamicKeyLabels()
     syncDeckVisibility()
@@ -1961,19 +2818,25 @@ final class KeyboardViewController: UIInputViewController {
       raw.withCString { cJson in
         _ = zhuo_engine_set_config_json(eng, cJson)
       }
-      if !userToggledLayout,
-         let data = raw.data(using: .utf8),
-         let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-         let layout = obj["default_layout"] as? String {
-        isT9Mode = (layout == "t9")
-        preferredChineseIsT9 = isT9Mode
-        UserDefaults.standard.set(preferredChineseIsT9, forKey: Self.layoutPrefKey)
-        if let s = sessionPtr {
-          zhuo_session_set_t9(s, isT9Mode)
+      if let data = raw.data(using: .utf8),
+         let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        if let haptics = obj["enable_haptics"] as? Bool {
+          enableHaptics = haptics
         }
-        syncDeckVisibility()
-        renderT9LeftRail()
-        syncDynamicKeyLabels()
+        if let popup = obj["enable_key_popup"] as? Bool {
+          enableKeyPopup = popup
+        }
+        if !userToggledLayout, let layout = obj["default_layout"] as? String {
+          isT9Mode = (layout == "t9")
+          preferredChineseIsT9 = isT9Mode
+          UserDefaults.standard.set(preferredChineseIsT9, forKey: Self.layoutPrefKey)
+          if let s = sessionPtr {
+            zhuo_session_set_t9(s, isT9Mode)
+          }
+          syncDeckVisibility()
+          renderT9LeftRail()
+          syncDynamicKeyLabels()
+        }
       }
     }
     let cpURL = userDir.appendingPathComponent("custom_phrases.tsv")
@@ -1984,20 +2847,20 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
+  fileprivate func handleDarwinConfigNotification() {
+    userToggledLayout = false
+    lastConfigRaw = nil
+    syncConfigAndPhrases()
+  }
+
   private func registerDarwinObserver() {
     let center = CFNotificationCenterGetDarwinNotifyCenter()
-    let observer = Unmanaged.passUnretained(self).toOpaque()
+    let observer = DarwinConfigObserverRegistry.shared.register(self)
     CFNotificationCenterAddObserver(
       center,
       observer,
-      { _, obs, _, _, _ in
-        guard let obs else { return }
-        let ctrl = Unmanaged<KeyboardViewController>.fromOpaque(obs).takeUnretainedValue()
-        DispatchQueue.main.async {
-          ctrl.userToggledLayout = false
-          ctrl.lastConfigRaw = nil
-          ctrl.syncConfigAndPhrases()
-        }
+      { _, _, _, _, _ in
+        DarwinConfigObserverRegistry.shared.notifyAllOnMain()
       },
       ZhuoSharedPaths.configNotificationName as CFString,
       nil,
@@ -2007,7 +2870,7 @@ final class KeyboardViewController: UIInputViewController {
 
   private func unregisterDarwinObserver() {
     let center = CFNotificationCenterGetDarwinNotifyCenter()
-    let observer = Unmanaged.passUnretained(self).toOpaque()
+    let observer = DarwinConfigObserverRegistry.shared.unregister(self)
     CFNotificationCenterRemoveObserver(
       center,
       observer,
