@@ -20,7 +20,7 @@ use zhuo_dict::{
     import_auto_file, parse_custom_phrases, DictError, ImportedLexicon, SystemDict, UserLexicon,
     UserLexiconStats,
 };
-use zhuo_pinyin::{t9_digits_to_dag, SyllableId};
+use zhuo_pinyin::{lookup_syllable, t9_digit_letters, t9_digits_to_dag, MatchKind, SyllableId};
 
 #[derive(Debug, Clone)]
 pub struct CandidateView {
@@ -638,22 +638,54 @@ impl InputSession {
         if !self.is_t9 || self.raw_input.is_empty() {
             return Vec::new();
         }
+        let lower = self.raw_input.to_ascii_lowercase();
+        let raw_bytes = lower.as_bytes();
+        let first_sep = raw_bytes.iter().position(|&b| b == b'\'').unwrap_or(raw_bytes.len());
+        let head_digits = &raw_bytes[..first_sep];
+        if head_digits.is_empty() {
+            return Vec::new();
+        }
+
         let mut out: Vec<String> = Vec::new();
+        let push_unique = |list: &mut Vec<String>, s: &str| {
+            if !s.is_empty() && !list.iter().any(|x| x == s) {
+                list.push(s.to_string());
+            }
+        };
+
+        // 1. Digit-aligned first-syllable options from ranked candidates (exact prefix only,
+        //    never emitting letters beyond the digits actually typed).
         for cand in &self.candidates {
             if let Some(first_syl) = cand.syllables.first() {
-                let text = first_syl.text();
-                if !out.iter().any(|s| s == text) {
-                    out.push(text.to_string());
+                let matched_len = t9_matched_prefix_len(head_digits, first_syl.text().as_bytes());
+                if matched_len > 0 {
+                    let slice = &first_syl.text()[..matched_len];
+                    push_unique(&mut out, slice);
                 }
             }
         }
+
+        // 2. Exact syllables starting at offset 0 from the T9 DAG (longest first).
         let cfg = read_lock(&self.engine.config);
-        let lower = self.raw_input.to_ascii_lowercase();
         let lattice = t9_digits_to_dag(&lower, cfg.fuzzy_flags);
-        for edge in lattice.edges_from(0) {
-            let text = edge.syllable.text();
-            if !out.iter().any(|s| s == text) {
-                out.push(text.to_string());
+        let mut exact_edges: Vec<&str> = lattice
+            .edges_from(0)
+            .filter(|e| e.match_kind == MatchKind::Exact)
+            .map(|e| e.syllable.text())
+            .collect();
+        exact_edges.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        for text in exact_edges {
+            push_unique(&mut out, text);
+        }
+
+        // 3. Valid single-letter initials for the first digit so users can always disambiguate
+        //    even on a single keypress (`6` -> m/n/o, `4` -> g/h).
+        for &ch in t9_digit_letters(head_digits[0]) {
+            if !matches!(ch, b'i' | b'u' | b'v') {
+                let buf = [ch];
+                if let Ok(s) = std::str::from_utf8(&buf) {
+                    push_unique(&mut out, s);
+                }
             }
         }
         out
@@ -1191,21 +1223,28 @@ impl InputSession {
         self.apply_rejection_penalties();
         if self.is_t9 {
             if let Some(ref filter_syl) = self.t9_syllable_filter {
-                let mut matched = Vec::with_capacity(self.candidates.len());
+                let allow_prefix =
+                    filter_syl.len() == 1 || lookup_syllable(filter_syl.as_str()).is_none();
+                let mut exact = Vec::with_capacity(self.candidates.len());
+                let mut prefixed = Vec::new();
                 let mut rest = Vec::with_capacity(self.candidates.len());
                 for cand in self.candidates.drain(..) {
-                    if cand
-                        .syllables
-                        .first()
-                        .is_some_and(|s| s.text() == filter_syl.as_str())
-                    {
-                        matched.push(cand);
+                    if let Some(first) = cand.syllables.first() {
+                        let txt = first.text();
+                        if txt == filter_syl.as_str() {
+                            exact.push(cand);
+                        } else if allow_prefix && txt.starts_with(filter_syl.as_str()) {
+                            prefixed.push(cand);
+                        } else {
+                            rest.push(cand);
+                        }
                     } else {
                         rest.push(cand);
                     }
                 }
-                matched.extend(rest);
-                self.candidates = matched;
+                exact.extend(prefixed);
+                exact.extend(rest);
+                self.candidates = exact;
             }
         }
     }
@@ -1526,15 +1565,21 @@ impl InputSession {
                 preedit.push(' ');
             }
             let clamped_caret = self.caret.min(self.raw_input.len());
-            let (formatted_tail, caret_in_tail) =
-                if self.is_v_mode_active() || cfg.pinyin_schema.is_shuangpin() {
-                    (
-                        self.raw_input.clone(),
-                        self.raw_input[..clamped_caret].encode_utf16().count(),
-                    )
-                } else {
-                    format_preedit_with_caret(&self.raw_input, &self.best_boundaries, clamped_caret)
-                };
+            let (formatted_tail, caret_in_tail) = if self.is_t9 {
+                format_t9_preedit_with_caret(
+                    &self.raw_input,
+                    self.candidates.first().map(|c| c.syllables.as_slice()).unwrap_or(&[]),
+                    self.t9_syllable_filter.as_deref(),
+                    clamped_caret,
+                )
+            } else if self.is_v_mode_active() || cfg.pinyin_schema.is_shuangpin() {
+                (
+                    self.raw_input.clone(),
+                    self.raw_input[..clamped_caret].encode_utf16().count(),
+                )
+            } else {
+                format_preedit_with_caret(&self.raw_input, &self.best_boundaries, clamped_caret)
+            };
             preedit.push_str(&formatted_tail);
             usize::from(had_locked) + caret_in_tail
         } else {
@@ -1613,6 +1658,132 @@ fn format_preedit_with_caret(
         }
         push_slice(&mut out, &mut caret_utf16, last_end, raw.len());
     }
+    let resolved = caret_utf16.unwrap_or_else(|| out.encode_utf16().count());
+    (out, resolved)
+}
+
+/// Count how many leading bytes of `digits` match the corresponding ASCII letters of `syl`
+/// under the standard T9 keypad mapping. Stops at any `'` separator or mismatch.
+fn t9_matched_prefix_len(digits: &[u8], syl: &[u8]) -> usize {
+    let limit = digits.len().min(syl.len());
+    let mut matched = 0usize;
+    while matched < limit {
+        let d = digits[matched];
+        if d == b'\'' {
+            break;
+        }
+        let letters = t9_digit_letters(d);
+        if letters.contains(&syl[matched]) {
+            matched += 1;
+        } else {
+            break;
+        }
+    }
+    matched
+}
+
+/// Primary readable pinyin letter for an unmatched T9 digit when falling back during preedit
+/// display (prefers valid syllable-initial letters over `i`/`u`/`v`).
+fn t9_primary_letter(digit: u8) -> char {
+    let letters = t9_digit_letters(digit);
+    for &ch in letters {
+        if !matches!(ch, b'i' | b'u' | b'v') {
+            return ch as char;
+        }
+    }
+    letters.first().map(|&b| b as char).unwrap_or(digit as char)
+}
+
+/// Render T9 raw digits (e.g. `"6"`, `"644"`, `"64426"`, `"94'26"`) as readable pinyin
+/// (`"n"` / `"o"`, `"ni'h"`, `"ni'hao"`, `"xi'an"`) aligned to the top candidate's syllables.
+fn format_t9_preedit_with_caret(
+    raw: &str,
+    top_syllables: &[SyllableId],
+    active_filter: Option<&str>,
+    caret: usize,
+) -> (String, usize) {
+    let bytes = raw.as_bytes();
+    let caret = caret.min(bytes.len());
+    let mut out = String::with_capacity(bytes.len() + top_syllables.len());
+    let mut pos = 0usize;
+    let mut caret_utf16: Option<usize> = None;
+
+    let mut syl_iter = top_syllables.iter().peekable();
+    // If the user explicitly selected a T9 syllable filter (e.g. "m" or "mi") and the top
+    // candidate didn't start with it, honor the filter prefix at offset 0.
+    if let Some(filter) = active_filter {
+        let filter_bytes = filter.as_bytes();
+        let matched = t9_matched_prefix_len(bytes, filter_bytes);
+        let top_matches_filter = top_syllables
+            .first()
+            .is_some_and(|s| s.text().starts_with(filter));
+        if matched > 0 && !top_matches_filter {
+            for &ch in &filter_bytes[..matched] {
+                if caret_utf16.is_none() && pos == caret {
+                    caret_utf16 = Some(out.encode_utf16().count());
+                }
+                out.push(ch as char);
+                pos += 1;
+            }
+            // Clear syllable alignment for the rest since top candidate diverged.
+            while syl_iter.next().is_some() {}
+        }
+    }
+
+    for syl in syl_iter {
+        while pos < bytes.len() && bytes[pos] == b'\'' {
+            if caret_utf16.is_none() && pos == caret {
+                caret_utf16 = Some(out.encode_utf16().count());
+            }
+            if !out.is_empty() && !out.ends_with('\'') {
+                out.push('\'');
+            }
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let syl_bytes = syl.text().as_bytes();
+        let matched = t9_matched_prefix_len(&bytes[pos..], syl_bytes);
+        if matched == 0 {
+            break;
+        }
+        if !out.is_empty() && !out.ends_with('\'') {
+            out.push('\'');
+        }
+        for &ch in &syl_bytes[..matched] {
+            if caret_utf16.is_none() && pos == caret {
+                caret_utf16 = Some(out.encode_utf16().count());
+            }
+            out.push(ch as char);
+            pos += 1;
+        }
+    }
+
+    // Map any remaining trailing digits cleanly so raw digits never leak into T9 preedit.
+    if pos < bytes.len() {
+        let mut need_sep = !out.is_empty() && !out.ends_with('\'') && bytes[pos] != b'\'';
+        while pos < bytes.len() {
+            if caret_utf16.is_none() && pos == caret {
+                caret_utf16 = Some(out.encode_utf16().count());
+            }
+            let b = bytes[pos];
+            if b == b'\'' {
+                if !out.is_empty() && !out.ends_with('\'') {
+                    out.push('\'');
+                }
+                need_sep = false;
+            } else {
+                if need_sep {
+                    out.push('\'');
+                    need_sep = false;
+                }
+                out.push(t9_primary_letter(b));
+            }
+            pos += 1;
+        }
+    }
+
     let resolved = caret_utf16.unwrap_or_else(|| out.encode_utf16().count());
     (out, resolved)
 }
@@ -2748,10 +2919,64 @@ mod tests {
 
         // T9 '1' inserts explicit syllable separator: 94126 -> 94'26 ("xi'an" / 西安)
         let split_res = type_chars(&mut s, "94126");
-        assert!(split_res.preedit_text.contains('\''));
+        assert_eq!(split_res.preedit_text, "xi'an");
         assert_eq!(
             split_res.candidates.first().map(|c| c.text.as_str()),
             Some("西安")
+        );
+    }
+
+    #[test]
+    fn t9_single_digit_and_partial_prefix_produce_candidates_and_pinyin_preedit() {
+        let eng = test_engine();
+        let mut s = InputSession::new(Arc::clone(&eng));
+        s.set_t9_mode(true);
+
+        // Single digit '6' (mno) must yield real Chinese candidates and a letter preedit (not "6")
+        let r6 = type_chars(&mut s, "6");
+        assert!(r6.consumed);
+        assert!(r6.commit_text.is_none());
+        assert!(
+            !r6.candidates.is_empty(),
+            "T9 single digit '6' must produce candidates"
+        );
+        assert!(
+            !r6.preedit_text.chars().any(|c| c.is_ascii_digit()),
+            "T9 preedit must render pinyin letters, got {:?}",
+            r6.preedit_text
+        );
+        let syls6 = s.t9_syllables();
+        assert!(syls6.iter().all(|x| x.len() == 1));
+        assert!(syls6.iter().any(|x| x == "m"));
+        assert!(syls6.iter().any(|x| x == "n"));
+
+        // Filtering by single initial 'm' must promote m-initial candidates (e.g. 没/吗/们)
+        let fm = s.filter_t9_syllable(Some("m"));
+        assert!(!fm.candidates.is_empty());
+        assert_eq!(fm.preedit_text, "m");
+        s.reset_composition();
+
+        // Single digit '4' (ghi, no standalone 1-letter syllable) must also yield candidates
+        let r4 = type_chars(&mut s, "4");
+        assert!(!r4.candidates.is_empty());
+        assert!(matches!(r4.preedit_text.as_str(), "g" | "h"));
+        let syls4 = s.t9_syllables();
+        assert!(syls4.iter().any(|x| x == "g"));
+        assert!(syls4.iter().any(|x| x == "h"));
+        assert!(!syls4.iter().any(|x| x == "i"));
+        s.reset_composition();
+
+        // Partial multi-digit '644' -> "ni'h" with "你好"
+        let r644 = type_chars(&mut s, "644");
+        assert!(r644.candidates.iter().any(|c| c.text == "你好"));
+        assert_eq!(r644.preedit_text, "ni'h");
+        s.reset_composition();
+
+        // Unfinished 4-digit syllable '9466' (zhon -> zhong) must yield candidates
+        let r9466 = type_chars(&mut s, "9466");
+        assert!(
+            !r9466.candidates.is_empty(),
+            "T9 unfinished prefix '9466' (zhon) must produce candidates"
         );
     }
 

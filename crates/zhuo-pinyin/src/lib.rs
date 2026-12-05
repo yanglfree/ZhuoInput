@@ -7,7 +7,7 @@ pub mod typo;
 pub use fuzzy::FuzzyFlags;
 pub use lattice::{
     build_syllable_dag, build_syllable_dag_with_options, format_preedit_with_apostrophes,
-    t9_digits_to_dag, AbbrevEdge, MatchKind, SyllableEdge, SyllableLattice,
+    t9_digit_letters, t9_digits_to_dag, AbbrevEdge, MatchKind, SyllableEdge, SyllableLattice,
 };
 pub use shuangpin::{
     export_shuangpin_layouts, PinyinSchema, ShuangpinKeyLayout, ShuangpinSchemaLayout,

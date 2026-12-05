@@ -112,10 +112,12 @@ import UniformTypeIdentifiers
   }
 
   private func queryImeStatus() -> [String: Any] {
-    let enabled = UITextInputMode.activeInputModes.contains { mode in
-      let desc = String(describing: mode)
-      return desc.contains(Self.extensionBundleId)
-    }
+    let appleKeyboards = (UserDefaults.standard.array(forKey: "AppleKeyboards") as? [String]) ?? []
+    let enabled = appleKeyboards.contains { $0.contains(Self.extensionBundleId) }
+      || UITextInputMode.activeInputModes.contains { mode in
+        let desc = String(describing: mode)
+        return desc.contains(Self.extensionBundleId)
+      }
     let summary = enabled
       ? "卓输入法系统键盘已开启，可在任意应用中通过地球图标切换使用"
       : "请前往「设置 → 通用 → 键盘 → 添加新键盘」启用「卓输入法」"

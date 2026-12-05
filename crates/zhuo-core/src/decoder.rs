@@ -5,8 +5,8 @@ use rustc_hash::FxHashSet;
 use std::borrow::Cow;
 use zhuo_dict::{hash_str, hash_two_word_ctx, DictEntryRef, SystemDict, UserLexicon};
 use zhuo_pinyin::{
-    build_syllable_dag_with_options, t9_digits_to_dag, MatchKind, SyllableEdge, SyllableId,
-    SyllableLattice,
+    build_syllable_dag_with_options, t9_digit_letters, t9_digits_to_dag, MatchKind, SyllableEdge,
+    SyllableId, SyllableLattice,
 };
 
 const DEFAULT_BEAM_WIDTH: usize = 8;
@@ -416,8 +416,18 @@ impl LatticeDecoder {
         // 6. Single-letter MRU boost + Abbreviated/Mixed Pinyin (`sgsrf`, `meiyde`, `nh`)
         if config.enable_abbrev_pinyin && lattice.raw_len == 1 {
             let b = lower.as_bytes()[0];
-            if b.is_ascii_lowercase() {
-                for hit in user.lookup_initials_detailed(&[b], now_ms, 8) {
+            let single_letters: &[u8] = if is_t9 {
+                t9_digit_letters(b)
+            } else if b.is_ascii_lowercase() {
+                std::slice::from_ref(&b)
+            } else {
+                &[]
+            };
+            for &ch in single_letters {
+                if matches!(ch, b'i' | b'u' | b'v') {
+                    continue;
+                }
+                for hit in user.lookup_initials_detailed(&[ch], now_ms, 8) {
                     if !hit.is_used {
                         continue;
                     }
@@ -1189,11 +1199,14 @@ fn collect_abbrev_sequences(lattice: &SyllableLattice) -> Vec<AbbrevSeq> {
     let mut results: Vec<AbbrevSeq> = Vec::new();
     let mut seq = Vec::new();
     let mut constraints = Vec::new();
+    let dfs_cap = if lattice.is_t9 { 32 } else { 16 };
+    let out_cap = if lattice.is_t9 { 12 } else { 6 };
     abbrev_dfs(
         0,
         lattice.raw_len,
         &by_start,
         &lattice.apostrophes,
+        dfs_cap,
         &mut seq,
         &mut constraints,
         &mut results,
@@ -1204,15 +1217,17 @@ fn collect_abbrev_sequences(lattice: &SyllableLattice) -> Vec<AbbrevSeq> {
             .then_with(|| b.0.len().cmp(&a.0.len()))
     });
     results.dedup();
-    results.truncate(6);
+    results.truncate(out_cap);
     results
 }
 
+#[allow(clippy::too_many_arguments)]
 fn abbrev_dfs(
     pos: usize,
     target_end: usize,
     by_start: &[Vec<AbbrevStep>],
     apostrophes: &[usize],
+    max_results: usize,
     seq: &mut Vec<u8>,
     constraints: &mut Vec<(usize, SyllableId)>,
     results: &mut Vec<AbbrevSeq>,
@@ -1223,7 +1238,7 @@ fn abbrev_dfs(
         }
         return;
     }
-    if seq.len() >= 8 || results.len() >= 16 {
+    if seq.len() >= 8 || results.len() >= max_results {
         return;
     }
     let next_pos = if apostrophes.contains(&pos) { pos + 1 } else { pos };
@@ -1234,14 +1249,32 @@ fn abbrev_dfs(
         match step {
             AbbrevStep::Initial(end, letter) => {
                 seq.push(letter);
-                abbrev_dfs(end, target_end, by_start, apostrophes, seq, constraints, results);
+                abbrev_dfs(
+                    end,
+                    target_end,
+                    by_start,
+                    apostrophes,
+                    max_results,
+                    seq,
+                    constraints,
+                    results,
+                );
                 seq.pop();
             }
             AbbrevStep::Exact(end, letter, syl) => {
                 let idx = seq.len();
                 seq.push(letter);
                 constraints.push((idx, syl));
-                abbrev_dfs(end, target_end, by_start, apostrophes, seq, constraints, results);
+                abbrev_dfs(
+                    end,
+                    target_end,
+                    by_start,
+                    apostrophes,
+                    max_results,
+                    seq,
+                    constraints,
+                    results,
+                );
                 constraints.pop();
                 seq.pop();
             }

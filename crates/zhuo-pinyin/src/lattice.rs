@@ -502,6 +502,9 @@ pub fn t9_digits_to_dag(digits: &str, fuzzy: FuzzyFlags) -> SyllableLattice {
     let mut abbrev_edges = Vec::new();
 
     for i in 0..n {
+        if bytes[i] == b'\'' {
+            continue;
+        }
         // 1-digit initial abbreviation
         for &ch in t9_digit_letters(bytes[i]) {
             if !matches!(ch, b'i' | b'u' | b'v') {
@@ -534,6 +537,69 @@ pub fn t9_digits_to_dag(digits: &str, fuzzy: FuzzyFlags) -> SyllableLattice {
         .filter_map(|(idx, &b)| (b == b'\'').then_some(idx))
         .collect();
 
+    // Compute positions reachable from 0 via Exact edges (skipping `'`).
+    let mut exact_reachable = vec![false; n + 1];
+    exact_reachable[0] = true;
+    edges.sort_by_key(|e| (e.start, e.end, e.syllable.0, e.penalty_q8));
+    let mut edge_idx = 0usize;
+    for pos in 0..n {
+        if exact_reachable[pos] && bytes[pos] == b'\'' {
+            exact_reachable[pos + 1] = true;
+        }
+        while edge_idx < edges.len() && (edges[edge_idx].start as usize) < pos {
+            edge_idx += 1;
+        }
+        while edge_idx < edges.len() && (edges[edge_idx].start as usize) == pos {
+            let e = &edges[edge_idx];
+            if exact_reachable[pos] && e.match_kind == MatchKind::Exact && e.penalty_q8 == 0 {
+                exact_reachable[e.end as usize] = true;
+            }
+            edge_idx += 1;
+        }
+    }
+
+    // Trailing prefix completion for T9:
+    // 1) Single-digit input (`"6"` -> m/n/o, `"4"` -> g/h): expand initial letters into Prefix edges
+    //    so single taps always surface high-frequency characters rather than an empty bar.
+    // 2) Multi-digit unfinished tails (`"94"` -> zh*, `"9466"` -> zhon -> zhong): expand valid
+    //    non-exact 2..=5 digit prefixes starting from exact-reachable boundaries.
+    if n == 1 && bytes[0] != b'\'' {
+        for &ch in t9_digit_letters(bytes[0]) {
+            if matches!(ch, b'i' | b'u' | b'v') {
+                continue;
+            }
+            let buf = [ch];
+            if let Ok(s) = std::str::from_utf8(&buf) {
+                let exact = lookup_syllable(s);
+                for syl in prefixes_of(s) {
+                    if Some(syl) == exact {
+                        continue;
+                    }
+                    edges.push(SyllableEdge {
+                        start: 0,
+                        end: 1,
+                        syllable: syl,
+                        match_kind: MatchKind::Prefix,
+                        penalty_q8: TRAILING_PREFIX_PENALTY_Q8,
+                    });
+                }
+            }
+        }
+    } else if n >= 2 {
+        let start_min = n.saturating_sub(5);
+        for i in start_min..n {
+            if !exact_reachable[i] || bytes[i] == b'\'' {
+                continue;
+            }
+            let tail = &bytes[i..n];
+            if tail.len() < 2 || tail.contains(&b'\'') {
+                continue;
+            }
+            let mut buf = [0u8; 6];
+            t9_prefix_dfs(bytes, i, 0, tail.len(), &mut buf, &mut edges);
+        }
+    }
+
     edges.sort_by_key(|e| (e.start, e.end, e.syllable.0, e.penalty_q8));
     edges.dedup_by_key(|e| (e.start, e.end, e.syllable.0));
 
@@ -558,22 +624,24 @@ fn t9_dfs(
 ) {
     if depth >= 1 {
         if let Ok(s) = std::str::from_utf8(&buf[..depth]) {
-            if let Some(syl) = lookup_syllable(s) {
-                edges.push(SyllableEdge {
-                    start: start as u16,
-                    end: (start + depth) as u16,
-                    syllable: syl,
-                    match_kind: MatchKind::Exact,
-                    penalty_q8: 0,
-                });
-                for fz in expand_syllable_with_fuzzy(syl, fuzzy) {
+            if !(matches!(s, "m" | "n" | "ng") && digits.len() > 2) {
+                if let Some(syl) = lookup_syllable(s) {
                     edges.push(SyllableEdge {
                         start: start as u16,
                         end: (start + depth) as u16,
-                        syllable: fz,
-                        match_kind: MatchKind::Fuzzy,
-                        penalty_q8: 160,
+                        syllable: syl,
+                        match_kind: MatchKind::Exact,
+                        penalty_q8: 0,
                     });
+                    for fz in expand_syllable_with_fuzzy(syl, fuzzy) {
+                        edges.push(SyllableEdge {
+                            start: start as u16,
+                            end: (start + depth) as u16,
+                            syllable: fz,
+                            match_kind: MatchKind::Fuzzy,
+                            penalty_q8: 160,
+                        });
+                    }
                 }
             }
         }
@@ -581,9 +649,54 @@ fn t9_dfs(
     if depth == max_len {
         return;
     }
-    for &ch in t9_digit_letters(digits[start + depth]) {
+    let next_digit = digits[start + depth];
+    if next_digit == b'\'' {
+        return;
+    }
+    for &ch in t9_digit_letters(next_digit) {
         buf[depth] = ch;
         t9_dfs(digits, start, depth + 1, max_len, buf, fuzzy, edges);
+    }
+}
+
+fn t9_prefix_dfs(
+    digits: &[u8],
+    start: usize,
+    depth: usize,
+    target_len: usize,
+    buf: &mut [u8; 6],
+    edges: &mut Vec<SyllableEdge>,
+) {
+    if depth >= 1 {
+        if let Ok(s) = std::str::from_utf8(&buf[..depth]) {
+            let candidates = prefixes_of(s);
+            if candidates.is_empty() {
+                return;
+            }
+            if depth == target_len {
+                // Only complete tails that are not already exact syllables (`zh`, `zhon`, `zho`),
+                // so already-valid syllables like `ni`/`mi` are not speculatively extended.
+                if lookup_syllable(s).is_none() {
+                    for syl in candidates {
+                        edges.push(SyllableEdge {
+                            start: start as u16,
+                            end: (start + depth) as u16,
+                            syllable: syl,
+                            match_kind: MatchKind::Prefix,
+                            penalty_q8: TRAILING_PREFIX_PENALTY_Q8,
+                        });
+                    }
+                }
+                return;
+            }
+        }
+    }
+    if depth == target_len {
+        return;
+    }
+    for &ch in t9_digit_letters(digits[start + depth]) {
+        buf[depth] = ch;
+        t9_prefix_dfs(digits, start, depth + 1, target_len, buf, edges);
     }
 }
 

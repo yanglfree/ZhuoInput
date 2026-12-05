@@ -65,6 +65,27 @@ enum ZhuoSharedPaths {
     return nil
   }
 
+  /// Resolves a `.zdict` packaged inside the containing `.app` bundle when called from an
+  /// `.appex` extension (e.g. `Runner.app/PlugIns/ZhuoKeyboardExtension.appex` -> `Runner.app`).
+  static func containingAppDictURL(named name: String) -> URL? {
+    let bundleURL = Bundle.main.bundleURL
+    guard bundleURL.pathExtension == "appex" else {
+      return bundleAssetDictURL(named: name)
+    }
+    let appURL = bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+    let candidates: [URL] = [
+      appURL.appendingPathComponent(
+        "Frameworks/App.framework/flutter_assets/assets/dict/\(name).zdict"
+      ),
+      appURL.appendingPathComponent("flutter_assets/assets/dict/\(name).zdict"),
+      appURL.appendingPathComponent("\(name).zdict"),
+    ]
+    for url in candidates where isValidDict(at: url) {
+      return url
+    }
+    return nil
+  }
+
   static func postConfigChangedNotification() {
     let center = CFNotificationCenterGetDarwinNotifyCenter()
     CFNotificationCenterPostNotification(

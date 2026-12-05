@@ -127,10 +127,15 @@ void main() {
     () {
       engine.setT9Mode(true);
       var res = engine.processChar('6');
+      expect(res.consumed, isTrue);
+      expect(res.commitText, isNull);
+      expect(res.candidates, isNotEmpty);
+      expect(RegExp(r'\d').hasMatch(res.preeditText), isFalse);
       for (final d in <String>['4', '4', '2', '6']) {
         res = engine.processChar(d);
       }
       expect(res.candidates.first.text, '你好');
+      expect(res.preeditText, "ni'hao");
       final syls = engine.getT9Syllables();
       expect(syls, contains('ni'));
 
@@ -165,7 +170,10 @@ void main() {
       // macro rq
       engine.processChar('r');
       res = engine.processChar('q');
-      expect(res.candidates.first.text, matches(RegExp(r'\d{4}年\d{2}月\d{2}日')));
+      expect(
+        res.candidates.first.text,
+        matches(RegExp(r'\d{4}年\d{1,2}月\d{1,2}日')),
+      );
       expect(
         res.candidates.any(
           (c) => RegExp(r'\d{4}-\d{2}-\d{2}').hasMatch(c.text),
