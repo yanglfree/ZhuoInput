@@ -584,7 +584,7 @@ private final class KeyboardScrollView: UIScrollView {
         if !alwaysBounceVertical && contentSize.height <= bounds.height + 1 {
           return false
         }
-        if dy < dx * 1.15 {
+        if dy < dx * 0.8 {
           return false
         }
       }
@@ -734,7 +734,13 @@ private final class CandidateHeaderView: UIView {
 final class KeyboardViewController: UIInputViewController {
   private static let idleHeight: CGFloat = 266
   private static let composingHeight: CGFloat = 286
-  private static let idlePuncts: [String] = ["，", "。", "？", "！", "、", "：", "；", "…", "@", "~"]
+  // 16 highest-frequency Chinese/chat punctuation symbols (4 scrollable pages, paired quotes/brackets).
+  private static let idlePuncts: [String] = [
+    "，", "。", "？", "！",
+    "、", "：", "~", "……",
+    "“", "”", "（", "）",
+    "；", "-", "/", "@",
+  ]
   private static let numericRailSymbols: [String] = ["+", "-", "*", "/", ".", ":", "%", "@", "#", "="]
   private static let layoutPrefKey = "zhuo.keyboard.preferredChineseIsT9"
   private static let charsetPrefKey = "zhuo.keyboard.isTraditional"
@@ -1336,8 +1342,8 @@ final class KeyboardViewController: UIInputViewController {
     t9RailContainer.clipsToBounds = true
     t9RailContainer.translatesAutoresizingMaskIntoConstraints = false
 
-    t9LeftScroll.showsVerticalScrollIndicator = false
-    t9LeftScroll.alwaysBounceVertical = false
+    t9LeftScroll.showsVerticalScrollIndicator = true
+    t9LeftScroll.alwaysBounceVertical = true
     t9LeftScroll.snapStack = t9LeftStack
     t9LeftScroll.snapLeadingEdge = true
     t9LeftScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -1737,8 +1743,8 @@ final class KeyboardViewController: UIInputViewController {
     numericRailContainer.clipsToBounds = true
     numericRailContainer.translatesAutoresizingMaskIntoConstraints = false
 
-    numericRailScroll.showsVerticalScrollIndicator = false
-    numericRailScroll.alwaysBounceVertical = false
+    numericRailScroll.showsVerticalScrollIndicator = true
+    numericRailScroll.alwaysBounceVertical = true
     numericRailScroll.snapStack = numericRailStack
     numericRailScroll.snapLeadingEdge = true
     numericRailScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -2428,6 +2434,7 @@ final class KeyboardViewController: UIInputViewController {
       if let data = raw.data(using: .utf8),
          let arr = try? JSONSerialization.jsonObject(with: data) as? [String],
          !arr.isEmpty {
+        t9LeftScroll.alwaysBounceVertical = arr.count > 4
         for (idx, syl) in arr.enumerated() {
           if idx > 0 { addRailDivider() }
           let selected = syl == activeT9Syllable
@@ -2446,7 +2453,8 @@ final class KeyboardViewController: UIInputViewController {
       }
     }
 
-    // Idle state: common Chinese punctuation (eliminates left-side blank void)
+    // Idle state: 16 high-frequency punctuation symbols (scrollable rail with 5th-item peek)
+    t9LeftScroll.alwaysBounceVertical = true
     for (idx, punct) in Self.idlePuncts.enumerated() {
       if idx > 0 { addRailDivider() }
       let btn = makeRailItem(punct, active: false, fontSize: 16) { [weak self] in
@@ -2461,9 +2469,12 @@ final class KeyboardViewController: UIInputViewController {
     btn.setTitle(title, for: .normal)
     btn.titleLabel?.font = .systemFont(ofSize: fontSize, weight: active ? .semibold : .regular)
     btn.setTitleColor(active ? .white : palette.textPrimary, for: .normal)
-    btn.backgroundColor = active ? palette.accent : .clear
-    btn.heightAnchor.constraint(equalToConstant: 39).isActive = true
-    btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
+    btn.backgroundColor = active ? palette.accent : kHitSurfaceTint
+    btn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+    btn.addAction(UIAction { [weak self] _ in
+      self?.triggerKeyHaptic()
+      action()
+    }, for: .touchUpInside)
     return btn
   }
 
