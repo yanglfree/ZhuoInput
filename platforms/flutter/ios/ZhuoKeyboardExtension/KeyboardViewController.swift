@@ -74,6 +74,11 @@ private final class ThemedKeyButton: UIButton {
   var onTap: (() -> Void)?
   var onPressDown: ((ThemedKeyButton) -> Void)?
   var onPressEnd: (() -> Void)?
+  /// When placed inside a scroll view (e.g., expanded candidate grid), cancel tap if finger
+  /// drifts beyond this threshold or if the enclosing `KeyboardScrollView` is scrolling.
+  var maxTapDrift: CGFloat?
+  private var touchDownWindowPoint: CGPoint?
+  private var didCancelByDrag = false
 
   init(
     title: String? = nil,
@@ -124,8 +129,16 @@ private final class ThemedKeyButton: UIButton {
       self.onPressDown?(self)
     }, for: .touchDown)
     addAction(UIAction { [weak self] _ in
-      self?.onPressEnd?()
-      self?.onTap?()
+      guard let self else { return }
+      self.onPressEnd?()
+      if self.didCancelByDrag {
+        self.didCancelByDrag = false
+        return
+      }
+      if self.maxTapDrift != nil, self.enclosingKeyboardScrollView()?.shouldSuppressChildTap == true {
+        return
+      }
+      self.onTap?()
     }, for: .touchUpInside)
     for ev: UIControl.Event in [.touchUpOutside, .touchCancel, .touchDragExit] {
       addAction(UIAction { [weak self] _ in
@@ -143,6 +156,45 @@ private final class ThemedKeyButton: UIButton {
     didSet {
       updateFillColor()
     }
+  }
+
+  override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    didCancelByDrag = false
+    touchDownWindowPoint = touch.location(in: nil)
+    return super.beginTracking(touch, with: event)
+  }
+
+  override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    if let limit = maxTapDrift, let start = touchDownWindowPoint {
+      let cur = touch.location(in: nil)
+      if hypot(cur.x - start.x, cur.y - start.y) > limit {
+        didCancelByDrag = true
+        isHighlighted = false
+        onPressEnd?()
+        cancelTracking(with: event)
+        return false
+      }
+    }
+    return super.continueTracking(touch, with: event)
+  }
+
+  override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+    if let limit = maxTapDrift, let start = touchDownWindowPoint, let cur = touch?.location(in: nil) {
+      if hypot(cur.x - start.x, cur.y - start.y) > limit {
+        didCancelByDrag = true
+      }
+    }
+    touchDownWindowPoint = nil
+    super.endTracking(touch, with: event)
+  }
+
+  private func enclosingKeyboardScrollView() -> KeyboardScrollView? {
+    var v = superview
+    while let cur = v {
+      if let sv = cur as? KeyboardScrollView { return sv }
+      v = cur.superview
+    }
+    return nil
   }
 
   func apply(palette: KeyboardPalette) {
@@ -459,6 +511,8 @@ private final class SymbolGridCellButton: UIButton {
   private let rightBorder = UIView()
   private let bottomBorder = UIView()
   var onTap: (() -> Void)?
+  private var touchDownWindowPoint: CGPoint?
+  private var didCancelByDrag = false
 
   init(item: SymbolItem, showRightBorder: Bool, onTap: @escaping () -> Void) {
     self.onTap = onTap
@@ -509,7 +563,17 @@ private final class SymbolGridCellButton: UIButton {
     ])
 
     addAction(UIAction { [weak self] _ in
-      self?.onTap?()
+      guard let self else { return }
+      if self.didCancelByDrag {
+        self.didCancelByDrag = false
+        return
+      }
+      var v = self.superview
+      while let cur = v {
+        if let sv = cur as? KeyboardScrollView, sv.shouldSuppressChildTap { return }
+        v = cur.superview
+      }
+      self.onTap?()
     }, for: .touchUpInside)
   }
 
@@ -522,6 +586,35 @@ private final class SymbolGridCellButton: UIButton {
     didSet {
       backgroundColor = isHighlighted ? currentPalette.keyHighlighted : kHitSurfaceTint
     }
+  }
+
+  override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    didCancelByDrag = false
+    touchDownWindowPoint = touch.location(in: nil)
+    return super.beginTracking(touch, with: event)
+  }
+
+  override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    if let start = touchDownWindowPoint {
+      let cur = touch.location(in: nil)
+      if hypot(cur.x - start.x, cur.y - start.y) > 10 {
+        didCancelByDrag = true
+        isHighlighted = false
+        cancelTracking(with: event)
+        return false
+      }
+    }
+    return super.continueTracking(touch, with: event)
+  }
+
+  override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+    if let start = touchDownWindowPoint, let cur = touch?.location(in: nil) {
+      if hypot(cur.x - start.x, cur.y - start.y) > 10 {
+        didCancelByDrag = true
+      }
+    }
+    touchDownWindowPoint = nil
+    super.endTracking(touch, with: event)
   }
 
   func apply(palette: KeyboardPalette) {
@@ -539,27 +632,42 @@ private enum KeyboardScrollAxis {
   case vertical
 }
 
-/// `UIScrollView` tuned for keyboard grids and candidate strips:
-/// - Instant touch-down (`delaysContentTouches = false`) so taps feel crisp.
-/// - Axis-locked pan gating so slight angled thumb roll during a tap never cancels a button
-///   or triggers an unwanted micro-bounce when content already fits.
+/// `UIScrollView` tuned for keyboard grids, rails, and candidate strips:
+/// - Vertical scrollable lists/grids default to `delaysContentTouches = true` (like native iOS
+///   tables/collections) so swiping never accidentally highlights or triggers child buttons.
+/// - Tracks active pan/deceleration state (`shouldSuppressChildTap`) to prevent scroll-lift misfires.
 /// - Optional edge/gap hit snapping (`snapStack`) so touches in leading padding or inter-item
-///   gaps inside the candidate bar or T9 rail still land on the intended item on the first tap.
+///   gaps inside the candidate bar or T9 rail still land on the intended item on a clean tap.
 private final class KeyboardScrollView: UIScrollView {
   let scrollAxis: KeyboardScrollAxis
   weak var snapStack: UIStackView?
   var snapLeadingEdge = false
+  private var lastPanActiveTime: CFTimeInterval = 0
 
-  init(axis: KeyboardScrollAxis = .vertical) {
+  var shouldSuppressChildTap: Bool {
+    isDragging || isDecelerating || (CACurrentMediaTime() - lastPanActiveTime < 0.18)
+  }
+
+  init(axis: KeyboardScrollAxis = .vertical, delaysTouches: Bool? = nil) {
     self.scrollAxis = axis
     super.init(frame: .zero)
-    delaysContentTouches = false
+    delaysContentTouches = delaysTouches ?? (axis == .vertical)
     canCancelContentTouches = true
+    panGestureRecognizer.addTarget(self, action: #selector(handleScrollPanActivity(_:)))
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) {
     fatalError("init(coder:) has not been implemented")
+  }
+
+  @objc private func handleScrollPanActivity(_ pan: UIPanGestureRecognizer) {
+    switch pan.state {
+    case .began, .changed, .ended:
+      lastPanActiveTime = CACurrentMediaTime()
+    default:
+      break
+    }
   }
 
   override func touchesShouldCancel(in view: UIView) -> Bool {
@@ -582,9 +690,6 @@ private final class KeyboardScrollView: UIScrollView {
         }
       case .vertical:
         if !alwaysBounceVertical && contentSize.height <= bounds.height + 1 {
-          return false
-        }
-        if dy < dx * 0.8 {
           return false
         }
       }
@@ -648,6 +753,66 @@ private final class KeyboardScrollView: UIScrollView {
       }
       return best ?? hit
     }
+  }
+}
+
+/// Scroll-safe button used in the T9 left rail, numeric rail, and Emoji grid so vertical/horizontal
+/// scrolling over buttons never misfires a tap when the finger moves more than `10pt`.
+private final class ScrollSafeButton: UIButton {
+  var onTap: (() -> Void)?
+  private var touchDownWindowPoint: CGPoint?
+  private var didCancelByDrag = false
+
+  init(onTap: @escaping () -> Void) {
+    self.onTap = onTap
+    super.init(frame: .zero)
+    addAction(UIAction { [weak self] _ in
+      guard let self else { return }
+      if self.didCancelByDrag {
+        self.didCancelByDrag = false
+        return
+      }
+      var v = self.superview
+      while let cur = v {
+        if let sv = cur as? KeyboardScrollView, sv.shouldSuppressChildTap { return }
+        v = cur.superview
+      }
+      self.onTap?()
+    }, for: .touchUpInside)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    didCancelByDrag = false
+    touchDownWindowPoint = touch.location(in: nil)
+    return super.beginTracking(touch, with: event)
+  }
+
+  override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    if let start = touchDownWindowPoint {
+      let cur = touch.location(in: nil)
+      if hypot(cur.x - start.x, cur.y - start.y) > 10 {
+        didCancelByDrag = true
+        isHighlighted = false
+        cancelTracking(with: event)
+        return false
+      }
+    }
+    return super.continueTracking(touch, with: event)
+  }
+
+  override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+    if let start = touchDownWindowPoint, let cur = touch?.location(in: nil) {
+      if hypot(cur.x - start.x, cur.y - start.y) > 10 {
+        didCancelByDrag = true
+      }
+    }
+    touchDownWindowPoint = nil
+    super.endTracking(touch, with: event)
   }
 }
 
@@ -1992,13 +2157,13 @@ final class KeyboardViewController: UIInputViewController {
         let idx = r * cols + c
         if idx < items.count {
           let emoji = items[idx]
-          let btn = UIButton(type: .system)
+          let btn = ScrollSafeButton { [weak self] in
+            self?.handleEmojiTap(emoji)
+          }
           btn.setTitle(emoji, for: .normal)
           btn.titleLabel?.font = .systemFont(ofSize: 26)
+          btn.backgroundColor = kHitSurfaceTint
           btn.heightAnchor.constraint(equalToConstant: 40).isActive = true
-          btn.addAction(UIAction { [weak self] _ in
-            self?.handleEmojiTap(emoji)
-          }, for: .touchUpInside)
           row.addArrangedSubview(btn)
         } else {
           let spacer = UIView()
@@ -2035,6 +2200,9 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func buildExpandedDeck() {
+    expandedScroll.showsVerticalScrollIndicator = true
+    expandedScroll.alwaysBounceVertical = true
+    expandedScroll.backgroundColor = kHitSurfaceTint
     expandedStack.axis = .vertical
     expandedStack.spacing = 6
     expandedStack.translatesAutoresizingMaskIntoConstraints = false
@@ -2406,12 +2574,14 @@ final class KeyboardViewController: UIInputViewController {
         style: .primary
       ) { [weak self] in
         guard let self, let sess = self.sessionPtr else { return }
+        self.triggerKeyHaptic()
         var res = ZhuoKeyResult()
         if zhuo_session_select_candidate_at(sess, UInt32(i), &res) {
           self.deckOverlay = .none
           self.applyResult(res)
         }
       }
+      btn.maxTapDrift = 10
       btn.apply(palette: palette)
       btn.tag = i
       btn.heightAnchor.constraint(equalToConstant: 40).isActive = true
@@ -2465,16 +2635,15 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func makeRailItem(_ title: String, active: Bool, fontSize: CGFloat, action: @escaping () -> Void) -> UIButton {
-    let btn = UIButton(type: .system)
+    let btn = ScrollSafeButton { [weak self] in
+      self?.triggerKeyHaptic()
+      action()
+    }
     btn.setTitle(title, for: .normal)
     btn.titleLabel?.font = .systemFont(ofSize: fontSize, weight: active ? .semibold : .regular)
     btn.setTitleColor(active ? .white : palette.textPrimary, for: .normal)
     btn.backgroundColor = active ? palette.accent : kHitSurfaceTint
     btn.heightAnchor.constraint(equalToConstant: 36).isActive = true
-    btn.addAction(UIAction { [weak self] _ in
-      self?.triggerKeyHaptic()
-      action()
-    }, for: .touchUpInside)
     return btn
   }
 

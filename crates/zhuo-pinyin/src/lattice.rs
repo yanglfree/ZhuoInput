@@ -598,6 +598,35 @@ pub fn t9_digits_to_dag(digits: &str, fuzzy: FuzzyFlags) -> SyllableLattice {
             let mut buf = [0u8; 6];
             t9_prefix_dfs(bytes, i, 0, tail.len(), &mut buf, &mut edges);
         }
+
+        // If no multi-digit syllable starts at offset 0 (e.g. mixed initial + full pinyin like
+        // `4`+`945464` (`h`+`yijing`), or a typo/super-abbrev like `4945464` / `7777`), expand the
+        // first digit's initials as 0..1 Prefix edges so Viterbi and single-char fallback never
+        // stall with an empty candidate bar.
+        let has_multi_digit_start_zero = edges.iter().any(|e| e.start == 0 && e.end >= 2);
+        if !has_multi_digit_start_zero && bytes[0] != b'\'' {
+            for &ch in t9_digit_letters(bytes[0]) {
+                if matches!(ch, b'i' | b'u' | b'v') {
+                    continue;
+                }
+                let buf = [ch];
+                if let Ok(s) = std::str::from_utf8(&buf) {
+                    let exact = lookup_syllable(s);
+                    for syl in prefixes_of(s) {
+                        if Some(syl) == exact {
+                            continue;
+                        }
+                        edges.push(SyllableEdge {
+                            start: 0,
+                            end: 1,
+                            syllable: syl,
+                            match_kind: MatchKind::Prefix,
+                            penalty_q8: TRAILING_PREFIX_PENALTY_Q8,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     edges.sort_by_key(|e| (e.start, e.end, e.syllable.0, e.penalty_q8));

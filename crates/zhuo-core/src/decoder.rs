@@ -445,7 +445,15 @@ impl LatticeDecoder {
             }
         }
         if config.enable_abbrev_pinyin && lattice.raw_len >= 2 && lattice.raw_len <= 10 {
-            let abbrev_seqs = collect_abbrev_sequences(&lattice);
+            let mut abbrev_seqs = collect_abbrev_sequences(&lattice);
+            if is_t9 && lattice.raw_len >= 3 {
+                let has_clean_full = candidates.iter().any(|c| {
+                    c.consumed_bytes == raw_tail.len() && !c.has_typo
+                });
+                if !has_clean_full {
+                    abbrev_seqs.extend(collect_t9_prefix_abbrevs(&lattice));
+                }
+            }
             for (initials, exact_constraints, consumed) in abbrev_seqs {
                 let cov = (consumed as i32) * (COVERAGE_WEIGHT_PER_BYTE / 2);
                 let mix_bonus = (exact_constraints.len() as i32) * 350;
@@ -1007,9 +1015,14 @@ fn enum_paths_t9<F>(
 
     let mut frontier: Vec<PartialPath> = Vec::with_capacity(24);
     let mut non_prefix_frontier = 0usize;
+    let allow_head_single_prefix = root_start == 0
+        && !by_start[0].iter().any(|e| e.match_kind != MatchKind::Prefix && e.end >= 2);
     for &edge in &by_start[root_start] {
         let is_prefix = edge.match_kind == MatchKind::Prefix;
-        if is_prefix && edge.end as usize != raw_len {
+        if is_prefix
+            && edge.end as usize != raw_len
+            && !(allow_head_single_prefix && edge.end == 1)
+        {
             continue;
         }
         let syl_slice = [edge.syllable];
@@ -1398,6 +1411,45 @@ fn collect_abbrev_sequences(lattice: &SyllableLattice) -> Vec<AbbrevSeq> {
     results
 }
 
+/// For T9 inputs without a clean full-span decode (e.g. `4945464`), also gather 2..=4 digit
+/// prefix abbreviations so users can lock high-frequency prefix words (`工作`/`关于`/`好像`)
+/// instead of hitting an empty candidate bar.
+fn collect_t9_prefix_abbrevs(lattice: &SyllableLattice) -> Vec<AbbrevSeq> {
+    let max_prefix = lattice.raw_len.saturating_sub(1).min(4);
+    if max_prefix < 2 {
+        return Vec::new();
+    }
+    let mut by_start: Vec<Vec<AbbrevStep>> = vec![Vec::new(); lattice.raw_len + 1];
+    for ae in &lattice.abbrev_edges {
+        if (ae.start as usize) < max_prefix {
+            by_start[ae.start as usize].push(AbbrevStep::Initial(ae.end as usize, ae.initial_letter));
+        }
+    }
+    let mut all_results: Vec<AbbrevSeq> = Vec::new();
+    let mut seq = Vec::new();
+    let mut constraints = Vec::new();
+    for target_end in (2..=max_prefix).rev() {
+        let mut partial: Vec<AbbrevSeq> = Vec::new();
+        seq.clear();
+        constraints.clear();
+        abbrev_dfs(
+            0,
+            target_end,
+            &by_start,
+            &lattice.apostrophes,
+            24,
+            &mut seq,
+            &mut constraints,
+            &mut partial,
+        );
+        partial.truncate(12);
+        all_results.extend(partial);
+    }
+    all_results.dedup();
+    all_results.truncate(24);
+    all_results
+}
+
 #[allow(clippy::too_many_arguments)]
 fn abbrev_dfs(
     pos: usize,
@@ -1673,5 +1725,64 @@ mod tests {
             false,
         );
         assert_eq!(out.candidates[0].text, "打球");
+    }
+
+    #[test]
+    fn t9_head_initial_and_unsegmentable_digits_never_return_empty() {
+        let mut b = DictBuilder::new();
+        b.add_entries([
+            entry("还", &["hai"], 80_000.0),
+            entry("好", &["hao"], 90_000.0),
+            entry("个", &["ge"], 95_000.0),
+            entry("已经", &["yi", "jing"], 85_000.0),
+            entry("关于", &["guan", "yu"], 70_000.0),
+            entry("工作", &["gong", "zuo"], 75_000.0),
+            entry("是", &["shi"], 99_000.0),
+        ]);
+        let sys = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let user = UserLexicon::in_memory();
+        let cfg = EngineConfig::default();
+
+        // `4945464` (`gwgjgmg`): `4` (g/h initial) + `945464` (`yi'jing`) must surface both
+        // full-span mixed decode (`好已经`/`个已经`/`还已经`), prefix abbrev (`关于`/`工作`),
+        // and single-char fallback (`个`/`好`/`还`) instead of an empty candidate list.
+        let out = LatticeDecoder::decode(
+            "4945464",
+            Some("我"),
+            &sys,
+            &user,
+            &cfg,
+            1_764_050_000_000,
+            480,
+            true,
+        );
+        assert!(!out.candidates.is_empty(), "T9 4945464 produced zero candidates");
+        assert!(
+            out.candidates.iter().any(|c| c.text.ends_with("已经")),
+            "expected mixed initial+full decode ending in 已经, got: {:?}",
+            out.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+        assert!(
+            out.candidates.iter().any(|c| c.text == "个" || c.text == "好" || c.text == "工作"),
+            "expected prefix fallback candidates for 4945464, got: {:?}",
+            out.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+
+        // Fully unsegmentable sequence (`7777`) must still surface prefix candidates.
+        let unseg = LatticeDecoder::decode(
+            "7777",
+            None,
+            &sys,
+            &user,
+            &cfg,
+            1_764_050_000_000,
+            480,
+            true,
+        );
+        assert!(
+            unseg.candidates.iter().any(|c| c.text == "是"),
+            "T9 7777 must surface single-char prefix fallback, got: {:?}",
+            unseg.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
     }
 }
