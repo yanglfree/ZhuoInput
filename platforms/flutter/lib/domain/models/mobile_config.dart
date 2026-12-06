@@ -224,6 +224,26 @@ enum CandidateThemePreset {
   }
 }
 
+enum HandwritingInkColor {
+  theme('theme', '跟随主题'),
+  ink('ink', '墨黑/纯白'),
+  blue('blue', '搜狗蓝'),
+  crimson('crimson', '朱砂红');
+
+  const HandwritingInkColor(this.wireValue, this.displayName);
+  final String wireValue;
+  final String displayName;
+
+  static HandwritingInkColor fromWire(String? value) {
+    for (final item in values) {
+      if (item.wireValue == value) {
+        return item;
+      }
+    }
+    return HandwritingInkColor.theme;
+  }
+}
+
 /// Unified mobile configuration persisted to `config.json`.
 ///
 /// The top-level engine keys match `EngineConfig` in `crates/zhuo-core/src/config.rs`
@@ -251,6 +271,10 @@ class ZhuoMobileConfig {
     this.enableHaptics = true,
     this.enableKeyPopup = true,
     this.showHudBadge = true,
+    this.handwritingStrokeWidth = 5.0,
+    this.handwritingAutoCommitMs = 950,
+    this.handwritingShowPinyin = true,
+    this.handwritingInkColor = HandwritingInkColor.theme,
   });
 
   factory ZhuoMobileConfig.fromJson(Map<String, dynamic> json) {
@@ -288,6 +312,20 @@ class ZhuoMobileConfig {
       enableHaptics: (json['enable_haptics'] as bool?) ?? true,
       enableKeyPopup: (json['enable_key_popup'] as bool?) ?? true,
       showHudBadge: (json['show_hud_badge'] as bool?) ?? true,
+      handwritingStrokeWidth:
+          ((json['handwriting_stroke_width'] as num?)?.toDouble() ?? 5.0).clamp(
+            3.0,
+            9.0,
+          ),
+      handwritingAutoCommitMs:
+          ((json['handwriting_auto_commit_ms'] as num?)?.toInt() ?? 950).clamp(
+            0,
+            2000,
+          ),
+      handwritingShowPinyin: (json['handwriting_show_pinyin'] as bool?) ?? true,
+      handwritingInkColor: HandwritingInkColor.fromWire(
+        json['handwriting_ink_color'] as String?,
+      ),
     );
   }
 
@@ -311,6 +349,10 @@ class ZhuoMobileConfig {
   final bool enableHaptics;
   final bool enableKeyPopup;
   final bool showHudBadge;
+  final double handwritingStrokeWidth;
+  final int handwritingAutoCommitMs;
+  final bool handwritingShowPinyin;
+  final HandwritingInkColor handwritingInkColor;
 
   bool get isTraditional => charset == 'traditional';
   bool get isEnglishPunct => punctuationMode == 'english';
@@ -337,6 +379,10 @@ class ZhuoMobileConfig {
       'enable_haptics': enableHaptics,
       'enable_key_popup': enableKeyPopup,
       'show_hud_badge': showHudBadge,
+      'handwriting_stroke_width': handwritingStrokeWidth,
+      'handwriting_auto_commit_ms': handwritingAutoCommitMs,
+      'handwriting_show_pinyin': handwritingShowPinyin,
+      'handwriting_ink_color': handwritingInkColor.wireValue,
     };
   }
 
@@ -363,6 +409,10 @@ class ZhuoMobileConfig {
     bool? enableHaptics,
     bool? enableKeyPopup,
     bool? showHudBadge,
+    double? handwritingStrokeWidth,
+    int? handwritingAutoCommitMs,
+    bool? handwritingShowPinyin,
+    HandwritingInkColor? handwritingInkColor,
   }) {
     return ZhuoMobileConfig(
       pinyinSchema: pinyinSchema ?? this.pinyinSchema,
@@ -386,6 +436,13 @@ class ZhuoMobileConfig {
       enableHaptics: enableHaptics ?? this.enableHaptics,
       enableKeyPopup: enableKeyPopup ?? this.enableKeyPopup,
       showHudBadge: showHudBadge ?? this.showHudBadge,
+      handwritingStrokeWidth:
+          handwritingStrokeWidth ?? this.handwritingStrokeWidth,
+      handwritingAutoCommitMs:
+          handwritingAutoCommitMs ?? this.handwritingAutoCommitMs,
+      handwritingShowPinyin:
+          handwritingShowPinyin ?? this.handwritingShowPinyin,
+      handwritingInkColor: handwritingInkColor ?? this.handwritingInkColor,
     );
   }
 }

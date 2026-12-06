@@ -75,6 +75,11 @@ mod fuzzy_bits {
     }
 }
 
+#[inline]
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineConfig {
@@ -94,6 +99,8 @@ pub struct EngineConfig {
     pub enable_macros: bool,
     pub enable_abbrev_pinyin: bool,
     pub enable_typo_correction: bool,
+    #[serde(default = "default_true")]
+    pub handwriting_show_pinyin: bool,
     pub ascii_default_apps: Vec<String>,
     /// Internal decoder tuning constants; intentionally skipped from user config JSON and UI.
     #[serde(skip)]
@@ -117,6 +124,7 @@ impl Default for EngineConfig {
             enable_macros: true,
             enable_abbrev_pinyin: true,
             enable_typo_correction: true,
+            handwriting_show_pinyin: true,
             ascii_default_apps: vec![
                 "com.apple.Terminal".to_string(),
                 "com.googlecode.iterm2".to_string(),

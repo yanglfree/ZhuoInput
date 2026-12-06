@@ -34,6 +34,7 @@ void main() {
     final seedPath = '$repoRoot/build/flutter/seed.zdict';
     final assetSeedPath = '$repoRoot/platforms/flutter/assets/dict/seed.zdict';
     dictPath = File(seedPath).existsSync() ? seedPath : assetSeedPath;
+    final hwModelPath = '$repoRoot/data/compiled/handwriting.zhand';
     dylibPath = '$repoRoot/target/release/libzhuo_ffi.dylib';
     tmpDir = Directory.systemTemp.createTempSync('zhuo_flutter_widget_test_');
 
@@ -43,6 +44,7 @@ void main() {
     final ok = await repository.initializeWithPaths(
       systemDictPath: dictPath,
       userDirPath: tmpDir.path,
+      handwritingModelPath: File(hwModelPath).existsSync() ? hwModelPath : null,
     );
     expect(ok, isTrue);
     viewModel = KeyboardViewModel(repository: repository);
@@ -162,6 +164,62 @@ void main() {
       await tester.tap(find.text('添加'));
       await tester.pumpAndSettle();
       expect(find.text('https://github.com'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'handwriting pad drawing, undo/clear, candidate commit, and next-word assoc',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(412, 892));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        ZhuoMobileApp(repository: repository, keyboardViewModel: viewModel),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch directly to handwriting layout via quick toolbar chip.
+      await tester.tap(find.text('手写'));
+      await tester.pumpAndSettle();
+      expect(viewModel.layoutMode, SoftKeyboardLayout.handwriting);
+
+      final hwPath = '$repoRoot/data/compiled/handwriting.zhand';
+      if (!File(hwPath).existsSync()) {
+        return;
+      }
+
+      // Draw horizontal stroke "+" crossing -> "十"
+      viewModel.onHandwritingStrokeStart(const Offset(30, 100));
+      viewModel.onHandwritingStrokeUpdate(const Offset(100, 100));
+      viewModel.onHandwritingStrokeUpdate(const Offset(170, 100));
+      viewModel.onHandwritingStrokeEnd();
+      viewModel.onHandwritingStrokeStart(const Offset(100, 30));
+      viewModel.onHandwritingStrokeUpdate(const Offset(100, 100));
+      viewModel.onHandwritingStrokeUpdate(const Offset(100, 170));
+      viewModel.onHandwritingStrokeEnd();
+      await tester.pump();
+
+      expect(viewModel.response.candidates.any((c) => c.text == '十'), isTrue);
+      expect(find.text('十'), findsWidgets);
+
+      // Undo last stroke -> single stroke ("一") remains recognized
+      viewModel.onHandwritingUndoStroke();
+      await tester.pump();
+      expect(viewModel.response.candidates.any((c) => c.text == '一'), isTrue);
+
+      // Commit top candidate and verify canvas resets cleanly + associative bar works
+      await tester.tap(find.text('一').first);
+      await tester.pump();
+      expect(viewModel.handwritingStrokes, isEmpty);
+
+      // Draw another stroke then clear explicitly (and cancel overlay fade timer).
+      viewModel.onHandwritingStrokeStart(const Offset(30, 90));
+      viewModel.onHandwritingStrokeUpdate(const Offset(160, 90));
+      viewModel.onHandwritingStrokeEnd();
+      await tester.pump();
+      viewModel.onHandwritingClear();
+      await tester.pump(const Duration(milliseconds: 1100));
+      expect(viewModel.response.candidates, isEmpty);
     },
   );
 }

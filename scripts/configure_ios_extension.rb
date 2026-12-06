@@ -109,17 +109,21 @@ ext_group.set_source_tree('<group>')
 ext_group.set_path(EXT_TARGET_NAME)
 
 ext_vc_ref = ensure_file_ref(ext_group, 'KeyboardViewController.swift')
+ext_hw_ref = ensure_file_ref(ext_group, 'HandwritingCanvasView.swift')
 ext_plist_ref = ensure_file_ref(ext_group, 'Info.plist')
 ext_seed_ref = ensure_file_ref(ext_group, 'seed.zdict')
+ext_hw_model_ref = ensure_file_ref(ext_group, 'handwriting.zhand')
 _ext_bridge_ref = ensure_file_ref(ext_group, 'ZhuoKeyboardExtension-Bridging-Header.h')
 
-[ext_vc_ref, shared_paths_ref].each do |ref|
+[ext_vc_ref, ext_hw_ref, shared_paths_ref].each do |ref|
   already = ext_target.source_build_phase.files_references.any? { |r| r.path == ref.path }
   ext_target.source_build_phase.add_file_reference(ref) unless already
 end
 
-unless ext_target.resources_build_phase.files_references.any? { |r| r.path == ext_seed_ref.path }
-  ext_target.resources_build_phase.add_file_reference(ext_seed_ref)
+[ext_seed_ref, ext_hw_model_ref].each do |res_ref|
+  unless ext_target.resources_build_phase.files_references.any? { |r| r.path == res_ref.path }
+    ext_target.resources_build_phase.add_file_reference(res_ref)
+  end
 end
 
 ext_target.frameworks_build_phase.remove_file_reference(xcframework_ref)

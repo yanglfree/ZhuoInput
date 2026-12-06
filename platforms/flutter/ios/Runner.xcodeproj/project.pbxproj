@@ -10,6 +10,7 @@
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		1708B6F3F316F5E4106087AC /* seed.zdict in Resources */ = {isa = PBXBuildFile; fileRef = 3B6DF1849856744B17272842 /* seed.zdict */; };
 		2087211B4720A9E82F89FD41 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13A9E8AE75BB0F27E2B7137 /* KeyboardViewController.swift */; };
+		2141A43EB8CF560B3CA850CB /* handwriting.zhand in Resources */ = {isa = PBXBuildFile; fileRef = 8F40B1D44663682A7D5ED03B /* handwriting.zhand */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
 		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
 		656F0035714809569ECE75BF /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8916BC5309AFB2C631E71B6 /* Foundation.framework */; };
@@ -17,6 +18,7 @@
 		77375F81E5F9616AF89722A7 /* ZhuoSharedPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33EE86029E48DF59883BCCA4 /* ZhuoSharedPaths.swift */; };
 		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
 		87732FFFA7E3997B054AD58C /* ZhuoKeyboardExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = DC2D2E1E5577385B9A5841EE /* ZhuoKeyboardExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		967BD9B92EE2EFBF9DA387DD /* HandwritingCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D9D70171FB1A67666DBB2B6 /* HandwritingCanvasView.swift */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
@@ -73,12 +75,14 @@
 		331C8081294A63A400263BE5 /* RunnerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RunnerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		33EE86029E48DF59883BCCA4 /* ZhuoSharedPaths.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ZhuoSharedPaths.swift; sourceTree = "<group>"; };
 		3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = AppFrameworkInfo.plist; path = Flutter/AppFrameworkInfo.plist; sourceTree = "<group>"; };
-		3B6DF1849856744B17272842 /* seed.zdict */ = {isa = PBXFileReference; includeInIndex = 1; path = seed.zdict; sourceTree = "<group>"; };
-		3FD62A6C22998F69BA52790B /* ZhuoFFI.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = ZhuoFFI.xcframework; path = Frameworks/ZhuoFFI.xcframework; sourceTree = "<group>"; };
+		3B6DF1849856744B17272842 /* seed.zdict */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = file; path = seed.zdict; sourceTree = "<group>"; };
+		3D9D70171FB1A67666DBB2B6 /* HandwritingCanvasView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = HandwritingCanvasView.swift; sourceTree = "<group>"; };
+		3FD62A6C22998F69BA52790B /* ZhuoFFI.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = wrapper.xcframework; name = ZhuoFFI.xcframework; path = Frameworks/ZhuoFFI.xcframework; sourceTree = "<group>"; };
 		74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
 		74858FAE1ED2DC5600515810 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
+		8F40B1D44663682A7D5ED03B /* handwriting.zhand */ = {isa = PBXFileReference; includeInIndex = 1; path = handwriting.zhand; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Flutter/Debug.xcconfig; sourceTree = "<group>"; };
 		9740EEB31CF90195004384FC /* Generated.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Generated.xcconfig; path = Flutter/Generated.xcconfig; sourceTree = "<group>"; };
 		97C146EE1CF9000F007C117D /* Runner.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Runner.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -136,8 +140,9 @@
 				22DF59C2D039A6E3B4B0ACE1 /* Info.plist */,
 				3B6DF1849856744B17272842 /* seed.zdict */,
 				F15D97ECBF13C1CAE3DDBF74 /* ZhuoKeyboardExtension-Bridging-Header.h */,
+				3D9D70171FB1A67666DBB2B6 /* HandwritingCanvasView.swift */,
+				8F40B1D44663682A7D5ED03B /* handwriting.zhand */,
 			);
-			name = ZhuoKeyboardExtension;
 			path = ZhuoKeyboardExtension;
 			sourceTree = "<group>";
 		};
@@ -154,7 +159,6 @@
 			children = (
 				33EE86029E48DF59883BCCA4 /* ZhuoSharedPaths.swift */,
 			);
-			name = Shared;
 			path = Shared;
 			sourceTree = "<group>";
 		};
@@ -332,6 +336,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				1708B6F3F316F5E4106087AC /* seed.zdict in Resources */,
+				2141A43EB8CF560B3CA850CB /* handwriting.zhand in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -386,6 +391,7 @@
 			files = (
 				2087211B4720A9E82F89FD41 /* KeyboardViewController.swift in Sources */,
 				77375F81E5F9616AF89722A7 /* ZhuoSharedPaths.swift in Sources */,
+				967BD9B92EE2EFBF9DA387DD /* HandwritingCanvasView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

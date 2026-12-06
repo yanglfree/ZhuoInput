@@ -822,11 +822,21 @@ private final class CandidateBarButton: UIButton {
   private let minWidth: CGFloat
   private var highlightedFill: UIColor = .clear
   private var normalTextColor: UIColor = .white
+  private let candidateTitle: String
+  private let candidateComment: String
   var hitInsets: UIEdgeInsets
   var isCandidateHighlighted: Bool
   var didTriggerLongPress = false
 
-  init(title: String, highlighted: Bool, isFirst: Bool, palette: KeyboardPalette) {
+  init(
+    title: String,
+    comment: String = "",
+    highlighted: Bool,
+    isFirst: Bool,
+    palette: KeyboardPalette
+  ) {
+    self.candidateTitle = title
+    self.candidateComment = comment
     self.minWidth = isFirst ? 56 : 46
     self.hitInsets = isFirst
       ? UIEdgeInsets(top: -10, left: -16, bottom: -4, right: -4)
@@ -835,8 +845,6 @@ private final class CandidateBarButton: UIButton {
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
     layer.cornerRadius = 6
-    setTitle(title, for: .normal)
-    titleLabel?.font = .systemFont(ofSize: 18, weight: highlighted ? .semibold : .regular)
     titleLabel?.lineBreakMode = .byClipping
     contentHorizontalAlignment = .center
     applyStyle(highlighted: highlighted, palette: palette)
@@ -855,8 +863,32 @@ private final class CandidateBarButton: UIButton {
     isCandidateHighlighted = highlighted
     normalTextColor = highlighted ? palette.candidateHighlight : palette.textPrimary
     highlightedFill = palette.actionKeyHighlighted
-    setTitleColor(normalTextColor, for: .normal)
-    setTitleColor(normalTextColor, for: .highlighted)
+    let mainFont = UIFont.systemFont(ofSize: 18, weight: highlighted ? .semibold : .regular)
+    if candidateComment.isEmpty {
+      setAttributedTitle(nil, for: .normal)
+      setAttributedTitle(nil, for: .highlighted)
+      setTitle(candidateTitle, for: .normal)
+      titleLabel?.font = mainFont
+      setTitleColor(normalTextColor, for: .normal)
+      setTitleColor(normalTextColor, for: .highlighted)
+    } else {
+      let attr = NSMutableAttributedString(
+        string: candidateTitle,
+        attributes: [.font: mainFont, .foregroundColor: normalTextColor]
+      )
+      attr.append(
+        NSAttributedString(
+          string: " \(candidateComment)",
+          attributes: [
+            .font: UIFont.systemFont(ofSize: 11, weight: .regular),
+            .foregroundColor: palette.textSecondary,
+          ]
+        )
+      )
+      setTitle(nil, for: .normal)
+      setAttributedTitle(attr, for: .normal)
+      setAttributedTitle(attr, for: .highlighted)
+    }
     backgroundColor = isHighlighted ? highlightedFill : kHitSurfaceTint
   }
 
@@ -867,7 +899,16 @@ private final class CandidateBarButton: UIButton {
   }
 
   override var intrinsicContentSize: CGSize {
-    let titleSize = titleLabel?.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 42)) ?? .zero
+    let titleSize: CGSize
+    if let attr = attributedTitle(for: .normal) {
+      titleSize = attr.boundingRect(
+        with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: 42),
+        options: [.usesLineFragmentOrigin],
+        context: nil
+      ).size
+    } else {
+      titleSize = titleLabel?.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 42)) ?? .zero
+    }
     return CGSize(width: max(minWidth, ceil(titleSize.width) + 24), height: 42)
   }
 }
@@ -896,6 +937,12 @@ private final class CandidateHeaderView: UIView {
   }
 }
 
+private enum PrimaryKeyboardLayout: String {
+  case qwerty
+  case t9
+  case handwriting
+}
+
 final class KeyboardViewController: UIInputViewController {
   private static let idleHeight: CGFloat = 266
   private static let composingHeight: CGFloat = 286
@@ -907,7 +954,8 @@ final class KeyboardViewController: UIInputViewController {
     "；", "-", "/", "@",
   ]
   private static let numericRailSymbols: [String] = ["+", "-", "*", "/", ".", ":", "%", "@", "#", "="]
-  private static let layoutPrefKey = "zhuo.keyboard.preferredChineseIsT9"
+  private static let legacyLayoutPrefKey = "zhuo.keyboard.preferredChineseIsT9"
+  private static let layoutPrefKey = "zhuo.keyboard.preferredChineseLayout"
   private static let charsetPrefKey = "zhuo.keyboard.isTraditional"
   private static let recentSymbolsPrefKey = "zhuo.keyboard.recentSymbols"
   private static let recentEmojisPrefKey = "zhuo.keyboard.recentEmojis"
@@ -915,8 +963,18 @@ final class KeyboardViewController: UIInputViewController {
   private var enginePtr: OpaquePointer?
   private var sessionPtr: OpaquePointer?
 
-  private var isT9Mode = false
-  private var preferredChineseIsT9 = false
+  private var primaryLayout: PrimaryKeyboardLayout = .qwerty
+  private var preferredChineseLayout: PrimaryKeyboardLayout = .qwerty
+  private var isT9Mode: Bool { primaryLayout == .t9 }
+  private var isHandwritingMode: Bool { primaryLayout == .handwriting }
+  private var hasHandwritingModel = false
+  private var isHandwritingCandidatesActive = false
+  private var isAssociativeCandidatesActive = false
+  private var hasFadedPendingCommit = false
+  private var handwritingFadeWorkItem: DispatchWorkItem?
+  private var handwritingStrokeWidth: CGFloat = 5.0
+  private var handwritingAutoCommitMs: Int = 950
+  private var handwritingInkColorName: String = "theme"
   private var userToggledLayout = false
   private var forcedAsciiForField = false
   private var lastObservedKeyboardType: UIKeyboardType?
@@ -975,6 +1033,11 @@ final class KeyboardViewController: UIInputViewController {
   private var qwertyShiftButton: ThemedKeyButton?
   private var qwertySpaceButton: ThemedKeyButton?
   private var numericConfirmButton: ThemedKeyButton?
+  private var hwBackspaceButton: ThemedKeyButton?
+  private var hwClearOrPunctButton: ThemedKeyButton?
+  private var hwSpaceButton: ThemedKeyButton?
+  private var hwConfirmButton: ThemedKeyButton?
+  private var hwLangOrPinyinButton: ThemedKeyButton?
 
   // Header UI
   private let headerContainer = CandidateHeaderView()
@@ -1013,6 +1076,14 @@ final class KeyboardViewController: UIInputViewController {
   private let numericRailScroll = KeyboardScrollView(axis: .vertical)
   private let numericRailStack = UIStackView()
 
+  // Handwriting deck
+  private let handwritingRootView = UIView()
+  private let hwRailContainer = UIView()
+  private let hwLeftScroll = KeyboardScrollView(axis: .vertical)
+  private let hwLeftStack = UIStackView()
+  private let hwCanvasContainer = UIView()
+  private let hwCanvasView = HandwritingCanvasView()
+
   // Categorized Emoji panel
   private let emojiRootView = UIView()
   private let emojiGridScroll = KeyboardScrollView(axis: .vertical)
@@ -1041,6 +1112,7 @@ final class KeyboardViewController: UIInputViewController {
     applyTheme(force: true)
     refreshHeaderIdle()
     renderT9LeftRail()
+    renderHandwritingLeftRail()
     renderNumericLeftRail()
     syncDynamicKeyLabels()
     syncDeckVisibility()
@@ -1048,6 +1120,7 @@ final class KeyboardViewController: UIInputViewController {
 
   deinit {
     stopBackspaceRepeat()
+    cancelHandwritingFadeTimer()
     unregisterDarwinObserver()
     if let s = sessionPtr {
       if let ptr = zhuo_session_deactivate(s) {
@@ -1086,6 +1159,7 @@ final class KeyboardViewController: UIInputViewController {
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
     stopBackspaceRepeat()
+    cancelHandwritingFadeTimer()
     hideKeyPopup()
     if let s = sessionPtr {
       if let ptr = zhuo_session_deactivate(s) {
@@ -1266,12 +1340,13 @@ final class KeyboardViewController: UIInputViewController {
 
     buildQwertyDeck()
     buildT9Deck()
+    buildHandwritingDeck()
     buildSymbolsDeck()
     buildNumericDeck()
     buildEmojiDeck()
     buildExpandedDeck()
 
-    for sub in [qwertyStack, t9RootView, symbolsRootView, numericRootView, emojiRootView, expandedScroll] {
+    for sub in [qwertyStack, t9RootView, handwritingRootView, symbolsRootView, numericRootView, emojiRootView, expandedScroll] {
       sub.translatesAutoresizingMaskIntoConstraints = false
       deckContainer.addSubview(sub)
       NSLayoutConstraint.activate([
@@ -1997,6 +2072,175 @@ final class KeyboardViewController: UIInputViewController {
     ])
   }
 
+  // MARK: - Handwriting Deck
+
+  private func buildHandwritingDeck() {
+    let gap: CGFloat = 6
+
+    hwRailContainer.layer.cornerRadius = 7
+    hwRailContainer.clipsToBounds = true
+    hwRailContainer.translatesAutoresizingMaskIntoConstraints = false
+
+    hwLeftScroll.showsVerticalScrollIndicator = true
+    hwLeftScroll.alwaysBounceVertical = true
+    hwLeftScroll.snapStack = hwLeftStack
+    hwLeftScroll.snapLeadingEdge = true
+    hwLeftScroll.translatesAutoresizingMaskIntoConstraints = false
+    hwRailContainer.addSubview(hwLeftScroll)
+
+    hwLeftStack.axis = .vertical
+    hwLeftStack.spacing = 0
+    hwLeftStack.translatesAutoresizingMaskIntoConstraints = false
+    hwLeftScroll.addSubview(hwLeftStack)
+
+    NSLayoutConstraint.activate([
+      hwLeftScroll.topAnchor.constraint(equalTo: hwRailContainer.topAnchor),
+      hwLeftScroll.bottomAnchor.constraint(equalTo: hwRailContainer.bottomAnchor),
+      hwLeftScroll.leadingAnchor.constraint(equalTo: hwRailContainer.leadingAnchor),
+      hwLeftScroll.trailingAnchor.constraint(equalTo: hwRailContainer.trailingAnchor),
+
+      hwLeftStack.topAnchor.constraint(equalTo: hwLeftScroll.contentLayoutGuide.topAnchor),
+      hwLeftStack.bottomAnchor.constraint(equalTo: hwLeftScroll.contentLayoutGuide.bottomAnchor),
+      hwLeftStack.leadingAnchor.constraint(equalTo: hwLeftScroll.contentLayoutGuide.leadingAnchor),
+      hwLeftStack.trailingAnchor.constraint(equalTo: hwLeftScroll.contentLayoutGuide.trailingAnchor),
+      hwLeftStack.widthAnchor.constraint(equalTo: hwLeftScroll.frameLayoutGuide.widthAnchor),
+    ])
+
+    let symLeftBtn = registerKey(title: "符", fontSize: 16, fontWeight: .medium, style: .action) { [weak self] in
+      self?.openDeckOverlay(.symbols)
+    }
+
+    hwCanvasContainer.layer.cornerRadius = 9
+    hwCanvasContainer.layer.shadowOffset = CGSize(width: 0, height: 1)
+    hwCanvasContainer.layer.shadowRadius = 0.5
+    hwCanvasContainer.layer.shadowOpacity = 1
+    hwCanvasContainer.translatesAutoresizingMaskIntoConstraints = false
+
+    hwCanvasView.translatesAutoresizingMaskIntoConstraints = false
+    hwCanvasView.onStrokeBegan = { [weak self] in
+      self?.handleHandwritingStrokeBegan()
+    }
+    hwCanvasView.onStrokesChanged = { [weak self] strokes in
+      self?.handleHandwritingStrokesChanged(strokes)
+    }
+    hwCanvasContainer.addSubview(hwCanvasView)
+    NSLayoutConstraint.activate([
+      hwCanvasView.topAnchor.constraint(equalTo: hwCanvasContainer.topAnchor),
+      hwCanvasView.bottomAnchor.constraint(equalTo: hwCanvasContainer.bottomAnchor),
+      hwCanvasView.leadingAnchor.constraint(equalTo: hwCanvasContainer.leadingAnchor),
+      hwCanvasView.trailingAnchor.constraint(equalTo: hwCanvasContainer.trailingAnchor),
+    ])
+
+    let bottomRow = UIStackView()
+    bottomRow.axis = .horizontal
+    bottomRow.spacing = gap
+    bottomRow.translatesAutoresizingMaskIntoConstraints = false
+
+    let numBtn = registerKey(title: "123", fontSize: 15, fontWeight: .medium, style: .action) { [weak self] in
+      self?.openDeckOverlay(.numeric)
+    }
+    numBtn.widthAnchor.constraint(equalToConstant: 48).isActive = true
+    bottomRow.addArrangedSubview(numBtn)
+
+    if needsInputModeSwitchKey {
+      let globe = registerKey(symbolName: "globe", fontSize: 16, style: .action) { [weak self] in
+        self?.advanceToNextInputMode()
+      }
+      globe.widthAnchor.constraint(equalToConstant: 36).isActive = true
+      bottomRow.addArrangedSubview(globe)
+    }
+
+    let spaceBtn = registerKey(title: "空格", fontSize: 15, fontWeight: .regular, style: .primary) { [weak self] in
+      self?.handleHandwritingSpaceTap()
+    }
+    spaceBtn.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    attachSpaceCursorPan(to: spaceBtn)
+    hwSpaceButton = spaceBtn
+    bottomRow.addArrangedSubview(spaceBtn)
+
+    let rightStack = UIStackView()
+    rightStack.axis = .vertical
+    rightStack.spacing = gap
+    rightStack.distribution = .fillEqually
+    rightStack.translatesAutoresizingMaskIntoConstraints = false
+
+    let bsBtn = registerKey(symbolName: "delete.left", fontSize: 18, style: .action) { [weak self] in
+      self?.handleHandwritingBackspaceTap()
+    }
+    attachBackspaceRepeat(to: bsBtn)
+    hwBackspaceButton = bsBtn
+    rightStack.addArrangedSubview(bsBtn)
+
+    let clearBtn = registerKey(title: "。", fontSize: 16, fontWeight: .medium, style: .action) { [weak self] in
+      self?.handleHandwritingClearOrPunctTap()
+    }
+    hwClearOrPunctButton = clearBtn
+    rightStack.addArrangedSubview(clearBtn)
+
+    let pinyinBtn = registerKey(title: "拼音", fontSize: 14, fontWeight: .medium, style: .action) { [weak self] in
+      self?.setPrimaryLayout(.qwerty)
+    }
+    hwLangOrPinyinButton = pinyinBtn
+    rightStack.addArrangedSubview(pinyinBtn)
+
+    let confirmBtn = registerKey(title: "换行", fontSize: 15, fontWeight: .semibold, style: .accent) { [weak self] in
+      self?.handleHandwritingConfirmTap()
+    }
+    hwConfirmButton = confirmBtn
+    rightStack.addArrangedSubview(confirmBtn)
+
+    handwritingRootView.addSubview(hwRailContainer)
+    handwritingRootView.addSubview(symLeftBtn)
+    handwritingRootView.addSubview(hwCanvasContainer)
+    handwritingRootView.addSubview(bottomRow)
+    handwritingRootView.addSubview(rightStack)
+
+    NSLayoutConstraint.activate([
+      rightStack.topAnchor.constraint(equalTo: handwritingRootView.topAnchor),
+      rightStack.bottomAnchor.constraint(equalTo: handwritingRootView.bottomAnchor),
+      rightStack.trailingAnchor.constraint(equalTo: handwritingRootView.trailingAnchor),
+      rightStack.widthAnchor.constraint(equalToConstant: 64),
+
+      bottomRow.leadingAnchor.constraint(equalTo: symLeftBtn.trailingAnchor, constant: gap),
+      bottomRow.trailingAnchor.constraint(equalTo: rightStack.leadingAnchor, constant: -gap),
+      bottomRow.bottomAnchor.constraint(equalTo: handwritingRootView.bottomAnchor),
+      bottomRow.heightAnchor.constraint(equalTo: confirmBtn.heightAnchor),
+
+      symLeftBtn.topAnchor.constraint(equalTo: bottomRow.topAnchor),
+      symLeftBtn.bottomAnchor.constraint(equalTo: bottomRow.bottomAnchor),
+      symLeftBtn.leadingAnchor.constraint(equalTo: handwritingRootView.leadingAnchor),
+      symLeftBtn.widthAnchor.constraint(equalToConstant: 52),
+
+      hwRailContainer.topAnchor.constraint(equalTo: handwritingRootView.topAnchor),
+      hwRailContainer.leadingAnchor.constraint(equalTo: handwritingRootView.leadingAnchor),
+      hwRailContainer.widthAnchor.constraint(equalToConstant: 52),
+      hwRailContainer.bottomAnchor.constraint(equalTo: bottomRow.topAnchor, constant: -gap),
+
+      hwCanvasContainer.topAnchor.constraint(equalTo: handwritingRootView.topAnchor),
+      hwCanvasContainer.leadingAnchor.constraint(equalTo: hwRailContainer.trailingAnchor, constant: gap),
+      hwCanvasContainer.trailingAnchor.constraint(equalTo: rightStack.leadingAnchor, constant: -gap),
+      hwCanvasContainer.bottomAnchor.constraint(equalTo: bottomRow.topAnchor, constant: -gap),
+    ])
+  }
+
+  private func renderHandwritingLeftRail() {
+    hwLeftStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    hwLeftScroll.setContentOffset(.zero, animated: false)
+    hwLeftScroll.alwaysBounceVertical = true
+    for (idx, punct) in Self.idlePuncts.enumerated() {
+      if idx > 0 {
+        let line = UIView()
+        line.backgroundColor = palette.railDivider
+        line.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        hwLeftStack.addArrangedSubview(line)
+      }
+      let btn = makeRailItem(punct, active: false, fontSize: 16) { [weak self] in
+        self?.handleDirectSymbol(punct)
+      }
+      hwLeftStack.addArrangedSubview(btn)
+    }
+  }
+
   private func renderNumericLeftRail() {
     numericRailStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
     for (idx, sym) in Self.numericRailSymbols.enumerated() {
@@ -2257,6 +2501,14 @@ final class KeyboardViewController: UIInputViewController {
     headerBottomSeparator.backgroundColor = palette.separator
     rightBarButton.tintColor = palette.textSecondary
     t9RailContainer.backgroundColor = palette.railBackground
+    hwRailContainer.backgroundColor = palette.railBackground
+    hwCanvasContainer.backgroundColor = palette.keyBackground
+    hwCanvasContainer.layer.shadowColor = palette.shadowColor.cgColor
+    hwCanvasView.baseStrokeWidth = handwritingStrokeWidth
+    hwCanvasView.inkColor = resolvedHandwritingInkColor()
+    hwCanvasView.guideColor = palette.textSecondary.withAlphaComponent(0.20)
+    hwCanvasView.placeholderColor = palette.textSecondary
+    hwCanvasView.placeholderText = hasHandwritingModel ? "手写区 · 支持连笔/叠写" : "未加载手写字库"
     numericRailContainer.backgroundColor = palette.railBackground
     symbolCategoryScroll.backgroundColor = palette.railBackground
     symbolVerticalDivider.backgroundColor = palette.separator
@@ -2281,7 +2533,7 @@ final class KeyboardViewController: UIInputViewController {
     updateEmojiTabAppearance()
     updateShiftButtonAppearance()
     updateRightBarButtonIcon()
-    if !isComposing {
+    if !isComposing && !isHandwritingCandidatesActive && !isAssociativeCandidatesActive {
       refreshHeaderIdle()
     } else {
       for (idx, sub) in candidateStack.arrangedSubviews.enumerated() {
@@ -2291,6 +2543,7 @@ final class KeyboardViewController: UIInputViewController {
       }
     }
     renderT9LeftRail()
+    renderHandwritingLeftRail()
     renderNumericLeftRail()
   }
 
@@ -2336,14 +2589,15 @@ final class KeyboardViewController: UIInputViewController {
     }
     syncDeckVisibility()
     updateRightBarButtonIcon()
-    if !isComposing {
+    if !isComposing && !isHandwritingCandidatesActive && !isAssociativeCandidatesActive {
       refreshHeaderIdle()
     }
   }
 
   private func syncDeckVisibility() {
-    qwertyStack.isHidden = deckOverlay != .none || isT9Mode
-    t9RootView.isHidden = deckOverlay != .none || !isT9Mode
+    qwertyStack.isHidden = deckOverlay != .none || primaryLayout != .qwerty
+    t9RootView.isHidden = deckOverlay != .none || primaryLayout != .t9
+    handwritingRootView.isHidden = deckOverlay != .none || primaryLayout != .handwriting
     symbolsRootView.isHidden = deckOverlay != .symbols
     numericRootView.isHidden = deckOverlay != .numeric
     emojiRootView.isHidden = deckOverlay != .emoji
@@ -2375,9 +2629,14 @@ final class KeyboardViewController: UIInputViewController {
 
   private func syncDynamicKeyLabels() {
     let retTitle = resolvedReturnKeyTitle()
+    let hasHwPending = isHandwritingCandidatesActive
+    let hasHwStrokes = hwCanvasView.hasVisibleStrokes
     t9ConfirmButton?.setTitle(isComposing ? "确定" : retTitle, for: .normal)
     qwertyConfirmButton?.setTitle(isComposing ? "确定" : retTitle, for: .normal)
     numericConfirmButton?.setTitle(retTitle, for: .normal)
+    hwConfirmButton?.setTitle(hasHwPending ? "确定" : retTitle, for: .normal)
+    hwSpaceButton?.setTitle(hasHwPending ? "确认" : "空格", for: .normal)
+    hwClearOrPunctButton?.setTitle((hasHwStrokes || hasHwPending) ? "重写" : "。", for: .normal)
     t9ClearOrPunctButton?.setTitle(isComposing ? "重输" : "。", for: .normal)
     t9SpaceButton?.setTitle(isComposing ? "选词" : "空格", for: .normal)
     let langTitle = isChineseMode ? "中/英" : "英/中"
@@ -2388,7 +2647,7 @@ final class KeyboardViewController: UIInputViewController {
 
   private func updateRightBarButtonIcon() {
     let iconName: String
-    if isComposing {
+    if isComposing || isHandwritingCandidatesActive || isAssociativeCandidatesActive {
       iconName = (deckOverlay == .expanded) ? "chevron.up" : "chevron.down"
     } else {
       iconName = "keyboard.chevron.compact.down"
@@ -2399,7 +2658,7 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func handleRightBarButtonTap() {
-    if isComposing {
+    if isComposing || isHandwritingCandidatesActive || isAssociativeCandidatesActive {
       openDeckOverlay(deckOverlay == .expanded ? .none : .expanded)
     } else {
       dismissKeyboard()
@@ -2412,11 +2671,27 @@ final class KeyboardViewController: UIInputViewController {
     candidateStack.spacing = 8
     candidateScroll.setContentOffset(.zero, animated: false)
 
-    candidateStack.addArrangedSubview(
-      makeToolbarPill(isT9Mode ? "26键" : "9键", highlighted: isT9Mode) { [weak self] in
-        self?.toggleLayoutMode()
-      }
-    )
+    if primaryLayout != .t9 {
+      candidateStack.addArrangedSubview(
+        makeToolbarPill("9键", highlighted: false) { [weak self] in
+          self?.setPrimaryLayout(.t9)
+        }
+      )
+    }
+    if primaryLayout != .qwerty {
+      candidateStack.addArrangedSubview(
+        makeToolbarPill("26键", highlighted: false) { [weak self] in
+          self?.setPrimaryLayout(.qwerty)
+        }
+      )
+    }
+    if primaryLayout != .handwriting {
+      candidateStack.addArrangedSubview(
+        makeToolbarPill("手写", highlighted: false) { [weak self] in
+          self?.setPrimaryLayout(.handwriting)
+        }
+      )
+    }
     candidateStack.addArrangedSubview(
       makeToolbarPill(isChineseMode ? "中" : "英", highlighted: isChineseMode) { [weak self] in
         self?.toggleInputMode()
@@ -2490,8 +2765,9 @@ final class KeyboardViewController: UIInputViewController {
       for i in 0..<Int(peekCount) {
         let item = ptr[i]
         let title = item.text != nil ? String(cString: item.text) : ""
+        let comment = item.comment != nil ? String(cString: item.comment) : ""
         let highlighted = i == Int(res.highlighted_index)
-        let btn = CandidateBarButton(title: title, highlighted: highlighted, isFirst: i == 0, palette: palette)
+        let btn = CandidateBarButton(title: title, comment: comment, highlighted: highlighted, isFirst: i == 0, palette: palette)
         btn.tag = i
         btn.addAction(UIAction { [weak btn] _ in
           btn?.didTriggerLongPress = false
@@ -2503,6 +2779,10 @@ final class KeyboardViewController: UIInputViewController {
             return
           }
           self.triggerKeyHaptic()
+          if self.isHandwritingCandidatesActive || self.isAssociativeCandidatesActive {
+            self.commitHandwritingCandidate(at: UInt32(i))
+            return
+          }
           var next = ZhuoKeyResult()
           if zhuo_session_select_candidate_at(sess, UInt32(i), &next) {
             self.applyResult(next)
@@ -2575,6 +2855,11 @@ final class KeyboardViewController: UIInputViewController {
       ) { [weak self] in
         guard let self, let sess = self.sessionPtr else { return }
         self.triggerKeyHaptic()
+        if self.isHandwritingCandidatesActive || self.isAssociativeCandidatesActive {
+          self.deckOverlay = .none
+          self.commitHandwritingCandidate(at: UInt32(i))
+          return
+        }
         var res = ZhuoKeyResult()
         if zhuo_session_select_candidate_at(sess, UInt32(i), &res) {
           self.deckOverlay = .none
@@ -2657,10 +2942,17 @@ final class KeyboardViewController: UIInputViewController {
   // MARK: - Actions & Input Routing
 
   private func loadPersistedPreferences() {
-    if let saved = UserDefaults.standard.object(forKey: Self.layoutPrefKey) as? Bool {
-      preferredChineseIsT9 = saved
+    if let rawLayout = UserDefaults.standard.string(forKey: Self.layoutPrefKey),
+       let parsed = PrimaryKeyboardLayout(rawValue: rawLayout) {
+      preferredChineseLayout = parsed
       if isChineseMode && !forcedAsciiForField {
-        isT9Mode = saved
+        primaryLayout = parsed
+      }
+      userToggledLayout = true
+    } else if let saved = UserDefaults.standard.object(forKey: Self.legacyLayoutPrefKey) as? Bool {
+      preferredChineseLayout = saved ? .t9 : .qwerty
+      if isChineseMode && !forcedAsciiForField {
+        primaryLayout = preferredChineseLayout
       }
       userToggledLayout = true
     }
@@ -2738,7 +3030,7 @@ final class KeyboardViewController: UIInputViewController {
             isChineseMode = res.input_mode == 0
           }
         }
-        isT9Mode = preferredChineseIsT9
+        primaryLayout = preferredChineseLayout
         zhuo_session_set_t9(s, isT9Mode)
       }
       if deckOverlay == .numeric {
@@ -2747,6 +3039,7 @@ final class KeyboardViewController: UIInputViewController {
       syncDeckVisibility()
       refreshHeaderIdle()
       renderT9LeftRail()
+      renderHandwritingLeftRail()
       syncDynamicKeyLabels()
     } else if deckOverlay == .numeric && force {
       deckOverlay = .none
@@ -2757,6 +3050,11 @@ final class KeyboardViewController: UIInputViewController {
   private func enterForcedAsciiMode() {
     forcedAsciiForField = true
     deckOverlay = .none
+    cancelHandwritingFadeTimer()
+    hwCanvasView.clearStrokes()
+    isHandwritingCandidatesActive = false
+    isAssociativeCandidatesActive = false
+    hasFadedPendingCommit = false
     if let s = sessionPtr {
       if isChineseMode {
         var res = ZhuoKeyResult()
@@ -2764,7 +3062,7 @@ final class KeyboardViewController: UIInputViewController {
           isChineseMode = res.input_mode == 0
         }
       }
-      isT9Mode = false
+      primaryLayout = .qwerty
       zhuo_session_set_t9(s, false)
     }
     syncDeckVisibility()
@@ -2796,15 +3094,19 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
-  private func toggleLayoutMode() {
+  private func setPrimaryLayout(_ next: PrimaryKeyboardLayout) {
     guard let s = sessionPtr else { return }
     userToggledLayout = true
     forcedAsciiForField = false
-    isT9Mode.toggle()
-    preferredChineseIsT9 = isT9Mode
-    UserDefaults.standard.set(preferredChineseIsT9, forKey: Self.layoutPrefKey)
-    if isT9Mode && !isChineseMode {
-      // Switching to 9-key enters Chinese mode so digits compose pinyin
+    cancelHandwritingFadeTimer()
+    hwCanvasView.clearStrokes()
+    isHandwritingCandidatesActive = false
+    isAssociativeCandidatesActive = false
+    hasFadedPendingCommit = false
+    primaryLayout = next
+    preferredChineseLayout = next
+    UserDefaults.standard.set(next.rawValue, forKey: Self.layoutPrefKey)
+    if (next == .t9 || next == .handwriting) && !isChineseMode {
       var res = ZhuoKeyResult()
       if zhuo_session_toggle_input_mode(s, &res) {
         applyResult(res)
@@ -2812,26 +3114,33 @@ final class KeyboardViewController: UIInputViewController {
     }
     deckOverlay = .none
     activeT9Syllable = nil
+    zhuo_session_reset(s)
     zhuo_session_set_t9(s, isT9Mode)
     syncDeckVisibility()
     refreshHeaderIdle()
     renderT9LeftRail()
+    renderHandwritingLeftRail()
     syncDynamicKeyLabels()
   }
 
   private func toggleInputMode() {
     guard let s = sessionPtr else { return }
     forcedAsciiForField = false
+    cancelHandwritingFadeTimer()
+    hwCanvasView.clearStrokes()
+    isHandwritingCandidatesActive = false
+    isAssociativeCandidatesActive = false
+    hasFadedPendingCommit = false
     var res = ZhuoKeyResult()
     if zhuo_session_toggle_input_mode(s, &res) {
       let nextChinese = res.input_mode == 0
-      if !nextChinese && isT9Mode {
-        preferredChineseIsT9 = true
-        isT9Mode = false
+      if !nextChinese && primaryLayout != .qwerty {
+        preferredChineseLayout = primaryLayout
+        primaryLayout = .qwerty
         zhuo_session_set_t9(s, false)
-      } else if nextChinese && preferredChineseIsT9 {
-        isT9Mode = true
-        zhuo_session_set_t9(s, true)
+      } else if nextChinese && preferredChineseLayout != .qwerty {
+        primaryLayout = preferredChineseLayout
+        zhuo_session_set_t9(s, isT9Mode)
       }
       if !nextChinese {
         applyAutoCapitalizationIfNeeded()
@@ -3044,7 +3353,183 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
+  private func resolvedHandwritingInkColor() -> UIColor {
+    switch handwritingInkColorName {
+    case "ink":
+      return isDarkAppearance() ? .white : UIColor(red: 0.07, green: 0.09, blue: 0.15, alpha: 1)
+    case "blue":
+      return palette.accent
+    case "crimson":
+      return UIColor(red: 0.86, green: 0.15, blue: 0.15, alpha: 1)
+    default:
+      return palette.textPrimary
+    }
+  }
+
+  private func cancelHandwritingFadeTimer() {
+    handwritingFadeWorkItem?.cancel()
+    handwritingFadeWorkItem = nil
+  }
+
+  private func handleHandwritingStrokeBegan() {
+    cancelHandwritingFadeTimer()
+    if hasFadedPendingCommit && isHandwritingCandidatesActive {
+      if let s = sessionPtr {
+        var res = ZhuoKeyResult()
+        if zhuo_session_commit_handwriting_candidate(s, 0, &res),
+           res.has_commit, let ptr = res.commit_text {
+          textDocumentProxy.insertText(String(cString: ptr))
+        }
+      }
+      hasFadedPendingCommit = false
+      isHandwritingCandidatesActive = false
+      isAssociativeCandidatesActive = false
+    } else if isAssociativeCandidatesActive && !hwCanvasView.hasVisibleStrokes {
+      isAssociativeCandidatesActive = false
+    }
+    hasFadedPendingCommit = false
+  }
+
+  private func handleHandwritingStrokesChanged(_ strokes: [[CGPoint]]) {
+    guard let s = sessionPtr else { return }
+    if strokes.isEmpty {
+      isHandwritingCandidatesActive = false
+      hasFadedPendingCommit = false
+      if !isAssociativeCandidatesActive {
+        refreshHeaderIdle()
+      }
+      syncDynamicKeyLabels()
+      return
+    }
+
+    var flatXY: [Float] = []
+    var lens: [UInt32] = []
+    flatXY.reserveCapacity(strokes.reduce(0) { $0 + $1.count * 2 })
+    lens.reserveCapacity(strokes.count)
+    for st in strokes where !st.isEmpty {
+      lens.append(UInt32(st.count))
+      for pt in st {
+        flatXY.append(Float(pt.x))
+        flatXY.append(Float(pt.y))
+      }
+    }
+    guard !lens.isEmpty else { return }
+    var res = ZhuoKeyResult()
+    let ok = flatXY.withUnsafeBufferPointer { xyPtr in
+      lens.withUnsafeBufferPointer { lenPtr in
+        zhuo_session_recognize_handwriting(s, xyPtr.baseAddress, lenPtr.baseAddress, UInt32(lens.count), &res)
+      }
+    }
+    if ok {
+      isHandwritingCandidatesActive = res.candidate_count > 0
+      isAssociativeCandidatesActive = false
+      applyResult(res)
+      scheduleHandwritingOverlayFade()
+    }
+  }
+
+  private func scheduleHandwritingOverlayFade() {
+    cancelHandwritingFadeTimer()
+    guard handwritingAutoCommitMs > 0 else { return }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.hwCanvasView.hasVisibleStrokes else { return }
+      self.hasFadedPendingCommit = self.isHandwritingCandidatesActive
+      self.hwCanvasView.fadeOutForOverlay()
+      self.syncDynamicKeyLabels()
+    }
+    handwritingFadeWorkItem = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(handwritingAutoCommitMs), execute: work)
+  }
+
+  private func commitHandwritingCandidate(at globalIndex: UInt32) {
+    guard let s = sessionPtr else { return }
+    cancelHandwritingFadeTimer()
+    hwCanvasView.clearStrokes()
+    hasFadedPendingCommit = false
+    var res = ZhuoKeyResult()
+    if zhuo_session_commit_handwriting_candidate(s, globalIndex, &res) {
+      isHandwritingCandidatesActive = false
+      isAssociativeCandidatesActive = res.candidate_count > 0
+      applyResult(res)
+    }
+  }
+
+  private func handleHandwritingBackspaceTap() {
+    cancelHandwritingFadeTimer()
+    if hwCanvasView.undoLastStroke() {
+      if hwCanvasView.strokes.isEmpty {
+        isHandwritingCandidatesActive = false
+        hasFadedPendingCommit = false
+        refreshHeaderIdle()
+        syncDynamicKeyLabels()
+      }
+      return
+    }
+    if isHandwritingCandidatesActive && hasFadedPendingCommit {
+      isHandwritingCandidatesActive = false
+      hasFadedPendingCommit = false
+      if let s = sessionPtr { zhuo_session_reset(s) }
+      refreshHeaderIdle()
+      syncDynamicKeyLabels()
+      return
+    }
+    isAssociativeCandidatesActive = false
+    textDocumentProxy.deleteBackward()
+    refreshHeaderIdle()
+    syncDynamicKeyLabels()
+  }
+
+  private func handleHandwritingClearOrPunctTap() {
+    cancelHandwritingFadeTimer()
+    if hwCanvasView.hasVisibleStrokes || isHandwritingCandidatesActive || isAssociativeCandidatesActive {
+      hwCanvasView.clearStrokes()
+      isHandwritingCandidatesActive = false
+      isAssociativeCandidatesActive = false
+      hasFadedPendingCommit = false
+      if let s = sessionPtr { zhuo_session_reset(s) }
+      if deckOverlay == .expanded {
+        deckOverlay = .none
+      }
+      refreshHeaderIdle()
+      syncDeckVisibility()
+      syncDynamicKeyLabels()
+    } else {
+      handleDirectSymbol("。")
+    }
+  }
+
+  private func handleHandwritingSpaceTap() {
+    if spacePanDidMove {
+      spacePanDidMove = false
+      return
+    }
+    if isHandwritingCandidatesActive {
+      commitHandwritingCandidate(at: 0)
+    } else {
+      isAssociativeCandidatesActive = false
+      textDocumentProxy.insertText(" ")
+      refreshHeaderIdle()
+      syncDynamicKeyLabels()
+    }
+  }
+
+  private func handleHandwritingConfirmTap() {
+    if isHandwritingCandidatesActive {
+      commitHandwritingCandidate(at: 0)
+    } else {
+      isAssociativeCandidatesActive = false
+      textDocumentProxy.insertText("\n")
+      refreshHeaderIdle()
+      syncDynamicKeyLabels()
+    }
+  }
+
   private func handleDirectSymbol(_ sym: String) {
+    if isHandwritingCandidatesActive {
+      commitHandwritingCandidate(at: 0)
+    } else if isAssociativeCandidatesActive {
+      isAssociativeCandidatesActive = false
+    }
     if isComposing, let s = sessionPtr {
       // Commit highlighted candidate first, then append symbol
       var res = ZhuoKeyResult()
@@ -3128,20 +3613,27 @@ final class KeyboardViewController: UIInputViewController {
     let hudBadge = res.hud_badge != nil ? String(cString: res.hud_badge) : ""
     let composingNow = !preedit.isEmpty
     isComposing = composingNow
+    let showCandidates = composingNow || res.candidate_count > 0
 
     if !composingNow {
       preeditContainer.isHidden = true
       preeditLabel.text = nil
-      if deckOverlay == .expanded {
-        deckOverlay = .none
-      }
       activeT9Syllable = nil
-      refreshHeaderIdle()
     } else {
       let displayPreedit = formatPreeditDisplay(preedit, caretUtf16: Int(res.preedit_caret_utf16))
       preeditLabel.text = hudBadge.isEmpty ? displayPreedit : "\(displayPreedit)  ·  \(hudBadge)"
       preeditContainer.isHidden = false
+    }
+
+    if showCandidates {
       renderCandidates(res)
+    } else {
+      isHandwritingCandidatesActive = false
+      isAssociativeCandidatesActive = false
+      if deckOverlay == .expanded {
+        deckOverlay = .none
+      }
+      refreshHeaderIdle()
     }
 
     updateKeyboardHeight()
@@ -3206,6 +3698,22 @@ final class KeyboardViewController: UIInputViewController {
       if let s = sessionPtr {
         zhuo_session_set_t9(s, isT9Mode)
       }
+      let hwCandidates: [URL?] = [
+        ZhuoSharedPaths.sharedHandwritingModelURL(),
+        ZhuoSharedPaths.containingAppHandwritingURL(),
+        Bundle.main.url(forResource: "handwriting", withExtension: "zhand"),
+      ]
+      for cand in hwCandidates {
+        if let url = cand, ZhuoSharedPaths.isValidHandwritingModel(at: url) {
+          let loaded = url.path.withCString { cPath in
+            zhuo_engine_load_handwriting_model(eng, cPath)
+          }
+          if loaded {
+            hasHandwritingModel = true
+            break
+          }
+        }
+      }
       syncConfigAndPhrases()
     }
   }
@@ -3227,15 +3735,29 @@ final class KeyboardViewController: UIInputViewController {
         if let popup = obj["enable_key_popup"] as? Bool {
           enableKeyPopup = popup
         }
-        if !userToggledLayout, let layout = obj["default_layout"] as? String {
-          isT9Mode = (layout == "t9")
-          preferredChineseIsT9 = isT9Mode
-          UserDefaults.standard.set(preferredChineseIsT9, forKey: Self.layoutPrefKey)
+        if let sw = obj["handwriting_stroke_width"] as? Double {
+          handwritingStrokeWidth = CGFloat(min(max(sw, 3.0), 9.0))
+          hwCanvasView.baseStrokeWidth = handwritingStrokeWidth
+        }
+        if let autoMs = obj["handwriting_auto_commit_ms"] as? Int {
+          handwritingAutoCommitMs = max(0, min(autoMs, 2000))
+        }
+        if let ink = obj["handwriting_ink_color"] as? String {
+          handwritingInkColorName = ink
+          hwCanvasView.inkColor = resolvedHandwritingInkColor()
+        }
+        if !userToggledLayout, let layoutStr = obj["default_layout"] as? String,
+           let parsed = PrimaryKeyboardLayout(rawValue: layoutStr) {
+          primaryLayout = parsed
+          preferredChineseLayout = parsed
+          UserDefaults.standard.set(parsed.rawValue, forKey: Self.layoutPrefKey)
           if let s = sessionPtr {
             zhuo_session_set_t9(s, isT9Mode)
           }
           syncDeckVisibility()
+          refreshHeaderIdle()
           renderT9LeftRail()
+          renderHandwritingLeftRail()
           syncDynamicKeyLabels()
         }
       }

@@ -36,16 +36,23 @@ export struct CandidateBarComponent {
               ForEach(
                 this.candidates,
                 (item: CandidateItemModel) => {
-                  Text(`${item.index + 1}. ${item.text}`)
-                    .fontSize(16)
-                    .fontWeight(item.index === this.highlightedIndex ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(item.index === this.highlightedIndex ? ImeTheme.TEXT_ON_ACCENT : ImeTheme.TEXT_PRIMARY)
-                    .backgroundColor(item.index === this.highlightedIndex ? ImeTheme.ACCENT_BLUE : ImeTheme.TRANSPARENT)
-                    .borderRadius(6)
-                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                    .onClick((): void => {
-                      this.onSelectCandidate(item.index);
-                    })
+                  Row({ space: 4 }) {
+                    Text(`${item.index + 1}. ${item.text}`)
+                      .fontSize(16)
+                      .fontWeight(item.index === this.highlightedIndex ? FontWeight.Bold : FontWeight.Normal)
+                      .fontColor(item.index === this.highlightedIndex ? ImeTheme.TEXT_ON_ACCENT : ImeTheme.TEXT_PRIMARY)
+                    if (item.comment.length > 0) {
+                      Text(item.comment)
+                        .fontSize(11)
+                        .fontColor(item.index === this.highlightedIndex ? ImeTheme.TEXT_ON_ACCENT : ImeTheme.TEXT_SECONDARY)
+                    }
+                  }
+                  .backgroundColor(item.index === this.highlightedIndex ? ImeTheme.ACCENT_BLUE : ImeTheme.TRANSPARENT)
+                  .borderRadius(6)
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .onClick((): void => {
+                    this.onSelectCandidate(item.index);
+                  })
                 },
                 (item: CandidateItemModel): string => `${item.index}_${item.text}`
               )

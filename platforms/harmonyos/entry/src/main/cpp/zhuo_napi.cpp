@@ -189,6 +189,89 @@ napi_value DestroyEngine(napi_env env, napi_callback_info) {
     return undef;
 }
 
+napi_value LoadHandwritingModel(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    bool ok = false;
+    if (g_engine && argc >= 1) {
+        std::string model_path = GetStringArg(env, args[0]);
+        ok = zhuo_engine_load_handwriting_model(g_engine, model_path.c_str());
+    }
+    napi_value ret = nullptr;
+    napi_get_boolean(env, ok, &ret);
+    return ret;
+}
+
+napi_value RecognizeHandwriting(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    ZhuoKeyResult res{};
+    if (g_session && argc >= 2) {
+        uint32_t xy_len = 0;
+        uint32_t strokes_len = 0;
+        napi_get_array_length(env, args[0], &xy_len);
+        napi_get_array_length(env, args[1], &strokes_len);
+        if (xy_len > 0 && strokes_len > 0) {
+            std::vector<float> xy(xy_len);
+            std::vector<uint32_t> lens(strokes_len);
+            for (uint32_t i = 0; i < xy_len; ++i) {
+                napi_value elem = nullptr;
+                double val = 0.0;
+                napi_get_element(env, args[0], i, &elem);
+                napi_get_value_double(env, elem, &val);
+                xy[i] = static_cast<float>(val);
+            }
+            for (uint32_t i = 0; i < strokes_len; ++i) {
+                napi_value elem = nullptr;
+                uint32_t val = 0;
+                napi_get_element(env, args[1], i, &elem);
+                napi_get_value_uint32(env, elem, &val);
+                lens[i] = val;
+            }
+            zhuo_session_recognize_handwriting(g_session, xy.data(), lens.data(), strokes_len, &res);
+        } else {
+            zhuo_session_recognize_handwriting(g_session, nullptr, nullptr, 0, &res);
+        }
+    }
+    return CreateResultObject(env, res);
+}
+
+napi_value CommitHandwritingCandidate(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    ZhuoKeyResult res{};
+    if (g_session && argc >= 1) {
+        uint32_t idx = 0;
+        napi_get_value_uint32(env, args[0], &idx);
+        zhuo_session_commit_handwriting_candidate(g_session, idx, &res);
+    }
+    return CreateResultObject(env, res);
+}
+
+napi_value PredictNext(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    ZhuoKeyResult res{};
+    if (g_session && argc >= 1) {
+        std::string ctx = GetStringArg(env, args[0]);
+        zhuo_session_predict_next(g_session, ctx.c_str(), &res);
+    }
+    return CreateResultObject(env, res);
+}
+
+napi_value ResetSession(napi_env env, napi_callback_info) {
+    if (g_session) {
+        zhuo_session_reset(g_session);
+    }
+    napi_value undef = nullptr;
+    napi_get_undefined(env, &undef);
+    return undef;
+}
+
 } // namespace
 
 EXTERN_C_START
@@ -201,6 +284,11 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"toggleInputMode", nullptr, ToggleInputMode, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setT9Mode", nullptr, SetT9Mode, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"destroyEngine", nullptr, DestroyEngine, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"loadHandwritingModel", nullptr, LoadHandwritingModel, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"recognizeHandwriting", nullptr, RecognizeHandwriting, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"commitHandwritingCandidate", nullptr, CommitHandwritingCandidate, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"predictNext", nullptr, PredictNext, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"resetSession", nullptr, ResetSession, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

@@ -1,0 +1,15 @@
+[package]
+name = "zhuo-handwriting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+crc32fast.workspace = true
+memmap2.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zhuo-dict = { path = "../zhuo-dict" }
+zhuo-pinyin = { path = "../zhuo-pinyin" }

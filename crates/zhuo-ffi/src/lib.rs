@@ -733,6 +733,120 @@ pub unsafe extern "C" fn zhuo_session_filter_t9_syllable(
     .unwrap_or(false)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_load_handwriting_model(
+    engine: *mut ZhuoEngine,
+    model_path: *const c_char,
+) -> bool {
+    catch_unwind(|| {
+        if engine.is_null() {
+            return false;
+        }
+        let Some(path) = cstr_to_str(model_path) else {
+            return false;
+        };
+        (&*engine).core.load_handwriting_model(path).is_ok()
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_has_handwriting_model(engine: *const ZhuoEngine) -> bool {
+    catch_unwind(|| {
+        if engine.is_null() {
+            return false;
+        }
+        (&*engine).core.has_handwriting_model()
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_recognize_handwriting(
+    session: *mut ZhuoSession,
+    xy_points: *const f32,
+    stroke_lengths: *const u32,
+    stroke_count: u32,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        if stroke_count == 0 {
+            let outcome = sess.inner.recognize_handwriting(&[]);
+            sess.fill_result(outcome, &mut *out_result);
+            return true;
+        }
+        if xy_points.is_null() || stroke_lengths.is_null() {
+            return false;
+        }
+        let sc = (stroke_count as usize).min(256);
+        let lengths = std::slice::from_raw_parts(stroke_lengths, sc);
+        let total_pts: usize = lengths.iter().map(|&l| l as usize).sum();
+        if total_pts == 0 || total_pts > 100_000 {
+            let outcome = sess.inner.recognize_handwriting(&[]);
+            sess.fill_result(outcome, &mut *out_result);
+            return true;
+        }
+        let coords = std::slice::from_raw_parts(xy_points, total_pts * 2);
+        let mut strokes: Vec<Vec<(f32, f32)>> = Vec::with_capacity(sc);
+        let mut offset = 0usize;
+        for &len in lengths {
+            let n = len as usize;
+            let mut pts = Vec::with_capacity(n);
+            for k in 0..n {
+                let idx = (offset + k) * 2;
+                pts.push((coords[idx], coords[idx + 1]));
+            }
+            offset += n;
+            strokes.push(pts);
+        }
+        let outcome = sess.inner.recognize_handwriting(&strokes);
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_commit_handwriting_candidate(
+    session: *mut ZhuoSession,
+    global_index: u32,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let outcome = sess.inner.commit_handwriting_candidate(global_index as usize);
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zhuo_session_predict_next(
+    session: *mut ZhuoSession,
+    context_text: *const c_char,
+    out_result: *mut ZhuoKeyResult,
+) -> bool {
+    catch_unwind(|| {
+        if session.is_null() || out_result.is_null() {
+            return false;
+        }
+        let sess = &mut *session;
+        let ctx = cstr_to_str(context_text).unwrap_or("");
+        let outcome = sess.inner.predict_next(ctx);
+        sess.fill_result(outcome, &mut *out_result);
+        true
+    })
+    .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1128,6 +1242,76 @@ mod tests {
 
             zhuo_session_reset(sess);
             assert!(zhuo_session_deactivate(sess).is_null());
+
+            zhuo_session_free(sess);
+            zhuo_engine_free(eng);
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn handwriting_ffi_lifecycle_recognition_and_associative_commit() {
+        let tmp_dir = std::env::temp_dir().join(format!("zhuo_ffi_hw_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let dict_path = tmp_dir.join("test.zdict");
+        let mut b = DictBuilder::new();
+        b.add_entries(parse_tsv_entries(include_str!(
+            "../../../data/seed/seed_chars_words.tsv"
+        )));
+        b.add_bigrams(zhuo_dict::parse_bigrams("十\t分\t900\n十\t月\t800\n"));
+        b.write_to_file(&dict_path).unwrap();
+
+        let hw_path = tmp_dir.join("handwriting.zhand");
+        let mut hb = zhuo_handwriting::HandwritingBuilder::new();
+        hb.add_templates(zhuo_handwriting::parse_makemeahanzi_jsonl(include_str!(
+            "../../../data/seed/handwriting_seed.jsonl"
+        )));
+        hb.load_rime_8105("十\tshi\t50000\n");
+        hb.load_bigrams_tsv("十\t分\t900\n十\t月\t800\n");
+        hb.write_to_file(&hw_path).unwrap();
+
+        let c_dict = CString::new(dict_path.to_str().unwrap()).unwrap();
+        let c_dir = CString::new(tmp_dir.to_str().unwrap()).unwrap();
+
+        unsafe {
+            assert!(!zhuo_engine_load_handwriting_model(ptr::null_mut(), ptr::null()));
+            assert!(!zhuo_engine_has_handwriting_model(ptr::null()));
+
+            let eng = zhuo_engine_new(c_dict.as_ptr(), c_dir.as_ptr());
+            assert!(!eng.is_null());
+            // Auto-loaded from sibling handwriting.zhand
+            assert!(zhuo_engine_has_handwriting_model(eng));
+
+            let sess = zhuo_session_new(eng);
+            let mut res = ZhuoKeyResult::default();
+            let xy: [f32; 8] = [10.0, 52.0, 90.0, 47.0, 50.0, 10.0, 50.0, 90.0];
+            let lens: [u32; 2] = [2, 2];
+            assert!(zhuo_session_recognize_handwriting(
+                sess,
+                xy.as_ptr(),
+                lens.as_ptr(),
+                2,
+                &mut res
+            ));
+            assert!(res.candidate_count >= 1);
+            let first_text = CStr::from_ptr((*res.candidates).text).to_str().unwrap();
+            let first_comment = CStr::from_ptr((*res.candidates).comment).to_str().unwrap();
+            assert_eq!(first_text, "十");
+            assert_eq!(first_comment, "shi");
+            assert_eq!(CStr::from_ptr(res.preedit_text).to_str().unwrap(), "");
+
+            assert!(zhuo_session_commit_handwriting_candidate(sess, 0, &mut res));
+            assert!(res.has_commit);
+            assert_eq!(CStr::from_ptr(res.commit_text).to_str().unwrap(), "十");
+            assert!(res.candidate_count >= 1);
+            let assoc_first = CStr::from_ptr((*res.candidates).text).to_str().unwrap();
+            assert!(assoc_first == "分" || assoc_first == "月");
+
+            let c_ctx = CString::new("十").unwrap();
+            assert!(zhuo_session_predict_next(sess, c_ctx.as_ptr(), &mut res));
+            assert!(res.candidate_count >= 1);
 
             zhuo_session_free(sess);
             zhuo_engine_free(eng);

@@ -11,19 +11,35 @@ const CHUNK_BYTES: number = 256 * 1024;
 
 export class DictionaryRepository {
   public static async prepareSystemDict(context: common.Context): Promise<string> {
+    return DictionaryRepository.prepareRawAsset(context, ImeConstants.DICT_FILENAME, DICT_META_FILENAME);
+  }
+
+  public static async prepareHandwritingModel(context: common.Context): Promise<string> {
+    return DictionaryRepository.prepareRawAsset(
+      context,
+      ImeConstants.HANDWRITING_FILENAME,
+      'handwriting.zhand.meta'
+    );
+  }
+
+  private static async prepareRawAsset(
+    context: common.Context,
+    filename: string,
+    metaFilename: string
+  ): Promise<string> {
     const filesDir: string = context.filesDir;
-    const targetPath: string = `${filesDir}/${ImeConstants.DICT_FILENAME}`;
+    const targetPath: string = `${filesDir}/${filename}`;
     const tmpPath: string = `${targetPath}.tmp`;
-    const metaPath: string = `${filesDir}/${DICT_META_FILENAME}`;
+    const metaPath: string = `${filesDir}/${metaFilename}`;
 
     const mgr: resourceManager.ResourceManager = context.resourceManager;
     let rawFd: resourceManager.RawFileDescriptor | undefined = undefined;
 
     try {
-      rawFd = await mgr.getRawFd(ImeConstants.DICT_FILENAME);
+      rawFd = await mgr.getRawFd(filename);
       const expectedMeta: string = `${rawFd.length}:${DICT_SCHEMA_VERSION}`;
       if (DictionaryRepository.isValidProvisioned(targetPath, metaPath, rawFd.length, expectedMeta)) {
-        Logger.info(`Dictionary already provisioned (${rawFd.length} bytes)`);
+        Logger.info(`Asset already provisioned (${filename}, ${rawFd.length} bytes)`);
         return targetPath;
       }
 
@@ -56,17 +72,17 @@ export class DictionaryRepository {
 
       await fs.rename(tmpPath, targetPath);
       DictionaryRepository.writeMeta(metaPath, expectedMeta);
-      Logger.info(`Provisioned rawfile dictionary to ${targetPath} (${rawFd.length} bytes)`);
+      Logger.info(`Provisioned rawfile asset to ${targetPath} (${rawFd.length} bytes)`);
       return targetPath;
     } catch (err) {
       const bizErr: BusinessError = err as BusinessError;
-      Logger.error(`Dictionary provisioning failed (${bizErr.code}): ${bizErr.message}`);
+      Logger.error(`Asset provisioning failed (${filename}, ${bizErr.code}): ${bizErr.message}`);
       DictionaryRepository.removeQuietly(tmpPath);
-      throw new Error(`Failed to provision ${ImeConstants.DICT_FILENAME}: ${bizErr.message}`);
+      throw new Error(`Failed to provision ${filename}: ${bizErr.message}`);
     } finally {
       if (rawFd !== undefined) {
         try {
-          await mgr.closeRawFd(ImeConstants.DICT_FILENAME);
+          await mgr.closeRawFd(filename);
         } catch (closeErr) {
           const bizClose: BusinessError = closeErr as BusinessError;
           Logger.warn(`closeRawFd warning (${bizClose.code}): ${bizClose.message}`);

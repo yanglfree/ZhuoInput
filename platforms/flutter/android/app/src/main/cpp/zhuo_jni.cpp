@@ -3,6 +3,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "zhuo_ffi.h"
 
@@ -299,6 +300,80 @@ Java_com_youdroid_inputmethod_zhuo_ime_ZhuoNativeBridge_nativeReloadCustomPhrase
     if (!g_engine) return JNI_FALSE;
     std::string t = FromJString(env, tsv);
     return zhuo_engine_reload_custom_phrases(g_engine, t.c_str()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_youdroid_inputmethod_zhuo_ime_ZhuoNativeBridge_nativeLoadHandwritingModel(
+    JNIEnv* env, jobject, jstring modelPath) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_engine) return JNI_FALSE;
+    std::string p = FromJString(env, modelPath);
+    return zhuo_engine_load_handwriting_model(g_engine, p.c_str()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_youdroid_inputmethod_zhuo_ime_ZhuoNativeBridge_nativeHasHandwritingModel(
+    JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_engine) return JNI_FALSE;
+    return zhuo_engine_has_handwriting_model(g_engine) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_youdroid_inputmethod_zhuo_ime_ZhuoNativeBridge_nativeRecognizeHandwriting(
+    JNIEnv* env, jobject, jfloatArray xyPoints, jintArray strokeLengths) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ZhuoKeyResult res{};
+    if (!g_session) {
+        return ResultToJson(env, res);
+    }
+    if (!xyPoints || !strokeLengths) {
+        zhuo_session_recognize_handwriting(g_session, nullptr, nullptr, 0, &res);
+        return ResultToJson(env, res);
+    }
+    const jsize sc = env->GetArrayLength(strokeLengths);
+    const jsize xyLen = env->GetArrayLength(xyPoints);
+    if (sc <= 0 || xyLen <= 0) {
+        zhuo_session_recognize_handwriting(g_session, nullptr, nullptr, 0, &res);
+        return ResultToJson(env, res);
+    }
+    jfloat* xyRaw = env->GetFloatArrayElements(xyPoints, nullptr);
+    jint* lenRaw = env->GetIntArrayElements(strokeLengths, nullptr);
+    if (xyRaw && lenRaw) {
+        std::vector<uint32_t> uLens(static_cast<size_t>(sc));
+        for (jsize i = 0; i < sc; ++i) {
+            uLens[static_cast<size_t>(i)] = lenRaw[i] > 0 ? static_cast<uint32_t>(lenRaw[i]) : 0u;
+        }
+        zhuo_session_recognize_handwriting(
+            g_session, xyRaw, uLens.data(), static_cast<uint32_t>(sc), &res);
+    }
+    if (xyRaw) env->ReleaseFloatArrayElements(xyPoints, xyRaw, JNI_ABORT);
+    if (lenRaw) env->ReleaseIntArrayElements(strokeLengths, lenRaw, JNI_ABORT);
+    return ResultToJson(env, res);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_youdroid_inputmethod_zhuo_ime_ZhuoNativeBridge_nativeCommitHandwritingCandidate(
+    JNIEnv* env, jobject, jint globalIndex) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ZhuoKeyResult res{};
+    if (g_session && globalIndex >= 0) {
+        zhuo_session_commit_handwriting_candidate(
+            g_session, static_cast<uint32_t>(globalIndex), &res);
+    }
+    return ResultToJson(env, res);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_youdroid_inputmethod_zhuo_ime_ZhuoNativeBridge_nativePredictNext(
+    JNIEnv* env, jobject, jstring contextText) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ZhuoKeyResult res{};
+    if (g_session) {
+        std::string ctx = FromJString(env, contextText);
+        zhuo_session_predict_next(g_session, ctx.c_str(), &res);
+    }
+    return ResultToJson(env, res);
 }
 
 }  // extern "C"

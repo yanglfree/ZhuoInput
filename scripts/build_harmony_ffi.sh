@@ -46,6 +46,7 @@ echo "[harmony-ffi] Building release libzhuo_ffi.a for $OHOS_TARGET..."
 LIB_SRC="$ROOT_DIR/target/$OHOS_TARGET/release/libzhuo_ffi.a"
 HDR_SRC="$ROOT_DIR/crates/zhuo-ffi/include/zhuo_ffi.h"
 DICT_SRC="$ROOT_DIR/data/compiled/system.zdict"
+HW_SRC="$ROOT_DIR/data/compiled/handwriting.zhand"
 
 if [[ ! -f "$DICT_SRC" ]]; then
   echo "[harmony-ffi] ERROR: Missing compiled dictionary $DICT_SRC" >&2
@@ -55,11 +56,15 @@ fi
 LIBS_DST="$ROOT_DIR/platforms/harmonyos/entry/src/main/cpp/libs/arm64-v8a"
 HDR_DST="$ROOT_DIR/platforms/harmonyos/entry/src/main/cpp/zhuo_ffi.h"
 RAW_DST="$ROOT_DIR/platforms/harmonyos/entry/src/main/resources/rawfile/system.zdict"
+HW_DST="$ROOT_DIR/platforms/harmonyos/entry/src/main/resources/rawfile/handwriting.zhand"
 
 mkdir -p "$LIBS_DST" "$(dirname "$RAW_DST")"
 cp "$LIB_SRC" "$LIBS_DST/libzhuo_ffi.a"
 cp "$HDR_SRC" "$HDR_DST"
 cp "$DICT_SRC" "$RAW_DST"
+if [[ -f "$HW_SRC" ]]; then
+  cp "$HW_SRC" "$HW_DST"
+fi
 
 ls -lh "$LIBS_DST/libzhuo_ffi.a" "$HDR_DST" "$RAW_DST"
 echo "[harmony-ffi] DONE"

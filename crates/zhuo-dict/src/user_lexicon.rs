@@ -302,6 +302,38 @@ impl UserLexicon {
         });
     }
 
+    pub fn record_bigram_only(&mut self, prev: &str, curr: &str, ts_ms: u64) {
+        if prev.is_empty() || curr.is_empty() {
+            return;
+        }
+        self.apply_commit_bigram(prev.to_string(), curr.to_string(), ts_ms);
+        let _ = self.append_wal(&WalOp::CommitBigram {
+            prev: prev.to_string(),
+            curr: curr.to_string(),
+            ts_ms,
+        });
+        let _ = self.maybe_compact();
+    }
+
+    pub fn predict_next_words(&self, prev: &str, limit: usize) -> Vec<String> {
+        if prev.is_empty() || limit == 0 || self.bigrams.is_empty() {
+            return Vec::new();
+        }
+        let mut hits: Vec<(&str, u32, u64)> = self
+            .bigrams
+            .iter()
+            .filter_map(|((p, curr), &(count, ts_ms))| {
+                if p == prev && !curr.is_empty() && !self.suppressed.contains(curr) {
+                    Some((curr.as_str(), count, ts_ms))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        hits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(b.0)));
+        hits.into_iter().take(limit).map(|(w, _, _)| w.to_string()).collect()
+    }
+
     /// Merge imported entries (Sogou/Rime/dict files) into the user lexicon.
     ///
     /// Imports are a *vocabulary prior*, not usage: they keep the strongest weight seen (so

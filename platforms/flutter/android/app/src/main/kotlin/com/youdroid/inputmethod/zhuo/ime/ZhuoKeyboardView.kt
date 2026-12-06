@@ -24,17 +24,35 @@ class ZhuoKeyboardView(context: Context) : LinearLayout(context) {
     var onPeekCandidates: (() -> List<AndroidCandidateItem>)? = null
     var onToggleMode: (() -> Unit)? = null
     var onToggleCharset: (() -> Unit)? = null
-    var onToggleLayout: (() -> Unit)? = null
+    var onToggleLayout: ((String) -> Unit)? = null
     var onFilterT9Syllable: ((String) -> Unit)? = null
     var onDirectCommit: ((String) -> Unit)? = null
     var onHideRequested: (() -> Unit)? = null
+    var onHandwritingStrokes: ((List<List<HandwritingCanvasView.PointF2>>) -> Unit)? = null
+    var onHandwritingCommitAt: ((Int) -> Unit)? = null
+    var onHandwritingReset: (() -> Unit)? = null
 
-    private var isT9Mode = false
+    private var layoutMode = "qwerty" // "qwerty" | "t9" | "handwriting"
     private var showSymbols = false
     private var showExpanded = false
     private var isShifted = false
     private var isChineseMode = true
     private var isTraditional = false
+    private var hasHandwritingCandidates = false
+    private var hasAssociativeCandidates = false
+    private var hasFadedPendingCommit = false
+    private var hwAutoCommitMs = 950L
+    private var hwStrokeWidthDp = 5f
+    private var hwInkColorName = "theme"
+    private var hwClearButton: Button? = null
+    private var hwConfirmButton: Button? = null
+    private val hwFadeRunnable = Runnable {
+        if (hwCanvas.hasVisibleStrokes()) {
+            hasFadedPendingCommit = hasHandwritingCandidates
+            hwCanvas.clearStrokes()
+            syncHandwritingButtons()
+        }
+    }
 
     private var bgColor = Color.parseColor("#D6DAE2")
     private var barBgColor = Color.parseColor("#ECEFF4")
@@ -48,6 +66,8 @@ class ZhuoKeyboardView(context: Context) : LinearLayout(context) {
     private val deckContainer = FrameLayout(context)
     private val qwertyView: LinearLayout
     private val t9View: LinearLayout
+    private val handwritingView: LinearLayout
+    private val hwCanvas = HandwritingCanvasView(context)
     private val t9SyllableColumn = LinearLayout(context)
     private val symbolsView: LinearLayout
     private val expandedGrid = GridLayout(context)
@@ -81,6 +101,7 @@ class ZhuoKeyboardView(context: Context) : LinearLayout(context) {
 
         qwertyView = buildQwertyDeck()
         t9View = buildT9Deck()
+        handwritingView = buildHandwritingDeck()
         symbolsView = buildSymbolsDeck()
 
         expandedGrid.columnCount = 4
@@ -88,6 +109,7 @@ class ZhuoKeyboardView(context: Context) : LinearLayout(context) {
 
         deckContainer.addView(qwertyView)
         deckContainer.addView(t9View)
+        deckContainer.addView(handwritingView)
         deckContainer.addView(symbolsView)
         deckContainer.addView(expandedScroll)
         addView(deckContainer, LayoutParams(LayoutParams.MATCH_PARENT, dp(208)))
@@ -133,18 +155,54 @@ class ZhuoKeyboardView(context: Context) : LinearLayout(context) {
         }
         setBackgroundColor(bgColor)
         preeditLabel.setTextColor(accentColor)
+        applyHandwritingCanvasStyle()
     }
 
-    fun setLayoutT9(enabled: Boolean) {
-        isT9Mode = enabled
+    fun applyHandwritingConfig(strokeWidthDp: Float, autoCommitMs: Long, inkColorName: String) {
+        hwStrokeWidthDp = strokeWidthDp.coerceIn(3f, 9f)
+        hwAutoCommitMs = autoCommitMs.coerceIn(0L, 2000L)
+        hwInkColorName = inkColorName
+        applyHandwritingCanvasStyle()
+    }
+
+    private fun applyHandwritingCanvasStyle() {
+        val ink = when (hwInkColorName) {
+            "ink" -> if (Color.luminance(bgColor) < 0.4f) Color.WHITE else Color.parseColor("#111827")
+            "blue" -> accentColor
+            "crimson" -> Color.parseColor("#DC2626")
+            else -> textPrimary
+        }
+        hwCanvas.background = roundedBg(keyBgColor, 10)
+        hwCanvas.applyStyle(ink, hwStrokeWidthDp, textPrimary)
+    }
+
+    fun setLayoutMode(mode: String) {
+        layoutMode = mode
         showSymbols = false
         showExpanded = false
+        removeCallbacks(hwFadeRunnable)
+        hwCanvas.clearStrokes()
+        hasHandwritingCandidates = false
+        hasAssociativeCandidates = false
+        hasFadedPendingCommit = false
+        syncHandwritingButtons()
+        renderToolbar()
         syncDeckVisibility()
+    }
+
+    fun setHandwritingModelReady(ready: Boolean) {
+        hwCanvas.placeholderText = if (ready) "手写区 · 支持连笔/叠写" else "未加载手写字库"
     }
 
     fun clearCandidates() {
         preeditLabel.visibility = View.GONE
         showExpanded = false
+        hasHandwritingCandidates = false
+        hasAssociativeCandidates = false
+        hasFadedPendingCommit = false
+        removeCallbacks(hwFadeRunnable)
+        hwCanvas.clearStrokes()
+        syncHandwritingButtons()
         renderToolbar()
         syncDeckVisibility()
     }
@@ -152,13 +210,20 @@ class ZhuoKeyboardView(context: Context) : LinearLayout(context) {
     fun updateOutcome(
         outcome: AndroidKeyOutcome,
         t9Syllables: List<String>,
-        activeT9Syllable: String?
+        activeT9Syllable: String?,
+        handwritingMode: Boolean = false,
+        associativeMode: Boolean = false
     ) {
         isChineseMode = outcome.isChineseMode
         isTraditional = outcome.isTraditional
+        hasHandwritingCandidates = handwritingMode && outcome.candidates.isNotEmpty()
+        hasAssociativeCandidates = associativeMode && outcome.candidates.isNotEmpty()
         if (outcome.preeditText.isNotEmpty()) {
             preeditLabel.text = outcome.preeditText
             preeditLabel.visibility = View.VISIBLE
+            renderCandidates(outcome)
+        } else if (outcome.candidates.isNotEmpty()) {
+            preeditLabel.visibility = View.GONE
             renderCandidates(outcome)
         } else {
             preeditLabel.visibility = View.GONE
@@ -166,12 +231,14 @@ class ZhuoKeyboardView(context: Context) : LinearLayout(context) {
             renderToolbar()
         }
         renderT9Syllables(t9Syllables, activeT9Syllable)
+        syncHandwritingButtons()
         syncDeckVisibility()
     }
 
     private fun syncDeckVisibility() {
-        qwertyView.visibility = if (!showSymbols && !showExpanded && !isT9Mode) View.VISIBLE else View.GONE
-        t9View.visibility = if (!showSymbols && !showExpanded && isT9Mode) View.VISIBLE else View.GONE
+        qwertyView.visibility = if (!showSymbols && !showExpanded && layoutMode == "qwerty") View.VISIBLE else View.GONE
+        t9View.visibility = if (!showSymbols && !showExpanded && layoutMode == "t9") View.VISIBLE else View.GONE
+        handwritingView.visibility = if (!showSymbols && !showExpanded && layoutMode == "handwriting") View.VISIBLE else View.GONE
         symbolsView.visibility = if (showSymbols && !showExpanded) View.VISIBLE else View.GONE
         expandedScroll.visibility = if (showExpanded) View.VISIBLE else View.GONE
     }
@@ -180,22 +247,40 @@ class ZhuoKeyboardView(context: Context) : LinearLayout(context) {
         candidateStrip.removeAllViews()
         candidateStrip.addView(chipBtn(if (isChineseMode) "中" else "英") { onToggleMode?.invoke() })
         candidateStrip.addView(chipBtn(if (isTraditional) "繁" else "简") { onToggleCharset?.invoke() })
-        candidateStrip.addView(chipBtn(if (isT9Mode) "26键" else "9键") { onToggleLayout?.invoke() })
+        if (layoutMode != "t9") {
+            candidateStrip.addView(chipBtn("9键") { onToggleLayout?.invoke("t9") })
+        }
+        if (layoutMode != "qwerty") {
+            candidateStrip.addView(chipBtn("26键") { onToggleLayout?.invoke("qwerty") })
+        }
+        if (layoutMode != "handwriting") {
+            candidateStrip.addView(chipBtn("手写") { onToggleLayout?.invoke("handwriting") })
+        }
         candidateStrip.addView(chipBtn("收起") { onHideRequested?.invoke() })
     }
 
     private fun renderCandidates(outcome: AndroidKeyOutcome) {
         candidateStrip.removeAllViews()
         outcome.candidates.forEachIndexed { idx, item ->
+            val display = if (item.comment.isNotEmpty()) "${item.text} ${item.comment}" else item.text
             val btn = Button(context).apply {
-                text = item.text
+                text = display
                 isAllCaps = false
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                 val highlighted = idx == outcome.highlightedIndex
                 setTextColor(if (highlighted) Color.WHITE else textPrimary)
                 background = roundedBg(if (highlighted) accentColor else keyBgColor, 8)
                 setPadding(dp(10), dp(2), dp(10), dp(2))
-                setOnClickListener { onSelectCandidateInPage?.invoke(idx) }
+                setOnClickListener {
+                    if (hasHandwritingCandidates || hasAssociativeCandidates) {
+                        removeCallbacks(hwFadeRunnable)
+                        hwCanvas.clearStrokes()
+                        hasFadedPendingCommit = false
+                        onHandwritingCommitAt?.invoke(idx)
+                    } else {
+                        onSelectCandidateInPage?.invoke(idx)
+                    }
+                }
             }
             candidateStrip.addView(btn, MarginLayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
                 rightMargin = dp(6)
@@ -220,7 +305,14 @@ class ZhuoKeyboardView(context: Context) : LinearLayout(context) {
                 background = roundedBg(keyBgColor, 8)
                 setOnClickListener {
                     showExpanded = false
-                    onSelectCandidateGlobal?.invoke(idx)
+                    if (hasHandwritingCandidates || hasAssociativeCandidates) {
+                        removeCallbacks(hwFadeRunnable)
+                        hwCanvas.clearStrokes()
+                        hasFadedPendingCommit = false
+                        onHandwritingCommitAt?.invoke(idx)
+                    } else {
+                        onSelectCandidateGlobal?.invoke(idx)
+                    }
                 }
                 setOnLongClickListener {
                     showExpanded = false
@@ -364,6 +456,167 @@ class ZhuoKeyboardView(context: Context) : LinearLayout(context) {
         }, LayoutParams(dp(64), 0, 1f))
         root.addView(right, LayoutParams(dp(64), LayoutParams.MATCH_PARENT))
         return root
+    }
+
+    private fun buildHandwritingDeck(): LinearLayout {
+        val root = LinearLayout(context).apply { orientation = HORIZONTAL }
+
+        // Left column: punctuation rail + 符
+        val leftCol = LinearLayout(context).apply { orientation = VERTICAL }
+        val punctList = listOf("，", "。", "？", "！", "、", "：", "…")
+        val railCol = LinearLayout(context).apply { orientation = VERTICAL }
+        for (p in punctList) {
+            railCol.addView(
+                Button(context).apply {
+                    text = p
+                    isAllCaps = false
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(textPrimary)
+                    background = roundedBg(keyBgColor, 6)
+                    setOnClickListener { commitPendingHandwritingThen(p) }
+                },
+                LayoutParams(LayoutParams.MATCH_PARENT, dp(30)).apply { bottomMargin = dp(3) }
+            )
+        }
+        val railScroll = ScrollView(context).apply {
+            background = roundedBg(actionKeyBgColor, 8)
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            addView(railCol)
+        }
+        leftCol.addView(railScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 3f))
+        leftCol.addView(makeKeyButton("符", true, 1f) {
+            showSymbols = true
+            syncDeckVisibility()
+        }.apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                setMargins(dp(2), dp(2), dp(2), dp(2))
+            }
+        })
+        root.addView(leftCol, LayoutParams(dp(50), LayoutParams.MATCH_PARENT))
+
+        // Center column: HandwritingCanvasView + bottom (123 | 空格)
+        val centerCol = LinearLayout(context).apply { orientation = VERTICAL }
+        hwCanvas.background = roundedBg(keyBgColor, 10)
+        hwCanvas.onStrokeBegan = {
+            removeCallbacks(hwFadeRunnable)
+            if (hasFadedPendingCommit && hasHandwritingCandidates) {
+                hasFadedPendingCommit = false
+                hasHandwritingCandidates = false
+                onHandwritingCommitAt?.invoke(0)
+            }
+        }
+        hwCanvas.onStrokesChanged = { strokes ->
+            if (strokes.isNotEmpty()) {
+                onHandwritingStrokes?.invoke(strokes)
+                if (hwAutoCommitMs > 0) {
+                    postDelayed(hwFadeRunnable, hwAutoCommitMs)
+                }
+            }
+            syncHandwritingButtons()
+        }
+        centerCol.addView(hwCanvas, LayoutParams(LayoutParams.MATCH_PARENT, 0, 3f).apply {
+            setMargins(dp(4), dp(2), dp(4), dp(2))
+        })
+
+        val bottomRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+        bottomRow.addView(makeKeyButton("123", true, 1f) {
+            showSymbols = true
+            syncDeckVisibility()
+        })
+        bottomRow.addView(makeKeyButton("空格", false, 2.4f) {
+            if (hasHandwritingCandidates) {
+                removeCallbacks(hwFadeRunnable)
+                hwCanvas.clearStrokes()
+                hasFadedPendingCommit = false
+                onHandwritingCommitAt?.invoke(0)
+            } else {
+                hasAssociativeCandidates = false
+                onMobileKeyTap?.invoke(ZhuoNativeBridge.KEY_SPACE)
+            }
+        })
+        centerCol.addView(bottomRow, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(centerCol, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+
+        // Right column: ⌫ | 重写/。 | 拼音 | 确定/换行
+        val rightCol = LinearLayout(context).apply { orientation = VERTICAL }
+        rightCol.addView(makeKeyButton("⌫", true, 1f) {
+            removeCallbacks(hwFadeRunnable)
+            if (hwCanvas.undoLastStroke()) {
+                if (!hwCanvas.hasVisibleStrokes()) {
+                    hasHandwritingCandidates = false
+                    hasFadedPendingCommit = false
+                    onHandwritingReset?.invoke()
+                    clearCandidates()
+                }
+            } else if (hasHandwritingCandidates && hasFadedPendingCommit) {
+                hasHandwritingCandidates = false
+                hasFadedPendingCommit = false
+                onHandwritingReset?.invoke()
+                clearCandidates()
+            } else {
+                hasAssociativeCandidates = false
+                onMobileKeyTap?.invoke(ZhuoNativeBridge.KEY_BACKSPACE)
+            }
+            syncHandwritingButtons()
+        }.apply {
+            layoutParams = LayoutParams(dp(60), 0, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
+        })
+        val clearBtn = makeKeyButton("。", true, 1f) {
+            removeCallbacks(hwFadeRunnable)
+            if (hwCanvas.hasVisibleStrokes() || hasHandwritingCandidates || hasAssociativeCandidates) {
+                hwCanvas.clearStrokes()
+                hasHandwritingCandidates = false
+                hasAssociativeCandidates = false
+                hasFadedPendingCommit = false
+                onHandwritingReset?.invoke()
+                clearCandidates()
+            } else {
+                onDirectCommit?.invoke("。")
+            }
+            syncHandwritingButtons()
+        }.apply {
+            layoutParams = LayoutParams(dp(60), 0, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
+        }
+        hwClearButton = clearBtn
+        rightCol.addView(clearBtn)
+        rightCol.addView(makeKeyButton("拼音", true, 1f) {
+            onToggleLayout?.invoke("qwerty")
+        }.apply {
+            layoutParams = LayoutParams(dp(60), 0, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
+        })
+        val confirmBtn = makeKeyButton("换行", true, 1f, accent = true) {
+            if (hasHandwritingCandidates) {
+                removeCallbacks(hwFadeRunnable)
+                hwCanvas.clearStrokes()
+                hasFadedPendingCommit = false
+                onHandwritingCommitAt?.invoke(0)
+            } else {
+                hasAssociativeCandidates = false
+                onMobileKeyTap?.invoke(ZhuoNativeBridge.KEY_ENTER)
+            }
+        }.apply {
+            layoutParams = LayoutParams(dp(60), 0, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
+        }
+        hwConfirmButton = confirmBtn
+        rightCol.addView(confirmBtn)
+        root.addView(rightCol, LayoutParams(dp(60), LayoutParams.MATCH_PARENT))
+        return root
+    }
+
+    private fun commitPendingHandwritingThen(sym: String) {
+        removeCallbacks(hwFadeRunnable)
+        if (hasHandwritingCandidates) {
+            hwCanvas.clearStrokes()
+            hasFadedPendingCommit = false
+            onHandwritingCommitAt?.invoke(0)
+        }
+        onDirectCommit?.invoke(sym)
+    }
+
+    private fun syncHandwritingButtons() {
+        val active = hwCanvas.hasVisibleStrokes() || hasHandwritingCandidates
+        hwClearButton?.text = if (active || hasAssociativeCandidates) "重写" else "。"
+        hwConfirmButton?.text = if (hasHandwritingCandidates) "确定" else "换行"
     }
 
     private fun buildSymbolsDeck(): LinearLayout {

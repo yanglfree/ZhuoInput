@@ -5,7 +5,9 @@ use crate::decoder::{Candidate, CandidateSource, LatticeDecoder};
 use crate::keymap::{KeyCode, KeyEvent, KeyEventKind, Modifiers};
 use crate::punctuation::PunctuationState;
 use rustc_hash::FxHashMap;
+use std::path::Path;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use zhuo_handwriting::{HandwritingEngine, HandwritingError, Point, RecognizeOptions};
 
 #[inline]
 fn read_lock<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
@@ -94,6 +96,7 @@ pub struct ZhuoEngineCore {
     pub user_lexicon: Arc<RwLock<UserLexicon>>,
     pub config: Arc<RwLock<EngineConfig>>,
     rejected: RwLock<FxHashMap<String, Vec<RejectedCandidate>>>,
+    handwriting: RwLock<Option<Arc<HandwritingEngine>>>,
 }
 
 impl ZhuoEngineCore {
@@ -107,6 +110,7 @@ impl ZhuoEngineCore {
             user_lexicon: Arc::new(RwLock::new(user_lexicon)),
             config: Arc::new(RwLock::new(config)),
             rejected: RwLock::new(FxHashMap::default()),
+            handwriting: RwLock::new(None),
         }
     }
 
@@ -114,7 +118,7 @@ impl ZhuoEngineCore {
         system_dict_path: P,
         user_dir: P,
     ) -> Result<Self, DictError> {
-        let system_dict = SystemDict::open_mmap(system_dict_path)?;
+        let system_dict = SystemDict::open_mmap(&system_dict_path)?;
         let user_lexicon = UserLexicon::open_or_create(&user_dir)?;
         let config_path = user_dir.as_ref().join("config.json");
         let config = if config_path.exists() {
@@ -125,7 +129,29 @@ impl ZhuoEngineCore {
         } else {
             EngineConfig::default()
         };
-        Ok(Self::new(system_dict, user_lexicon, config))
+        let core = Self::new(system_dict, user_lexicon, config);
+        // Auto-probe `handwriting.zhand` adjacent to system_dict_path or inside user_dir.
+        let mut probe_paths = Vec::with_capacity(2);
+        if let Some(parent) = system_dict_path.as_ref().parent() {
+            probe_paths.push(parent.join("handwriting.zhand"));
+        }
+        probe_paths.push(user_dir.as_ref().join("handwriting.zhand"));
+        for candidate in probe_paths {
+            if candidate.exists() && core.load_handwriting_model(&candidate).is_ok() {
+                break;
+            }
+        }
+        Ok(core)
+    }
+
+    pub fn load_handwriting_model<P: AsRef<Path>>(&self, path: P) -> Result<(), HandwritingError> {
+        let engine = HandwritingEngine::open_mmap(path)?;
+        *write_lock(&self.handwriting) = Some(Arc::new(engine));
+        Ok(())
+    }
+
+    pub fn has_handwriting_model(&self) -> bool {
+        read_lock(&self.handwriting).is_some()
     }
 
     pub fn import_lexicon_file<P: AsRef<std::path::Path>>(
@@ -606,10 +632,198 @@ impl InputSession {
     pub fn suppress_candidate_global(&mut self, abs_idx: usize) -> KeyOutcome {
         if let Some(cand) = self.candidates.get(abs_idx).cloned() {
             write_lock(&self.engine.user_lexicon).suppress_word(&cand.text);
-            self.redecode();
+            if self.raw_input.is_empty() {
+                self.candidates.remove(abs_idx);
+                if self.highlighted >= self.candidates.len() {
+                    self.highlighted = self.candidates.len().saturating_sub(1);
+                }
+            } else {
+                self.redecode();
+            }
             return self.build_outcome(true, None, Some(format!("已删:{}", cand.text)));
         }
         self.build_outcome(false, None, None)
+    }
+
+    pub fn recognize_handwriting(&mut self, strokes: &[Vec<Point>]) -> KeyOutcome {
+        self.raw_input.clear();
+        self.caret = 0;
+        self.locked_segments.clear();
+        self.best_boundaries.clear();
+        self.t9_syllable_filter = None;
+        self.candidates.clear();
+        self.highlighted = 0;
+
+        if strokes.is_empty() {
+            return self.build_outcome(true, None, None);
+        }
+
+        let hw_opt = read_lock(&self.engine.handwriting).clone();
+        let Some(hw) = hw_opt else {
+            return self.build_outcome(false, None, None);
+        };
+
+        let cfg = read_lock(&self.engine.config).clone();
+        let prefer_traditional = cfg.charset == CharsetMode::Traditional;
+        let prev_word = self.last_committed_word.clone();
+        let lex = read_lock(&self.engine.user_lexicon);
+
+        let raw_cands = hw.recognize_with_context(
+            strokes,
+            RecognizeOptions {
+                limit: 32,
+                prefer_traditional,
+                include_ascii: true,
+            },
+            |ch_str| {
+                let Some(prev) = prev_word.as_deref() else {
+                    return 0.0;
+                };
+                let user_hits = lex.predict_next_words(prev, 8);
+                if user_hits.iter().any(|w| w.starts_with(ch_str)) {
+                    return 0.07;
+                }
+                let sys_bonus = self.engine.system_dict.bigram_bonus(prev, ch_str);
+                if sys_bonus > 0 {
+                    (sys_bonus as f32 / 12000.0).min(0.06)
+                } else {
+                    0.0
+                }
+            },
+        );
+
+        let mut seen_texts: Vec<String> = Vec::with_capacity(raw_cands.len());
+        for cand in raw_cands {
+            let display_text = if prefer_traditional {
+                self.engine.system_dict.convert_s2t(&cand.text)
+            } else {
+                cand.text
+            };
+            if lex.is_suppressed(&display_text) || seen_texts.contains(&display_text) {
+                continue;
+            }
+            seen_texts.push(display_text.clone());
+            let comment = if cfg.handwriting_show_pinyin {
+                cand.pinyin
+            } else {
+                String::new()
+            };
+            self.candidates.push(Candidate {
+                text: display_text,
+                comment,
+                consumed_bytes: 0,
+                syllables: Vec::new(),
+                boundaries: Vec::new(),
+                score: (cand.score * 10000.0) as i32,
+                source: CandidateSource::Handwriting,
+                has_typo: false,
+            });
+        }
+        drop(lex);
+
+        self.build_outcome(true, None, None)
+    }
+
+    pub fn commit_handwriting_candidate(&mut self, global_index: usize) -> KeyOutcome {
+        let Some(cand) = self.candidates.get(global_index).cloned() else {
+            return self.build_outcome(false, None, None);
+        };
+        let committed = cand.text;
+        let now_ms = if self.last_ts_ms > 0 {
+            self.last_ts_ms
+        } else {
+            1_764_050_000_000
+        };
+        if let Some(prev) = self.last_committed_word.as_deref() {
+            if let Ok(mut lex) = self.engine.user_lexicon.write() {
+                lex.record_bigram_only(prev, &committed, now_ms);
+            }
+        }
+        self.last_committed_word = Some(committed.clone());
+        self.punct_state.observe_committed(&committed);
+        self.raw_input.clear();
+        self.caret = 0;
+        self.locked_segments.clear();
+        self.best_boundaries.clear();
+        self.t9_syllable_filter = None;
+
+        self.populate_associative_candidates(&committed);
+        self.build_outcome(true, Some(committed), None)
+    }
+
+    pub fn predict_next(&mut self, context_text: &str) -> KeyOutcome {
+        self.raw_input.clear();
+        self.caret = 0;
+        self.locked_segments.clear();
+        self.best_boundaries.clear();
+        self.t9_syllable_filter = None;
+        self.populate_associative_candidates(context_text);
+        self.build_outcome(true, None, None)
+    }
+
+    fn populate_associative_candidates(&mut self, context_text: &str) {
+        self.candidates.clear();
+        self.highlighted = 0;
+        let Some(last_ch) = context_text.chars().last() else {
+            return;
+        };
+        let cfg = read_lock(&self.engine.config).clone();
+        let prefer_traditional = cfg.charset == CharsetMode::Traditional;
+        let lex = read_lock(&self.engine.user_lexicon);
+        let hw_opt = read_lock(&self.engine.handwriting).clone();
+
+        let mut seen: Vec<String> = Vec::with_capacity(24);
+        let mut push_word = |raw_word: &str| -> bool {
+            if seen.len() >= 24 {
+                return true;
+            }
+            let display = if prefer_traditional {
+                self.engine.system_dict.convert_s2t(raw_word)
+            } else {
+                raw_word.to_string()
+            };
+            if display.is_empty() || lex.is_suppressed(&display) || seen.contains(&display) {
+                return false;
+            }
+            seen.push(display.clone());
+            self.candidates.push(Candidate {
+                text: display,
+                comment: String::new(),
+                consumed_bytes: 0,
+                syllables: Vec::new(),
+                boundaries: Vec::new(),
+                score: 0,
+                source: CandidateSource::Handwriting,
+                has_typo: false,
+            });
+            seen.len() >= 24
+        };
+
+        // 1. User learned bigrams for full context or last character
+        for w in lex.predict_next_words(context_text, 8) {
+            if push_word(&w) {
+                break;
+            }
+        }
+        let mut ch_buf = [0u8; 4];
+        let last_str = last_ch.encode_utf8(&mut ch_buf);
+        if context_text != last_str {
+            for w in lex.predict_next_words(last_str, 8) {
+                if push_word(&w) {
+                    break;
+                }
+            }
+        }
+
+        // 2. Precomputed associative continuations in .zhand
+        if let Some(hw) = hw_opt {
+            for w in hw.predict_assoc(last_ch, 16) {
+                if push_word(w) {
+                    break;
+                }
+            }
+        }
+        self.candidates.truncate(24);
     }
 
     pub fn move_caret(&mut self, delta: i32, by_syllable: bool) -> KeyOutcome {

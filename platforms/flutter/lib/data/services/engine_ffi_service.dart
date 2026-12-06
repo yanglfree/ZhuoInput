@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:ui' show Offset;
 
 import 'package:ffi/ffi.dart';
 
@@ -259,6 +260,92 @@ class EngineFfiService {
       if (cSyl != nullptr) {
         calloc.free(cSyl);
       }
+    }
+  }
+
+  bool loadHandwritingModel(String modelPath) {
+    if (!isInitialized || modelPath.isEmpty) return false;
+    final cPath = modelPath.toNativeUtf8();
+    try {
+      return _bindings.engineLoadHandwritingModel(_engine, cPath);
+    } finally {
+      calloc.free(cPath);
+    }
+  }
+
+  bool hasHandwritingModel() {
+    if (!isInitialized) return false;
+    return _bindings.engineHasHandwritingModel(_engine);
+  }
+
+  EngineKeyResponse recognizeHandwriting(List<List<Offset>> strokes) {
+    if (!isInitialized) return EngineKeyResponse.empty();
+    final res = _scratchResult!;
+    final validStrokes = strokes.where((s) => s.isNotEmpty).toList();
+    if (validStrokes.isEmpty) {
+      final ok = _bindings.sessionRecognizeHandwriting(
+        _session,
+        nullptr,
+        nullptr,
+        0,
+        res,
+      );
+      return ok ? _readResult(res.ref) : EngineKeyResponse.empty();
+    }
+
+    final strokeCount = validStrokes.length;
+    var totalPts = 0;
+    for (final s in validStrokes) {
+      totalPts += s.length;
+    }
+
+    final xyPtr = calloc<Float>(totalPts * 2);
+    final lenPtr = calloc<Uint32>(strokeCount);
+    try {
+      var ptOffset = 0;
+      for (var i = 0; i < strokeCount; i++) {
+        final stroke = validStrokes[i];
+        lenPtr[i] = stroke.length;
+        for (final pt in stroke) {
+          xyPtr[ptOffset * 2] = pt.dx;
+          xyPtr[ptOffset * 2 + 1] = pt.dy;
+          ptOffset += 1;
+        }
+      }
+      final ok = _bindings.sessionRecognizeHandwriting(
+        _session,
+        xyPtr,
+        lenPtr,
+        strokeCount,
+        res,
+      );
+      return ok ? _readResult(res.ref) : EngineKeyResponse.empty();
+    } finally {
+      calloc.free(xyPtr);
+      calloc.free(lenPtr);
+    }
+  }
+
+  EngineKeyResponse commitHandwritingCandidate(int globalIndex) {
+    if (!isInitialized || globalIndex < 0) return EngineKeyResponse.empty();
+    final res = _scratchResult!;
+    final ok = _bindings.sessionCommitHandwritingCandidate(
+      _session,
+      globalIndex,
+      res,
+    );
+    return ok ? _readResult(res.ref) : EngineKeyResponse.empty();
+  }
+
+  EngineKeyResponse predictNext(String contextText) {
+    if (!isInitialized) return EngineKeyResponse.empty();
+    final cCtx = contextText.toNativeUtf8();
+    final res = _scratchResult!;
+    try {
+      final ok = _bindings.sessionPredictNext(_session, cCtx, res);
+      return ok ? _readResult(res.ref) : EngineKeyResponse.empty();
+    } finally {
+      calloc.free(cCtx);
     }
   }
 

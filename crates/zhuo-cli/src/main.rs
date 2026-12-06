@@ -14,6 +14,11 @@ use zhuo_dict::{
     parse_scel_bytes, parse_sogou_userdict_words, parse_tsv_entries, DictBuilder, RawWordEntry,
     SystemDict, UserLexicon, DEFAULT_MAX_CHARS, DEFAULT_MIN_CHARS,
 };
+use zhuo_handwriting::{
+    generate_ascii_and_punct_templates, parse_animcjk_jsonl, parse_makemeahanzi_jsonl,
+    HandwritingBuilder, HandwritingEngine, RecognizeOptions, Stroke, FLAG_SIMPLIFIED,
+    FLAG_TRADITIONAL,
+};
 use zhuo_pinyin::{export_shuangpin_layouts, lookup_syllable, SyllableId};
 
 fn main() {
@@ -26,6 +31,8 @@ fn main() {
     match args[0].as_str() {
         "build-dict" => cmd_build_dict(&args[1..]),
         "build-bigrams" => cmd_build_bigrams(&args[1..]),
+        "build-handwriting" => cmd_build_handwriting(&args[1..]),
+        "eval-handwriting" => cmd_eval_handwriting(&args[1..]),
         "import-scel" => cmd_import_scel(&args[1..]),
         "import-sogou-udict" => cmd_import_sogou_udict(&args[1..]),
         "export-shuangpin-json" => cmd_export_shuangpin_json(&args[1..]),
@@ -42,6 +49,8 @@ fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  zhuo-cli build-dict --out <system.zdict> [--rime <file> ...] [--tsv <file> ...] [--corpus-unigrams <file> ...] [--bigrams <file> ...] [--s2t-chars <file> ...] [--s2t-phrases <file> ...]");
     eprintln!("  zhuo-cli build-bigrams --dict <system.zdict> --corpus <file[:weight]> [--corpus <file[:weight]> ...] --out <bigrams.tsv> [--out-unigrams <unigrams.tsv>] [--top <n>] [--min-count <n>]");
+    eprintln!("  zhuo-cli build-handwriting --out <handwriting.zhand> [--makemeahanzi <file>] [--animcjk-hans <file>] [--animcjk-hant <file>] [--dict <system.zdict>] [--rime-8105 <file>] [--opencc-chars <file>] [--bigrams <file>] [--no-ascii]");
+    eprintln!("  zhuo-cli eval-handwriting --model <handwriting.zhand> [--raw <makemeahanzi_graphics.txt>]");
     eprintln!("  zhuo-cli import-scel <input.scel> [--out-tsv <out.tsv>] [--user-lexicon <dir>]");
     eprintln!("  zhuo-cli import-sogou-udict <input.bin> --dict <system.zdict> [--out-tsv <out.tsv>] [--user-lexicon <dir>] [--min-chars <n>] [--max-chars <n>] [--weight <n>]");
     eprintln!("  zhuo-cli export-shuangpin-json [--out <out.json>]");
@@ -2315,4 +2324,347 @@ fn cmd_export_shuangpin_json(args: &[String]) {
     } else {
         println!("{json}");
     }
+}
+
+fn cmd_build_handwriting(args: &[String]) {
+    let mut out_path: Option<PathBuf> = None;
+    let mut makemeahanzi_paths = Vec::new();
+    let mut animcjk_hans_paths = Vec::new();
+    let mut animcjk_hant_paths = Vec::new();
+    let mut dict_path: Option<PathBuf> = None;
+    let mut rime_8105_path: Option<PathBuf> = None;
+    let mut opencc_chars_path: Option<PathBuf> = None;
+    let mut bigrams_paths = Vec::new();
+    let mut include_ascii = true;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" if i + 1 < args.len() => {
+                out_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--makemeahanzi" if i + 1 < args.len() => {
+                makemeahanzi_paths.push(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--animcjk-hans" if i + 1 < args.len() => {
+                animcjk_hans_paths.push(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--animcjk-hant" if i + 1 < args.len() => {
+                animcjk_hant_paths.push(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--dict" if i + 1 < args.len() => {
+                dict_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--rime-8105" if i + 1 < args.len() => {
+                rime_8105_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--opencc-chars" if i + 1 < args.len() => {
+                opencc_chars_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--bigrams" if i + 1 < args.len() => {
+                bigrams_paths.push(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--include-ascii" => {
+                include_ascii = true;
+                i += 1;
+            }
+            "--no-ascii" => {
+                include_ascii = false;
+                i += 1;
+            }
+            other => {
+                eprintln!("Unknown argument for build-handwriting: {other}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let out = out_path.expect("--out is required");
+    let t0 = Instant::now();
+    let mut builder = HandwritingBuilder::new();
+
+    for p in &makemeahanzi_paths {
+        let text = fs::read_to_string(p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+        let parsed = parse_makemeahanzi_jsonl(&text);
+        println!("[build-handwriting] makemeahanzi {} -> {} templates", p.display(), parsed.len());
+        builder.add_templates(parsed);
+    }
+    for p in &animcjk_hans_paths {
+        let text = fs::read_to_string(p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+        let parsed = parse_animcjk_jsonl(&text, FLAG_SIMPLIFIED);
+        println!("[build-handwriting] animcjk-hans {} -> {} templates", p.display(), parsed.len());
+        builder.add_templates(parsed);
+    }
+    for p in &animcjk_hant_paths {
+        let text = fs::read_to_string(p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+        let parsed = parse_animcjk_jsonl(&text, FLAG_TRADITIONAL);
+        println!("[build-handwriting] animcjk-hant {} -> {} templates", p.display(), parsed.len());
+        builder.add_templates(parsed);
+    }
+
+    if include_ascii {
+        let ascii = generate_ascii_and_punct_templates();
+        println!("[build-handwriting] ascii+punct -> {} templates", ascii.len());
+        builder.add_templates(ascii);
+    }
+
+    if let Some(dp) = &dict_path {
+        let dict = SystemDict::open_mmap(dp).unwrap_or_else(|e| panic!("open {}: {e}", dp.display()));
+        builder.load_metadata_from_system_dict(&dict);
+        println!("[build-handwriting] loaded metadata from {} ({} entries)", dp.display(), dict.entry_count());
+    }
+    if let Some(rp) = &rime_8105_path {
+        let text = fs::read_to_string(rp).unwrap_or_else(|e| panic!("read {}: {e}", rp.display()));
+        builder.load_rime_8105(&text);
+        println!("[build-handwriting] loaded 8105 simplified metadata from {}", rp.display());
+    }
+    if let Some(op) = &opencc_chars_path {
+        let text = fs::read_to_string(op).unwrap_or_else(|e| panic!("read {}: {e}", op.display()));
+        builder.load_opencc_s2t_chars(&text);
+        println!("[build-handwriting] loaded OpenCC chars from {}", op.display());
+    }
+    for bp in &bigrams_paths {
+        let text = fs::read_to_string(bp).unwrap_or_else(|e| panic!("read {}: {e}", bp.display()));
+        builder.load_bigrams_tsv(&text);
+        println!("[build-handwriting] loaded bigrams from {}", bp.display());
+    }
+
+    let engine = builder
+        .write_to_file(&out)
+        .unwrap_or_else(|e| panic!("write {}: {e}", out.display()));
+    let size_bytes = fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    println!(
+        "[build-handwriting] wrote {} templates ({:.2} MiB) to {} in {:.2}s",
+        engine.template_count(),
+        size_bytes as f64 / (1024.0 * 1024.0),
+        out.display(),
+        t0.elapsed().as_secs_f64()
+    );
+}
+
+fn eval_lcg_next(state: &mut u64) -> f32 {
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let bits = ((*state >> 32) as u32) as f32 / (u32::MAX as f32);
+    bits * 2.0 - 1.0
+}
+
+fn cmd_eval_handwriting(args: &[String]) {
+    let mut model_path: Option<PathBuf> = None;
+    let mut raw_path: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--model" if i + 1 < args.len() => {
+                model_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--raw" if i + 1 < args.len() => {
+                raw_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            other => {
+                eprintln!("Unknown argument for eval-handwriting: {other}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let mp = model_path.expect("--model is required");
+    let size_bytes = fs::metadata(&mp).map(|m| m.len()).unwrap_or(0);
+    let engine = HandwritingEngine::open_mmap(&mp)
+        .unwrap_or_else(|e| panic!("open {}: {e}", mp.display()));
+    println!(
+        "[eval-handwriting] model={} templates={} size={:.2} MiB",
+        mp.display(),
+        engine.template_count(),
+        size_bytes as f64 / (1024.0 * 1024.0)
+    );
+
+    // Collect canonical test chars from raw dataset if provided, else reconstruct from model records.
+    let mut cjk_samples: Vec<(char, Vec<Stroke>)> = Vec::new();
+    if let Some(rp) = raw_path {
+        let text = fs::read_to_string(&rp).unwrap_or_else(|e| panic!("read {}: {e}", rp.display()));
+        for item in parse_makemeahanzi_jsonl(&text) {
+            if ('\u{4E00}'..='\u{9FFF}').contains(&item.ch) {
+                cjk_samples.push((item.ch, item.strokes));
+            }
+        }
+    } else {
+        let m = engine.model();
+        // Sort by frequency descending to pick the top 1,000 common CJK characters.
+        let mut by_freq: Vec<(i16, usize)> = Vec::new();
+        let mut seen_ch: FxHashSet<char> = FxHashSet::default();
+        for idx in 0..m.template_count() {
+            let rec = m.get_record(idx).unwrap();
+            let Some(ch) = char::from_u32(rec.codepoint) else {
+                continue;
+            };
+            if ('\u{4E00}'..='\u{9FFF}').contains(&ch) && seen_ch.insert(ch) {
+                by_freq.push((rec.freq_q8, idx));
+            }
+        }
+        by_freq.sort_by(|a, b| b.0.cmp(&a.0));
+        for &(_, idx) in by_freq.iter().take(1000) {
+            let rec = m.get_record(idx).unwrap();
+            let ch = char::from_u32(rec.codepoint).unwrap();
+            let mut strokes = Vec::with_capacity(rec.stroke_count as usize);
+            for si in 0..(rec.stroke_count as usize) {
+                let raw = m.get_stroke_bytes(rec.stroke_offset + si as u32);
+                let mut pts = Vec::with_capacity(5);
+                for k in 0..5 {
+                    pts.push((raw[k * 2] as f32, raw[k * 2 + 1] as f32));
+                }
+                strokes.push(pts);
+            }
+            cjk_samples.push((ch, strokes));
+        }
+    }
+    if cjk_samples.len() > 1000 {
+        cjk_samples.truncate(1000);
+    }
+
+    let opts = RecognizeOptions::default();
+    let mut rng: u64 = 0x5A48_554F_4841_4E44;
+    let mut latencies_us: Vec<u128> = Vec::new();
+
+    let run_suite = |name: &str, samples: &[(char, Vec<Stroke>)], latencies: &mut Vec<u128>| {
+        let mut top1 = 0usize;
+        let mut top3 = 0usize;
+        let mut top5 = 0usize;
+        let mut misses: Vec<(char, Vec<String>)> = Vec::new();
+        for (ch, strokes) in samples {
+            let t0 = Instant::now();
+            let cands = engine.recognize(strokes, opts);
+            latencies.push(t0.elapsed().as_micros());
+            let target = ch.to_string();
+            let rank = cands.iter().position(|c| c.text == target);
+            match rank {
+                Some(0) => {
+                    top1 += 1;
+                    top3 += 1;
+                    top5 += 1;
+                }
+                Some(r) if r < 3 => {
+                    top3 += 1;
+                    top5 += 1;
+                }
+                Some(r) if r < 5 => {
+                    top5 += 1;
+                }
+                _ => {
+                    if misses.len() < 8 {
+                        misses.push((*ch, cands.iter().take(5).map(|c| c.text.clone()).collect()));
+                    }
+                }
+            }
+        }
+        let n = samples.len().max(1) as f64;
+        println!(
+            "  [{name:<24}] n={:<4} Top-1={:5.2}%  Top-3={:5.2}%  Top-5={:5.2}%",
+            samples.len(),
+            top1 as f64 * 100.0 / n,
+            top3 as f64 * 100.0 / n,
+            top5 as f64 * 100.0 / n
+        );
+        for (ch, got) in misses {
+            println!("      miss '{ch}' -> got {got:?}");
+        }
+    };
+
+    // Suite 1: Clean canonical
+    run_suite("1. Clean CJK", &cjk_samples, &mut latencies_us);
+
+    // Suite 2: Jittered + aspect-perturbed (simulating finger writing)
+    let jittered: Vec<(char, Vec<Stroke>)> = cjk_samples
+        .iter()
+        .map(|(ch, strokes)| {
+            let sx = 1.0 + 0.14 * eval_lcg_next(&mut rng);
+            let sy = 1.0 + 0.14 * eval_lcg_next(&mut rng);
+            let tx = 8.0 * eval_lcg_next(&mut rng);
+            let ty = 8.0 * eval_lcg_next(&mut rng);
+            let jstrokes = strokes
+                .iter()
+                .map(|s| {
+                    s.iter()
+                        .map(|&(x, y)| {
+                            (
+                                x * sx + tx + 3.5 * eval_lcg_next(&mut rng),
+                                y * sy + ty + 3.5 * eval_lcg_next(&mut rng),
+                            )
+                        })
+                        .collect()
+                })
+                .collect();
+            (*ch, jstrokes)
+        })
+        .collect();
+    run_suite("2. Jittered+Scaled CJK", &jittered, &mut latencies_us);
+
+    // Suite 3: Shuffled/reversed stroke order (倒插笔) on >= 2-stroke chars
+    let shuffled: Vec<(char, Vec<Stroke>)> = cjk_samples
+        .iter()
+        .filter(|(_, s)| s.len() >= 2)
+        .map(|(ch, strokes)| {
+            let mut copy = strokes.clone();
+            if copy.len() == 2 {
+                copy.swap(0, 1);
+            } else {
+                // Deterministic Fisher-Yates shuffle + occasional swap
+                for idx in (1..copy.len()).rev() {
+                    let j = (((rng >> 16) as usize) ^ idx) % (idx + 1);
+                    let _ = eval_lcg_next(&mut rng);
+                    copy.swap(idx, j);
+                }
+            }
+            (*ch, copy)
+        })
+        .collect();
+    run_suite("3. Shuffled Order (倒插笔)", &shuffled, &mut latencies_us);
+
+    // Suite 4: Merged consecutive strokes (连笔) on >= 3-stroke chars
+    let merged: Vec<(char, Vec<Stroke>)> = cjk_samples
+        .iter()
+        .filter(|(_, s)| s.len() >= 3)
+        .map(|(ch, strokes)| {
+            let mut out = Vec::with_capacity(strokes.len() - 1);
+            let merge_at = strokes.len() / 2 - 1;
+            let mut i = 0;
+            while i < strokes.len() {
+                if i == merge_at && i + 1 < strokes.len() {
+                    let mut comb = strokes[i].clone();
+                    comb.extend_from_slice(&strokes[i + 1]);
+                    out.push(comb);
+                    i += 2;
+                } else {
+                    out.push(strokes[i].clone());
+                    i += 1;
+                }
+            }
+            (*ch, out)
+        })
+        .collect();
+    run_suite("4. Merged Strokes (连笔)", &merged, &mut latencies_us);
+
+    // Suite 5: ASCII 0-9, A-Z, a-z
+    let ascii_samples: Vec<(char, Vec<Stroke>)> = generate_ascii_and_punct_templates()
+        .into_iter()
+        .filter(|t| t.ch.is_ascii_alphanumeric())
+        .map(|t| (t.ch, t.strokes))
+        .collect();
+    run_suite("5. ASCII 0-9/A-Z/a-z", &ascii_samples, &mut latencies_us);
+
+    latencies_us.sort_unstable();
+    let p50 = latencies_us[latencies_us.len() / 2] as f64 / 1000.0;
+    let p99 = latencies_us[(latencies_us.len() * 99) / 100] as f64 / 1000.0;
+    println!("[eval-handwriting] latency: P50={p50:.3} ms  P99={p99:.3} ms (samples={})", latencies_us.len());
 }

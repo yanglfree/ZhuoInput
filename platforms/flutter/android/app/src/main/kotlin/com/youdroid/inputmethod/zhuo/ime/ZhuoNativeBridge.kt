@@ -123,6 +123,11 @@ object ZhuoNativeBridge {
     external fun nativeReset()
     external fun nativeSetConfigJson(json: String): Boolean
     external fun nativeReloadCustomPhrases(tsv: String): Boolean
+    external fun nativeLoadHandwritingModel(modelPath: String): Boolean
+    external fun nativeHasHandwritingModel(): Boolean
+    external fun nativeRecognizeHandwriting(xyPoints: FloatArray, strokeLengths: IntArray): String
+    external fun nativeCommitHandwritingCandidate(globalIndex: Int): String
+    external fun nativePredictNext(contextText: String): String
 
     fun parseCandidatesJson(raw: String): List<AndroidCandidateItem> {
         return try {

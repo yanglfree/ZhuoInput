@@ -11,4 +11,5 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 serde_json.workspace = true
 zhuo-core = { path = "../zhuo-core" }
 zhuo-dict = { path = "../zhuo-dict" }
+zhuo-handwriting = { path = "../zhuo-handwriting" }
 zhuo-pinyin = { path = "../zhuo-pinyin" }

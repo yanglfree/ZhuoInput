@@ -167,6 +167,7 @@ dependencies = [
  "serde_json",
  "zhuo-core",
  "zhuo-dict",
+ "zhuo-handwriting",
  "zhuo-pinyin",
 ]
 
@@ -180,6 +181,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "zhuo-dict",
+ "zhuo-handwriting",
  "zhuo-pinyin",
 ]
 
@@ -202,6 +204,21 @@ version = "0.2.1"
 dependencies = [
  "serde_json",
  "zhuo-core",
+ "zhuo-dict",
+ "zhuo-handwriting",
+ "zhuo-pinyin",
+]
+
+[[package]]
+name = "zhuo-handwriting"
+version = "0.2.1"
+dependencies = [
+ "crc32fast",
+ "memmap2",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "thiserror",
  "zhuo-dict",
  "zhuo-pinyin",
 ]

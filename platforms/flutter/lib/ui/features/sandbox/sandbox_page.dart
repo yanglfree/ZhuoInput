@@ -71,6 +71,9 @@ class _SandboxPageState extends State<SandboxPage> {
           vm.onLetterOrDigitTap(ch);
         }
         break;
+      case 'handwriting':
+        vm.setLayoutMode(SoftKeyboardLayout.handwriting);
+        break;
       case 'vmode':
         vm.setLayoutMode(SoftKeyboardLayout.qwerty);
         for (final ch in 'v(12+34)*5'.split('')) {
@@ -293,6 +296,7 @@ class _SandboxPageState extends State<SandboxPage> {
     final chips = <(String, String, String)>[
       ('chip_pinyin', '全拼: 你好', 'sentence'),
       ('chip_t9', '九宫格: 64426', 't9'),
+      ('chip_handwriting', '手写演练', 'handwriting'),
       ('chip_vmode', 'v模式算式', 'vmode'),
       ('chip_macro', '日期宏 rq', 'macro'),
       ('chip_clear', '清空', 'clear'),

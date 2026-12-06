@@ -45,13 +45,32 @@ class KeyboardViewModel extends ChangeNotifier {
   String? _activeT9Syllable;
   String? get activeT9Syllable => _activeT9Syllable;
 
+  final List<List<Offset>> _handwritingStrokes = <List<Offset>>[];
+  List<List<Offset>> get handwritingStrokes =>
+      List<List<Offset>>.unmodifiable(_handwritingStrokes);
+
+  bool _isHandwritingCandidatesActive = false;
+  bool get isHandwritingCandidatesActive => _isHandwritingCandidatesActive;
+
+  bool _isAssociativeActive = false;
+  bool get isAssociativeActive => _isAssociativeActive;
+
+  bool _hasFadedPendingCommit = false;
+  bool get hasFadedPendingCommit => _hasFadedPendingCommit;
+
+  Timer? _handwritingFadeTimer;
+
   String? _hudMessage;
   String? get hudMessage => _hudMessage;
   Timer? _hudTimer;
 
   bool get isReady => _repository.isReady;
+  bool get hasHandwritingModel => _repository.hasHandwritingModel;
   ZhuoMobileConfig get config => _repository.config;
   bool get isComposing => _response.preeditText.isNotEmpty;
+  bool get hasHandwritingOrAssociativeCandidates =>
+      (_isHandwritingCandidatesActive || _isAssociativeActive) &&
+      _response.candidates.isNotEmpty;
 
   void attachEditor(
     TextEditingController controller, {
@@ -75,6 +94,11 @@ class KeyboardViewModel extends ChangeNotifier {
 
   void setLayoutMode(SoftKeyboardLayout next, {bool persistDefault = false}) {
     if (_layoutMode == next && _panelMode == KeyboardPanelMode.letters) return;
+    _cancelHandwritingFadeTimer();
+    _handwritingStrokes.clear();
+    _isHandwritingCandidatesActive = false;
+    _isAssociativeActive = false;
+    _hasFadedPendingCommit = false;
     _layoutMode = next;
     _panelMode = KeyboardPanelMode.letters;
     _activeT9Syllable = null;
@@ -82,6 +106,7 @@ class KeyboardViewModel extends ChangeNotifier {
     _expandedCandidates = const <CandidateItem>[];
     if (_repository.isReady) {
       _repository.setT9Mode(next == SoftKeyboardLayout.t9);
+      _repository.resetSession();
       _response = EngineKeyResponse.empty(
         isChineseMode: _response.isChineseMode,
         isChinesePunct: !config.isEnglishPunct,
@@ -99,6 +124,161 @@ class KeyboardViewModel extends ChangeNotifier {
         ? SoftKeyboardLayout.t9
         : SoftKeyboardLayout.qwerty;
     setLayoutMode(next);
+  }
+
+  // --- Handwriting Pad Interactions (with Sogou-style 叠写 overlay) ---
+
+  void _cancelHandwritingFadeTimer() {
+    _handwritingFadeTimer?.cancel();
+    _handwritingFadeTimer = null;
+  }
+
+  void onHandwritingStrokeStart(Offset pt) {
+    _cancelHandwritingFadeTimer();
+    if (_hasFadedPendingCommit &&
+        _isHandwritingCandidatesActive &&
+        _response.candidates.isNotEmpty &&
+        _repository.isReady) {
+      final res = _repository.commitHandwritingCandidate(0);
+      if (res.commitText != null && res.commitText!.isNotEmpty) {
+        _insertText(res.commitText!);
+      }
+      _hasFadedPendingCommit = false;
+      _isHandwritingCandidatesActive = false;
+      _isAssociativeActive = false;
+      _handwritingStrokes.clear();
+    } else if (_isAssociativeActive && _handwritingStrokes.isEmpty) {
+      _isAssociativeActive = false;
+    }
+    _hasFadedPendingCommit = false;
+    _handwritingStrokes.add(<Offset>[pt]);
+    notifyListeners();
+  }
+
+  void onHandwritingStrokeUpdate(Offset pt) {
+    if (_handwritingStrokes.isEmpty) {
+      _handwritingStrokes.add(<Offset>[pt]);
+    } else {
+      final current = _handwritingStrokes.last;
+      if (current.isEmpty || (current.last - pt).distanceSquared >= 2.0) {
+        current.add(pt);
+      }
+    }
+    notifyListeners();
+  }
+
+  void onHandwritingStrokeEnd() {
+    if (_handwritingStrokes.isEmpty) return;
+    _runHandwritingRecognition();
+    _scheduleHandwritingOverlayFade();
+  }
+
+  void onHandwritingUndoStroke() {
+    _triggerHaptic();
+    _cancelHandwritingFadeTimer();
+    if (_handwritingStrokes.isNotEmpty) {
+      _handwritingStrokes.removeLast();
+      if (_handwritingStrokes.isNotEmpty) {
+        _runHandwritingRecognition();
+        _scheduleHandwritingOverlayFade();
+        return;
+      }
+      _isHandwritingCandidatesActive = false;
+      _hasFadedPendingCommit = false;
+      _expandedCandidates = const <CandidateItem>[];
+      _response = EngineKeyResponse.empty(
+        isChineseMode: _response.isChineseMode,
+        isChinesePunct: !config.isEnglishPunct,
+        isTraditional: config.isTraditional,
+      );
+      notifyListeners();
+      return;
+    }
+    if (_isHandwritingCandidatesActive && _hasFadedPendingCommit) {
+      _isHandwritingCandidatesActive = false;
+      _hasFadedPendingCommit = false;
+      _expandedCandidates = const <CandidateItem>[];
+      _response = EngineKeyResponse.empty(
+        isChineseMode: _response.isChineseMode,
+        isChinesePunct: !config.isEnglishPunct,
+        isTraditional: config.isTraditional,
+      );
+      notifyListeners();
+      return;
+    }
+    _isAssociativeActive = false;
+    _expandedCandidates = const <CandidateItem>[];
+    _response = EngineKeyResponse.empty(
+      isChineseMode: _response.isChineseMode,
+      isChinesePunct: !config.isEnglishPunct,
+      isTraditional: config.isTraditional,
+    );
+    _deleteBackwardInEditor();
+    notifyListeners();
+  }
+
+  void onHandwritingClear() {
+    _triggerHaptic();
+    _cancelHandwritingFadeTimer();
+    _handwritingStrokes.clear();
+    _isHandwritingCandidatesActive = false;
+    _isAssociativeActive = false;
+    _hasFadedPendingCommit = false;
+    _expandedCandidates = const <CandidateItem>[];
+    if (_panelMode == KeyboardPanelMode.expandedCandidates) {
+      _panelMode = KeyboardPanelMode.letters;
+    }
+    if (_repository.isReady) {
+      _repository.resetSession();
+    }
+    _response = EngineKeyResponse.empty(
+      isChineseMode: _response.isChineseMode,
+      isChinesePunct: !config.isEnglishPunct,
+      isTraditional: config.isTraditional,
+    );
+    notifyListeners();
+  }
+
+  void _runHandwritingRecognition() {
+    if (!_repository.isReady) return;
+    final res = _repository.recognizeHandwriting(_handwritingStrokes);
+    _response = res;
+    _isHandwritingCandidatesActive = res.candidates.isNotEmpty;
+    _isAssociativeActive = false;
+    if (_panelMode == KeyboardPanelMode.expandedCandidates) {
+      _refreshExpandedCandidates();
+    }
+    notifyListeners();
+  }
+
+  void _scheduleHandwritingOverlayFade() {
+    _cancelHandwritingFadeTimer();
+    final delayMs = config.handwritingAutoCommitMs;
+    if (delayMs <= 0) return;
+    _handwritingFadeTimer = Timer(Duration(milliseconds: delayMs), () {
+      if (_handwritingStrokes.isEmpty) return;
+      _handwritingStrokes.clear();
+      _hasFadedPendingCommit =
+          _isHandwritingCandidatesActive && _response.candidates.isNotEmpty;
+      notifyListeners();
+    });
+  }
+
+  void _commitHandwritingAt(int globalIndex) {
+    if (!_repository.isReady) return;
+    _cancelHandwritingFadeTimer();
+    final res = _repository.commitHandwritingCandidate(globalIndex);
+    _handwritingStrokes.clear();
+    _hasFadedPendingCommit = false;
+    _isHandwritingCandidatesActive = false;
+    if (res.commitText != null && res.commitText!.isNotEmpty) {
+      _insertText(res.commitText!);
+    }
+    _response = res;
+    _isAssociativeActive = res.candidates.isNotEmpty;
+    _panelMode = KeyboardPanelMode.letters;
+    _expandedCandidates = const <CandidateItem>[];
+    notifyListeners();
   }
 
   void openNumericSymbols() {
@@ -173,9 +353,27 @@ class KeyboardViewModel extends ChangeNotifier {
 
   void onDirectSymbolTap(String symbol) {
     _triggerHaptic();
+    _cancelHandwritingFadeTimer();
     if (!_repository.isReady) {
       _insertText(symbol);
       return;
+    }
+    if (_isHandwritingCandidatesActive && _response.candidates.isNotEmpty) {
+      final res = _repository.commitHandwritingCandidate(0);
+      if (res.commitText != null && res.commitText!.isNotEmpty) {
+        _insertText(res.commitText!);
+      }
+      _handwritingStrokes.clear();
+      _isHandwritingCandidatesActive = false;
+      _hasFadedPendingCommit = false;
+    }
+    if (_isAssociativeActive) {
+      _isAssociativeActive = false;
+      _response = EngineKeyResponse.empty(
+        isChineseMode: _response.isChineseMode,
+        isChinesePunct: !config.isEnglishPunct,
+        isTraditional: config.isTraditional,
+      );
     }
     if (symbol.length == 1 && isComposing && _response.isChineseMode) {
       final res = _repository.processChar(symbol);
@@ -189,6 +387,7 @@ class KeyboardViewModel extends ChangeNotifier {
       _applyEngineResponse(committed);
     }
     _insertText(symbol);
+    notifyListeners();
   }
 
   void onT9ApostropheTap() {
@@ -208,6 +407,11 @@ class KeyboardViewModel extends ChangeNotifier {
   }
 
   void onBackspaceTap() {
+    if (_layoutMode == SoftKeyboardLayout.handwriting &&
+        _panelMode == KeyboardPanelMode.letters) {
+      onHandwritingUndoStroke();
+      return;
+    }
     _triggerHaptic();
     if (!_repository.isReady) {
       _deleteBackwardInEditor();
@@ -222,9 +426,27 @@ class KeyboardViewModel extends ChangeNotifier {
   }
 
   void onSpaceTap() {
+    if (_layoutMode == SoftKeyboardLayout.handwriting &&
+        _isHandwritingCandidatesActive &&
+        _response.candidates.isNotEmpty) {
+      _triggerHaptic();
+      _commitHandwritingAt(0);
+      return;
+    }
     _triggerHaptic();
     if (!_repository.isReady) {
       _insertText(' ');
+      return;
+    }
+    if (_isAssociativeActive) {
+      _isAssociativeActive = false;
+      _response = EngineKeyResponse.empty(
+        isChineseMode: _response.isChineseMode,
+        isChinesePunct: !config.isEnglishPunct,
+        isTraditional: config.isTraditional,
+      );
+      _insertText(' ');
+      notifyListeners();
       return;
     }
     final res = _repository.processMobileKey(ImeRepository.keySpace);
@@ -232,9 +454,27 @@ class KeyboardViewModel extends ChangeNotifier {
   }
 
   void onEnterTap() {
+    if (_layoutMode == SoftKeyboardLayout.handwriting &&
+        _isHandwritingCandidatesActive &&
+        _response.candidates.isNotEmpty) {
+      _triggerHaptic();
+      _commitHandwritingAt(0);
+      return;
+    }
     _triggerHaptic();
     if (!_repository.isReady) {
       _insertText('\n');
+      return;
+    }
+    if (_isAssociativeActive) {
+      _isAssociativeActive = false;
+      _response = EngineKeyResponse.empty(
+        isChineseMode: _response.isChineseMode,
+        isChinesePunct: !config.isEnglishPunct,
+        isTraditional: config.isTraditional,
+      );
+      _insertText('\n');
+      notifyListeners();
       return;
     }
     final res = _repository.processMobileKey(ImeRepository.keyEnter);
@@ -257,6 +497,12 @@ class KeyboardViewModel extends ChangeNotifier {
   void onCandidateTap(int indexInPage) {
     _triggerHaptic();
     if (!_repository.isReady) return;
+    if (_isHandwritingCandidatesActive || _isAssociativeActive) {
+      final pageSize = config.pageSize.clamp(5, 9);
+      final globalIndex = _response.pageIndex * pageSize + indexInPage;
+      _commitHandwritingAt(globalIndex);
+      return;
+    }
     final res = _repository.selectCandidateInPage(indexInPage);
     _applyEngineResponse(res);
   }
@@ -264,6 +510,10 @@ class KeyboardViewModel extends ChangeNotifier {
   void onExpandedCandidateTap(int globalIndex) {
     _triggerHaptic();
     if (!_repository.isReady) return;
+    if (_isHandwritingCandidatesActive || _isAssociativeActive) {
+      _commitHandwritingAt(globalIndex);
+      return;
+    }
     final res = _repository.selectCandidateAt(globalIndex);
     _applyEngineResponse(res);
   }
@@ -272,12 +522,30 @@ class KeyboardViewModel extends ChangeNotifier {
     _triggerHaptic();
     if (!_repository.isReady) return;
     final res = _repository.suppressCandidateAt(globalIndex);
+    if (_isHandwritingCandidatesActive || _isAssociativeActive) {
+      _response = res;
+      if (_panelMode == KeyboardPanelMode.expandedCandidates) {
+        _refreshExpandedCandidates();
+      }
+      if (res.candidates.isEmpty) {
+        _isHandwritingCandidatesActive = false;
+        _isAssociativeActive = false;
+        _panelMode = KeyboardPanelMode.letters;
+      }
+      notifyListeners();
+      return;
+    }
     _applyEngineResponse(res);
   }
 
   void onStepPage(bool forward) {
     if (!_repository.isReady) return;
     final res = _repository.stepPage(forward);
+    if (_isHandwritingCandidatesActive || _isAssociativeActive) {
+      _response = res;
+      notifyListeners();
+      return;
+    }
     _applyEngineResponse(res);
   }
 
@@ -307,6 +575,11 @@ class KeyboardViewModel extends ChangeNotifier {
   }
 
   void resetAll() {
+    _cancelHandwritingFadeTimer();
+    _handwritingStrokes.clear();
+    _isHandwritingCandidatesActive = false;
+    _isAssociativeActive = false;
+    _hasFadedPendingCommit = false;
     if (_repository.isReady) {
       _repository.resetSession();
     }
@@ -442,6 +715,7 @@ class KeyboardViewModel extends ChangeNotifier {
   @override
   void dispose() {
     _hudTimer?.cancel();
+    _handwritingFadeTimer?.cancel();
     _repository.removeListener(_onRepositoryChanged);
     super.dispose();
   }

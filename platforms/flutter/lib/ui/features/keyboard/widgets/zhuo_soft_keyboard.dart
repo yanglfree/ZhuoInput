@@ -6,6 +6,7 @@ import '../../../core/zhuo_theme.dart';
 import '../keyboard_view_model.dart';
 import 'candidate_bar.dart';
 import 'expanded_candidate_sheet.dart';
+import 'handwriting_pad.dart';
 import 'numeric_symbol_panel.dart';
 import 'qwerty_key_grid.dart';
 import 't9_key_grid.dart';
@@ -79,6 +80,7 @@ class ZhuoSoftKeyboard extends StatelessWidget {
                             onToggleCharset: viewModel.onToggleCharset,
                             onTogglePunctuation: viewModel.onTogglePunctuation,
                             onToggleLayout: viewModel.toggleLayoutMode,
+                            onSelectLayout: viewModel.setLayoutMode,
                             onHideKeyboard: viewModel.requestHideKeyboard,
                           ),
                           _buildPanelBody(palette, metrics),
@@ -156,6 +158,28 @@ class ZhuoSoftKeyboard extends StatelessWidget {
         );
 
       case KeyboardPanelMode.letters:
+        if (viewModel.layoutMode == SoftKeyboardLayout.handwriting) {
+          return HandwritingPad(
+            palette: palette,
+            metrics: metrics,
+            strokes: viewModel.handwritingStrokes,
+            hasModel: viewModel.hasHandwritingModel,
+            hasPendingCandidates:
+                viewModel.isHandwritingCandidatesActive &&
+                viewModel.response.candidates.isNotEmpty,
+            strokeWidth: viewModel.config.handwritingStrokeWidth,
+            inkColorOption: viewModel.config.handwritingInkColor,
+            onStrokeStart: viewModel.onHandwritingStrokeStart,
+            onStrokeUpdate: viewModel.onHandwritingStrokeUpdate,
+            onStrokeEnd: viewModel.onHandwritingStrokeEnd,
+            onUndoOrBackspaceTap: viewModel.onHandwritingUndoStroke,
+            onClearTap: viewModel.onHandwritingClear,
+            onSpaceTap: viewModel.onSpaceTap,
+            onEnterTap: viewModel.onEnterTap,
+            onSymbolsTap: viewModel.openNumericSymbols,
+            onPunctuationTap: viewModel.onDirectSymbolTap,
+          );
+        }
         if (viewModel.layoutMode == SoftKeyboardLayout.t9) {
           return T9KeyGrid(
             palette: palette,

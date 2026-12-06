@@ -70,6 +70,18 @@ import UniformTypeIdentifiers
     let bundleSeed = ZhuoSharedPaths.bundleAssetDictURL(named: "seed")
     let groupSys = ZhuoSharedPaths.sharedSystemDictURL()
     let groupValid = ZhuoSharedPaths.isValidDict(at: groupSys)
+    let groupHw = ZhuoSharedPaths.sharedHandwritingModelURL()
+    let bundleHw = ZhuoSharedPaths.bundleAssetHandwritingURL()
+    if !ZhuoSharedPaths.isValidHandwritingModel(at: groupHw), let srcHw = bundleHw {
+      let tmpHw = groupHw.appendingPathExtension("tmp")
+      try? FileManager.default.removeItem(at: tmpHw)
+      if (try? FileManager.default.copyItem(at: srcHw, to: tmpHw)) != nil {
+        _ = try? FileManager.default.replaceItemAt(groupHw, withItemAt: tmpHw)
+      }
+    }
+    let hwPath = ZhuoSharedPaths.isValidHandwritingModel(at: groupHw)
+      ? groupHw.path
+      : (bundleHw?.path ?? "")
     let hasGroupContainer = FileManager.default.containerURL(
       forSecurityApplicationGroupIdentifier: ZhuoSharedPaths.appGroupId
     ) != nil
@@ -79,6 +91,7 @@ import UniformTypeIdentifiers
       "systemDictPath": groupValid ? groupSys.path : (bundleSys?.path ?? ""),
       "seedDictPath": bundleSeed?.path ?? "",
       "needsExtract": hasGroupContainer && !groupValid && (bundleSys != nil),
+      "handwritingModelPath": hwPath,
     ]
   }
 

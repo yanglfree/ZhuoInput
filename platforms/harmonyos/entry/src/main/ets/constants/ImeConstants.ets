@@ -2,6 +2,7 @@ export class ImeConstants {
   public static readonly LOG_DOMAIN: number = 0x4E52;
   public static readonly LOG_TAG: string = 'ZhuoInputIME';
   public static readonly DICT_FILENAME: string = 'system.zdict';
+  public static readonly HANDWRITING_FILENAME: string = 'handwriting.zhand';
   public static readonly STORAGE_KEY_VIEW_MODEL: string = 'zhuoKeyboardViewModel';
   public static readonly ROUTE_SOFT_KEYBOARD: string = 'pages/SoftKeyboardPage';
   public static readonly DEFAULT_KEYBOARD_HEIGHT_VP: number = 260;

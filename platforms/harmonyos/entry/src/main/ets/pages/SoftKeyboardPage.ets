@@ -1,4 +1,5 @@
 import { CandidateBarComponent } from '../components/CandidateBarComponent';
+import { HandwritingPadComponent } from '../components/HandwritingPadComponent';
 import { KeyCapComponent } from '../components/KeyCapComponent';
 import { ImeConstants, T9KeyDef } from '../constants/ImeConstants';
 import { ImeTheme } from '../constants/ImeTheme';
@@ -53,8 +54,27 @@ struct SoftKeyboardPage {
 
       if (this.uiState.layoutMode === SoftKeyboardLayout.QWERTY) {
         this.buildQwertyKeys();
-      } else {
+      } else if (this.uiState.layoutMode === SoftKeyboardLayout.T9) {
         this.buildT9Keys();
+      } else {
+        HandwritingPadComponent({
+          hasCandidates: this.uiState.candidates.length > 0,
+          onRecognize: (xyPoints: number[], strokeLengths: number[]): void => {
+            this.viewModel?.onHandwritingRecognize(xyPoints, strokeLengths);
+          },
+          onAutoCommitTop: (): void => {
+            this.viewModel?.onHandwritingCommitAt(0);
+          },
+          onClear: (): void => {
+            this.viewModel?.onHandwritingClear();
+          },
+          onInsertPunct: (punct: string): void => {
+            this.viewModel?.onHandwritingPunctTap(punct);
+          },
+          onBackspace: (): void => {
+            this.viewModel?.onBackspaceTap();
+          }
+        })
       }
 
       Row({ space: 6 }) {
@@ -69,7 +89,9 @@ struct SoftKeyboardPage {
         Button(
           this.uiState.layoutMode === SoftKeyboardLayout.QWERTY
             ? $r('app.string.key_t9')
-            : $r('app.string.key_qwerty')
+            : (this.uiState.layoutMode === SoftKeyboardLayout.T9
+              ? $r('app.string.key_handwriting')
+              : $r('app.string.key_qwerty'))
         )
           .height(42)
           .backgroundColor(ImeTheme.BG_ACTION_KEY)

@@ -21,6 +21,7 @@ class CandidateBar extends StatelessWidget {
     required this.onToggleCharset,
     required this.onTogglePunctuation,
     required this.onToggleLayout,
+    this.onSelectLayout,
     required this.onHideKeyboard,
   });
 
@@ -36,11 +37,13 @@ class CandidateBar extends StatelessWidget {
   final VoidCallback onToggleCharset;
   final VoidCallback onTogglePunctuation;
   final VoidCallback onToggleLayout;
+  final ValueChanged<SoftKeyboardLayout>? onSelectLayout;
   final VoidCallback onHideKeyboard;
 
   @override
   Widget build(BuildContext context) {
     final isComposing = response.preeditText.isNotEmpty;
+    final showCandidates = isComposing || response.candidates.isNotEmpty;
     return Container(
       color: palette.barBackground,
       child: Column(
@@ -77,7 +80,7 @@ class CandidateBar extends StatelessWidget {
             ),
           SizedBox(
             height: metrics.candidateBarHeight,
-            child: isComposing ? _buildCandidateRow() : _buildQuickToolbar(),
+            child: showCandidates ? _buildCandidateRow() : _buildQuickToolbar(),
           ),
         ],
       ),
@@ -247,7 +250,37 @@ class CandidateBar extends StatelessWidget {
                   label: layoutMode == SoftKeyboardLayout.qwerty ? '9键' : '26键',
                   active: layoutMode == SoftKeyboardLayout.t9,
                   palette: palette,
-                  onTap: onToggleLayout,
+                  onTap: () {
+                    if (onSelectLayout != null) {
+                      onSelectLayout!(
+                        layoutMode == SoftKeyboardLayout.qwerty
+                            ? SoftKeyboardLayout.t9
+                            : SoftKeyboardLayout.qwerty,
+                      );
+                    } else {
+                      onToggleLayout();
+                    }
+                  },
+                ),
+                const SizedBox(width: 6),
+                _ToolbarChip(
+                  semanticsId: 'key_handwriting_toggle',
+                  label: layoutMode == SoftKeyboardLayout.handwriting
+                      ? '9键'
+                      : '手写',
+                  active: layoutMode == SoftKeyboardLayout.handwriting,
+                  palette: palette,
+                  onTap: () {
+                    if (onSelectLayout != null) {
+                      onSelectLayout!(
+                        layoutMode == SoftKeyboardLayout.handwriting
+                            ? SoftKeyboardLayout.t9
+                            : SoftKeyboardLayout.handwriting,
+                      );
+                    } else {
+                      onToggleLayout();
+                    }
+                  },
                 ),
               ],
             ),

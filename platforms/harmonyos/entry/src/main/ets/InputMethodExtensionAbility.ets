@@ -86,6 +86,17 @@ export default class ZhuoInputExtensionAbility extends InputMethodExtensionAbili
         }
         const ok: boolean = this.engineBridge.init(dictPath, userDir);
         viewModel.setDictReady(ok);
+        if (ok) {
+          DictionaryRepository.prepareHandwritingModel(this.context)
+            .then((hwPath: string): void => {
+              if (!this.isDestroyed) {
+                this.engineBridge.loadHandwritingModel(hwPath);
+              }
+            })
+            .catch((err: Error): void => {
+              Logger.error(`Handwriting model init skipped: ${err.message}`);
+            });
+        }
       })
       .catch((err: Error): void => {
         Logger.error(`Async dictionary initialization failed: ${err.message}`);

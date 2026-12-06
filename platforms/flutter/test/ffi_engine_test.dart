@@ -227,4 +227,39 @@ void main() {
       expect(engine.resetUserDict(), isTrue);
     },
   );
+
+  test(
+    'handwriting recognition, pinyin comments, and associative prediction',
+    () {
+      final hwPath = '$repoRoot/data/compiled/handwriting.zhand';
+      if (!File(hwPath).existsSync()) {
+        return;
+      }
+      expect(engine.loadHandwritingModel(hwPath), isTrue);
+      expect(engine.hasHandwritingModel(), isTrue);
+
+      // Single horizontal stroke -> "一" with pinyin comment
+      final yi = engine.recognizeHandwriting(<List<Offset>>[
+        const <Offset>[Offset(20, 100), Offset(100, 100), Offset(180, 100)],
+      ]);
+      expect(yi.candidates.any((c) => c.text == '一'), isTrue);
+      final yiCand = yi.candidates.firstWhere((c) => c.text == '一');
+      expect(yiCand.comment, isNotEmpty);
+
+      // Two crossing strokes -> "十"
+      final shi = engine.recognizeHandwriting(<List<Offset>>[
+        const <Offset>[Offset(30, 100), Offset(100, 100), Offset(170, 100)],
+        const <Offset>[Offset(100, 30), Offset(100, 100), Offset(100, 170)],
+      ]);
+      expect(shi.candidates.any((c) => c.text == '十'), isTrue);
+
+      final shiIdx = shi.candidates.indexWhere((c) => c.text == '十');
+      final committed = engine.commitHandwritingCandidate(shiIdx);
+      expect(committed.commitText, '十');
+
+      // Associative next-word predictions after committing "中"
+      final assoc = engine.predictNext('中');
+      expect(assoc.candidates, isNotEmpty);
+    },
+  );
 }

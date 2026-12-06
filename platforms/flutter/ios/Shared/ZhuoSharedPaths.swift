@@ -30,6 +30,10 @@ enum ZhuoSharedPaths {
     sharedUserDir().appendingPathComponent("seed.zdict")
   }
 
+  static func sharedHandwritingModelURL() -> URL {
+    sharedUserDir().appendingPathComponent("handwriting.zhand")
+  }
+
   static func isValidDict(at url: URL) -> Bool {
     guard FileManager.default.fileExists(atPath: url.path),
           let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -41,6 +45,60 @@ enum ZhuoSharedPaths {
     defer { try? handle.close() }
     let header = handle.readData(ofLength: 8)
     return String(data: header, encoding: .ascii) == "ZHDICT01"
+  }
+
+  static func isValidHandwritingModel(at url: URL) -> Bool {
+    guard FileManager.default.fileExists(atPath: url.path),
+          let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+          let size = attrs[.size] as? NSNumber,
+          size.intValue >= 64,
+          let handle = try? FileHandle(forReadingFrom: url) else {
+      return false
+    }
+    defer { try? handle.close() }
+    let header = handle.readData(ofLength: 8)
+    return header == Data("ZHAND01\0".utf8)
+  }
+
+  static func bundleAssetHandwritingURL() -> URL? {
+    let candidates: [URL?] = [
+      Bundle.main.url(
+        forResource: "handwriting",
+        withExtension: "zhand",
+        subdirectory: "Frameworks/App.framework/flutter_assets/assets/dict"
+      ),
+      Bundle.main.url(
+        forResource: "handwriting",
+        withExtension: "zhand",
+        subdirectory: "flutter_assets/assets/dict"
+      ),
+      Bundle.main.url(forResource: "handwriting", withExtension: "zhand"),
+    ]
+    for item in candidates {
+      if let url = item, isValidHandwritingModel(at: url) {
+        return url
+      }
+    }
+    return nil
+  }
+
+  static func containingAppHandwritingURL() -> URL? {
+    let bundleURL = Bundle.main.bundleURL
+    guard bundleURL.pathExtension == "appex" else {
+      return bundleAssetHandwritingURL()
+    }
+    let appURL = bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+    let candidates: [URL] = [
+      appURL.appendingPathComponent(
+        "Frameworks/App.framework/flutter_assets/assets/dict/handwriting.zhand"
+      ),
+      appURL.appendingPathComponent("flutter_assets/assets/dict/handwriting.zhand"),
+      appURL.appendingPathComponent("handwriting.zhand"),
+    ]
+    for url in candidates where isValidHandwritingModel(at: url) {
+      return url
+    }
+    return nil
   }
 
   static func bundleAssetDictURL(named name: String) -> URL? {

@@ -35,6 +35,11 @@ func zhuoKeepFfiSymbolsAlive() -> Int {
     unsafeBitCast(zhuo_session_move_caret as (@convention(c) (OpaquePointer?, Int32, Bool, UnsafeMutablePointer<ZhuoKeyResult>?) -> Bool), to: UnsafeRawPointer?.self),
     unsafeBitCast(zhuo_session_get_t9_syllables_json as (@convention(c) (OpaquePointer?) -> UnsafeMutablePointer<CChar>?), to: UnsafeRawPointer?.self),
     unsafeBitCast(zhuo_session_filter_t9_syllable as (@convention(c) (OpaquePointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<ZhuoKeyResult>?) -> Bool), to: UnsafeRawPointer?.self),
+    unsafeBitCast(zhuo_engine_load_handwriting_model as (@convention(c) (OpaquePointer?, UnsafePointer<CChar>?) -> Bool), to: UnsafeRawPointer?.self),
+    unsafeBitCast(zhuo_engine_has_handwriting_model as (@convention(c) (OpaquePointer?) -> Bool), to: UnsafeRawPointer?.self),
+    unsafeBitCast(zhuo_session_recognize_handwriting as (@convention(c) (OpaquePointer?, UnsafePointer<Float>?, UnsafePointer<UInt32>?, UInt32, UnsafeMutablePointer<ZhuoKeyResult>?) -> Bool), to: UnsafeRawPointer?.self),
+    unsafeBitCast(zhuo_session_commit_handwriting_candidate as (@convention(c) (OpaquePointer?, UInt32, UnsafeMutablePointer<ZhuoKeyResult>?) -> Bool), to: UnsafeRawPointer?.self),
+    unsafeBitCast(zhuo_session_predict_next as (@convention(c) (OpaquePointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<ZhuoKeyResult>?) -> Bool), to: UnsafeRawPointer?.self),
   ]
   return pointers.compactMap { $0 }.count
 }

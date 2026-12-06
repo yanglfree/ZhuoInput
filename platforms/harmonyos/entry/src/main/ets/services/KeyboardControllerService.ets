@@ -61,6 +61,28 @@ export class KeyboardControllerService {
     this.engineBridge.setT9Mode(enabled);
   }
 
+  public recognizeHandwriting(xyPoints: number[], strokeLengths: number[]): EngineKeyOutcome {
+    const outcome: EngineKeyOutcome = this.engineBridge.recognizeHandwriting(xyPoints, strokeLengths);
+    this.applyOutcome(outcome);
+    return outcome;
+  }
+
+  public commitHandwritingCandidate(globalIndex: number): EngineKeyOutcome {
+    const outcome: EngineKeyOutcome = this.engineBridge.commitHandwritingCandidate(globalIndex);
+    this.applyOutcome(outcome);
+    return outcome;
+  }
+
+  public predictNext(contextText: string): EngineKeyOutcome {
+    const outcome: EngineKeyOutcome = this.engineBridge.predictNext(contextText);
+    this.applyOutcome(outcome);
+    return outcome;
+  }
+
+  public resetSession(): void {
+    this.engineBridge.resetSession();
+  }
+
   private applyOutcome(outcome: EngineKeyOutcome): void {
     if (this.inputClient !== undefined) {
       try {

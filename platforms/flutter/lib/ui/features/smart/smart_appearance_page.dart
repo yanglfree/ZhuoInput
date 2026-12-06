@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../data/repositories/ime_repository.dart';
+import '../../../domain/models/ime_models.dart';
 import '../../../domain/models/mobile_config.dart';
 
 /// Smart input features, candidate pagination, keyboard height, and theme presets.
@@ -197,6 +198,106 @@ class SmartAppearancePage extends StatelessWidget {
                       value: cfg.autoEnglishCamelcase,
                       onChanged: (val) => repository.updateConfig(
                         cfg.copyWith(autoEnglishCamelcase: val),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '手写输入设置',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 10),
+                    const Text('默认键盘模式'),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final layout in SoftKeyboardLayout.values)
+                          ChoiceChip(
+                            label: Text(layout.displayName),
+                            selected: cfg.defaultLayout == layout,
+                            onSelected: (_) => repository.updateConfig(
+                              cfg.copyWith(defaultLayout: layout),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        const Text('笔迹粗细'),
+                        Expanded(
+                          child: Slider(
+                            value: cfg.handwritingStrokeWidth,
+                            min: 3.0,
+                            max: 9.0,
+                            divisions: 6,
+                            label: '${cfg.handwritingStrokeWidth.round()}px',
+                            onChanged: (val) => repository.updateConfig(
+                              cfg.copyWith(handwritingStrokeWidth: val),
+                            ),
+                          ),
+                        ),
+                        Text('${cfg.handwritingStrokeWidth.round()}px'),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text('叠写自动识别上屏间隔'),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final item in const <(int, String)>[
+                          (650, '快 (0.65s)'),
+                          (950, '适中 (0.95s)'),
+                          (1350, '慢 (1.35s)'),
+                          (0, '关闭叠写'),
+                        ])
+                          ChoiceChip(
+                            label: Text(item.$2),
+                            selected: cfg.handwritingAutoCommitMs == item.$1,
+                            onSelected: (_) => repository.updateConfig(
+                              cfg.copyWith(handwritingAutoCommitMs: item.$1),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    const Text('墨水颜色'),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final ink in HandwritingInkColor.values)
+                          ChoiceChip(
+                            label: Text(ink.displayName),
+                            selected: cfg.handwritingInkColor == ink,
+                            onSelected: (_) => repository.updateConfig(
+                              cfg.copyWith(handwritingInkColor: ink),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('手写候选字显示拼音标注'),
+                      value: cfg.handwritingShowPinyin,
+                      onChanged: (val) => repository.updateConfig(
+                        cfg.copyWith(handwritingShowPinyin: val),
                       ),
                     ),
                   ],

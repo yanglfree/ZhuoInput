@@ -26,6 +26,7 @@ platforms/harmonyos/entry/.cxx/
 platforms/harmonyos/entry/src/main/cpp/libs/
 platforms/harmonyos/entry/src/main/cpp/zhuo_ffi.h
 platforms/harmonyos/entry/src/main/resources/rawfile/system.zdict
+platforms/harmonyos/entry/src/main/resources/rawfile/handwriting.zhand
 
 # Windows CMake build & xwin cache
 platforms/windows/build/
@@ -40,12 +41,14 @@ platforms/flutter/ios/.symlinks/
 platforms/flutter/ios/Flutter/ephemeral/
 platforms/flutter/ios/Frameworks/
 platforms/flutter/ios/ZhuoKeyboardExtension/seed.zdict
+platforms/flutter/ios/ZhuoKeyboardExtension/handwriting.zhand
 platforms/flutter/android/.gradle/
 platforms/flutter/android/local.properties
 platforms/flutter/android/app/.cxx/
 platforms/flutter/android/app/src/main/jniLibs/
 platforms/flutter/android/app/src/main/cpp/zhuo_ffi.h
 platforms/flutter/assets/dict/*.zdict
+platforms/flutter/assets/dict/*.zhand
 
 # Release installers staged for website downloads (keep SHA256SUMS.txt & releases.json)
 website/downloads/*.dmg

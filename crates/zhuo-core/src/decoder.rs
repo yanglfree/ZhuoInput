@@ -76,6 +76,7 @@ pub enum CandidateSource {
     VMode,
     Macro,
     RawAscii,
+    Handwriting,
 }
 
 #[derive(Debug, Clone)]

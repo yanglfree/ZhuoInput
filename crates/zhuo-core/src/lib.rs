@@ -16,3 +16,4 @@ pub use keymap::{
     KeyEvent, KeyEventKind, Modifiers,
 };
 pub use session::{CandidateView, InputSession, KeyOutcome, ZhuoEngineCore};
+pub use zhuo_handwriting::{HandwritingError, Point, Stroke};

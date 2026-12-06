@@ -6,6 +6,7 @@ export class KeyboardViewModel {
   private readonly controller: KeyboardControllerService;
   private state: KeyboardUiState;
   private onStateChange: ((next: KeyboardUiState) => void) | undefined = undefined;
+  private isHandwritingOrAssoc: boolean = false;
 
   constructor(controller: KeyboardControllerService) {
     this.controller = controller;
@@ -51,6 +52,10 @@ export class KeyboardViewModel {
   }
 
   public onCandidateTap(indexInPage: number): void {
+    if (this.isHandwritingOrAssoc) {
+      this.onHandwritingCommitAt(indexInPage);
+      return;
+    }
     this.controller.selectCandidate(indexInPage);
   }
 
@@ -63,10 +68,17 @@ export class KeyboardViewModel {
   }
 
   public onToggleLayoutTap(): void {
-    const nextLayout: SoftKeyboardLayout = this.state.layoutMode === SoftKeyboardLayout.QWERTY
-      ? SoftKeyboardLayout.T9
-      : SoftKeyboardLayout.QWERTY;
+    let nextLayout: SoftKeyboardLayout = SoftKeyboardLayout.QWERTY;
+    if (this.state.layoutMode === SoftKeyboardLayout.QWERTY) {
+      nextLayout = SoftKeyboardLayout.T9;
+    } else if (this.state.layoutMode === SoftKeyboardLayout.T9) {
+      nextLayout = SoftKeyboardLayout.HANDWRITING;
+    } else {
+      nextLayout = SoftKeyboardLayout.QWERTY;
+    }
+    this.isHandwritingOrAssoc = false;
     this.controller.setT9Mode(nextLayout === SoftKeyboardLayout.T9);
+    this.controller.resetSession();
     this.state = {
       preeditText: '',
       candidates: [],
@@ -79,6 +91,43 @@ export class KeyboardViewModel {
       hudBadge: this.state.hudBadge
     };
     this.emitState();
+  }
+
+  public onHandwritingRecognize(xyPoints: number[], strokeLengths: number[]): void {
+    this.isHandwritingOrAssoc = true;
+    this.controller.recognizeHandwriting(xyPoints, strokeLengths);
+  }
+
+  public onHandwritingCommitAt(globalIndex: number): void {
+    const outcome: EngineKeyOutcome = this.controller.commitHandwritingCandidate(globalIndex);
+    if (outcome.hasCommit && outcome.commitText.length > 0) {
+      this.isHandwritingOrAssoc = true;
+      this.controller.predictNext(outcome.commitText);
+    } else {
+      this.isHandwritingOrAssoc = false;
+    }
+  }
+
+  public onHandwritingClear(): void {
+    this.isHandwritingOrAssoc = false;
+    this.controller.resetSession();
+    this.state = {
+      preeditText: '',
+      candidates: [],
+      highlightedIndex: 0,
+      hasPrevPage: false,
+      hasNextPage: false,
+      isChineseMode: this.state.isChineseMode,
+      isDictReady: this.state.isDictReady,
+      layoutMode: this.state.layoutMode,
+      hudBadge: this.state.hudBadge
+    };
+    this.emitState();
+  }
+
+  public onHandwritingPunctTap(punct: string): void {
+    this.isHandwritingOrAssoc = false;
+    this.controller.handleVirtualKey(punct);
   }
 
   public setDictReady(ready: boolean): void {
@@ -97,6 +146,9 @@ export class KeyboardViewModel {
   }
 
   private syncFromOutcome(outcome: EngineKeyOutcome): void {
+    if (outcome.preeditText.length > 0) {
+      this.isHandwritingOrAssoc = false;
+    }
     const cands: CandidateItemModel[] = outcome.candidates;
     this.state = {
       preeditText: outcome.preeditText,

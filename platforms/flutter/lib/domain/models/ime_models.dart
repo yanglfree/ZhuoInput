@@ -1,7 +1,8 @@
 /// Soft keyboard primary layout modes.
 enum SoftKeyboardLayout {
   qwerty('qwerty', '26键全键'),
-  t9('t9', '9键九宫格');
+  t9('t9', '9键九宫格'),
+  handwriting('handwriting', '手写');
 
   const SoftKeyboardLayout(this.wireValue, this.displayName);
   final String wireValue;
@@ -178,10 +179,12 @@ class SharedDictPaths {
     required this.systemDictPath,
     required this.seedDictPath,
     required this.needsExtract,
+    this.handwritingModelPath = '',
   });
 
   final String userDirPath;
   final String systemDictPath;
   final String seedDictPath;
   final bool needsExtract;
+  final String handwritingModelPath;
 }

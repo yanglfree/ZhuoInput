@@ -145,6 +145,26 @@ bool zhuo_session_filter_t9_syllable(
     ZhuoKeyResult* out_result
 );
 
+bool zhuo_engine_load_handwriting_model(ZhuoEngine* engine, const char* model_path);
+bool zhuo_engine_has_handwriting_model(const ZhuoEngine* engine);
+bool zhuo_session_recognize_handwriting(
+    ZhuoSession* session,
+    const float* xy_points,
+    const uint32_t* stroke_lengths,
+    uint32_t stroke_count,
+    ZhuoKeyResult* out_result
+);
+bool zhuo_session_commit_handwriting_candidate(
+    ZhuoSession* session,
+    uint32_t global_index,
+    ZhuoKeyResult* out_result
+);
+bool zhuo_session_predict_next(
+    ZhuoSession* session,
+    const char* context_text,
+    ZhuoKeyResult* out_result
+);
+
 #ifdef __cplusplus
 }
 #endif

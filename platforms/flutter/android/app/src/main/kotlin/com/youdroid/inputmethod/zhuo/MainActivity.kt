@@ -21,6 +21,7 @@ class MainActivity : FlutterActivity() {
         private const val REQ_EXPORT_FILE = 9002
         const val ACTION_RELOAD_CONFIG = "com.youdroid.inputmethod.zhuo.RELOAD_CONFIG"
         private val DICT_MAGIC = byteArrayOf('Z'.code.toByte(), 'H'.code.toByte(), 'D'.code.toByte(), 'I'.code.toByte(), 'C'.code.toByte(), 'T'.code.toByte(), '0'.code.toByte(), '1'.code.toByte())
+        private val HANDWRITING_MAGIC = byteArrayOf('Z'.code.toByte(), 'H'.code.toByte(), 'A'.code.toByte(), 'N'.code.toByte(), 'D'.code.toByte(), '0'.code.toByte(), '1'.code.toByte(), 0)
     }
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
@@ -82,19 +83,37 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun isValidHandwritingFile(file: File): Boolean {
+        if (!file.exists() || file.length() < 64) return false
+        return try {
+            val header = ByteArray(8)
+            file.inputStream().use { stream ->
+                if (stream.read(header) != 8) return false
+            }
+            header.contentEquals(HANDWRITING_MAGIC)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun buildSharedPaths(): Map<String, Any> {
         val dir = sharedUserDir()
         val sysFile = File(dir, "system.zdict")
         val seedFile = File(dir, "seed.zdict")
+        val hwFile = File(dir, "handwriting.zhand")
         if (!isValidDictFile(seedFile)) {
             copyAssetSync("flutter_assets/assets/dict/seed.zdict", seedFile)
+        }
+        if (!isValidHandwritingFile(hwFile)) {
+            copyAssetSync("flutter_assets/assets/dict/handwriting.zhand", hwFile)
         }
         val sysValid = isValidDictFile(sysFile)
         return mapOf(
             "userDirPath" to dir.absolutePath,
             "systemDictPath" to sysFile.absolutePath,
             "seedDictPath" to seedFile.absolutePath,
-            "needsExtract" to !sysValid
+            "needsExtract" to !sysValid,
+            "handwritingModelPath" to if (isValidHandwritingFile(hwFile)) hwFile.absolutePath else ""
         )
     }
 

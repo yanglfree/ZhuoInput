@@ -6,6 +6,7 @@ members = [
     "crates/zhuo-core",
     "crates/zhuo-ffi",
     "crates/zhuo-cli",
+    "crates/zhuo-handwriting",
 ]
 
 [workspace.package]

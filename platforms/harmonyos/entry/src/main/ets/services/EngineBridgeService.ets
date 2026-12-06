@@ -59,6 +59,47 @@ export class EngineBridgeService {
     }
   }
 
+  public loadHandwritingModel(modelPath: string): boolean {
+    if (!this.isInitialized) {
+      return false;
+    }
+    try {
+      const ok: boolean = zhuoNapi.loadHandwritingModel(modelPath);
+      Logger.info(`Handwriting model loaded: ${ok}`);
+      return ok;
+    } catch (err) {
+      Logger.error(`Handwriting model load failed: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
+  public recognizeHandwriting(xyPoints: number[], strokeLengths: number[]): EngineKeyOutcome {
+    if (!this.isInitialized) {
+      return this.emptyOutcome();
+    }
+    return this.mapOutcome(zhuoNapi.recognizeHandwriting(xyPoints, strokeLengths));
+  }
+
+  public commitHandwritingCandidate(globalIndex: number): EngineKeyOutcome {
+    if (!this.isInitialized) {
+      return this.emptyOutcome();
+    }
+    return this.mapOutcome(zhuoNapi.commitHandwritingCandidate(globalIndex));
+  }
+
+  public predictNext(contextText: string): EngineKeyOutcome {
+    if (!this.isInitialized) {
+      return this.emptyOutcome();
+    }
+    return this.mapOutcome(zhuoNapi.predictNext(contextText));
+  }
+
+  public resetSession(): void {
+    if (this.isInitialized) {
+      zhuoNapi.resetSession();
+    }
+  }
+
   public destroy(): void {
     if (this.isInitialized) {
       zhuoNapi.destroyEngine();

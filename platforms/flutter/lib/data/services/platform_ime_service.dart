@@ -22,6 +22,7 @@ class PlatformImeService {
           systemDictPath: (res['systemDictPath'] as String?) ?? '',
           seedDictPath: (res['seedDictPath'] as String?) ?? '',
           needsExtract: (res['needsExtract'] as bool?) ?? false,
+          handwritingModelPath: (res['handwritingModelPath'] as String?) ?? '',
         );
       }
     } on MissingPluginException {
@@ -37,6 +38,8 @@ class PlatformImeService {
       systemDictPath: '${Directory.current.path}/assets/dict/system.zdict',
       seedDictPath: '${Directory.current.path}/assets/dict/seed.zdict',
       needsExtract: false,
+      handwritingModelPath:
+          '${Directory.current.path}/assets/dict/handwriting.zhand',
     );
   }
 

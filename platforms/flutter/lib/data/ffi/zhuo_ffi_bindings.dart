@@ -305,6 +305,36 @@ typedef ZhuoSessionFilterT9SyllableDart =
       Pointer<ZhuoKeyResultNative> outResult,
     );
 
+typedef ZhuoSessionRecognizeHandwritingC =
+    Bool Function(
+      Pointer<ZhuoSessionOpaque> session,
+      Pointer<Float> xyPoints,
+      Pointer<Uint32> strokeLengths,
+      Uint32 strokeCount,
+      Pointer<ZhuoKeyResultNative> outResult,
+    );
+typedef ZhuoSessionRecognizeHandwritingDart =
+    bool Function(
+      Pointer<ZhuoSessionOpaque> session,
+      Pointer<Float> xyPoints,
+      Pointer<Uint32> strokeLengths,
+      int strokeCount,
+      Pointer<ZhuoKeyResultNative> outResult,
+    );
+
+typedef ZhuoSessionPredictNextC =
+    Bool Function(
+      Pointer<ZhuoSessionOpaque> session,
+      Pointer<Utf8> contextText,
+      Pointer<ZhuoKeyResultNative> outResult,
+    );
+typedef ZhuoSessionPredictNextDart =
+    bool Function(
+      Pointer<ZhuoSessionOpaque> session,
+      Pointer<Utf8> contextText,
+      Pointer<ZhuoKeyResultNative> outResult,
+    );
+
 /// Thin Dart FFI lookup wrapper for `zhuo_ffi.h`.
 class ZhuoFfiBindings {
   ZhuoFfiBindings(DynamicLibrary lib)
@@ -426,7 +456,28 @@ class ZhuoFfiBindings {
           .lookupFunction<
             ZhuoSessionFilterT9SyllableC,
             ZhuoSessionFilterT9SyllableDart
-          >('zhuo_session_filter_t9_syllable');
+          >('zhuo_session_filter_t9_syllable'),
+      engineLoadHandwritingModel = lib
+          .lookupFunction<ZhuoEngineSetStrC, ZhuoEngineSetStrDart>(
+            'zhuo_engine_load_handwriting_model',
+          ),
+      engineHasHandwritingModel = lib
+          .lookupFunction<ZhuoEngineBoolOpC, ZhuoEngineBoolOpDart>(
+            'zhuo_engine_has_handwriting_model',
+          ),
+      sessionRecognizeHandwriting = lib
+          .lookupFunction<
+            ZhuoSessionRecognizeHandwritingC,
+            ZhuoSessionRecognizeHandwritingDart
+          >('zhuo_session_recognize_handwriting'),
+      sessionCommitHandwritingCandidate = lib
+          .lookupFunction<ZhuoSessionSelectC, ZhuoSessionSelectDart>(
+            'zhuo_session_commit_handwriting_candidate',
+          ),
+      sessionPredictNext = lib
+          .lookupFunction<ZhuoSessionPredictNextC, ZhuoSessionPredictNextDart>(
+            'zhuo_session_predict_next',
+          );
 
   final ZhuoEngineNewDart engineNew;
   final ZhuoEngineFreeDart engineFree;
@@ -458,4 +509,9 @@ class ZhuoFfiBindings {
   final ZhuoSessionMoveCaretDart sessionMoveCaret;
   final ZhuoSessionGetT9SyllablesDart sessionGetT9SyllablesJson;
   final ZhuoSessionFilterT9SyllableDart sessionFilterT9Syllable;
+  final ZhuoEngineSetStrDart engineLoadHandwritingModel;
+  final ZhuoEngineBoolOpDart engineHasHandwritingModel;
+  final ZhuoSessionRecognizeHandwritingDart sessionRecognizeHandwriting;
+  final ZhuoSessionSelectDart sessionCommitHandwritingCandidate;
+  final ZhuoSessionPredictNextDart sessionPredictNext;
 }

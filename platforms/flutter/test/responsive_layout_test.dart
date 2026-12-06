@@ -96,7 +96,7 @@ void main() {
           expect(find.byType(NavigationBar), findsOneWidget);
         }
 
-        // Exercise composing & T9 modes in this viewport size too
+        // Exercise composing, T9, and handwriting modes in this viewport size too
         for (final ch in <String>['n', 'i', 'h', 'a', 'o']) {
           viewModel.onLetterOrDigitTap(ch);
         }
@@ -105,6 +105,8 @@ void main() {
         await tester.pump();
         viewModel.onLetterOrDigitTap('6');
         viewModel.onLetterOrDigitTap('4');
+        await tester.pump();
+        viewModel.setLayoutMode(SoftKeyboardLayout.handwriting);
         await tester.pump();
 
         expect(

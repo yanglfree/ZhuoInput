@@ -71,6 +71,20 @@ else
   cp "$SEED_ZDICT" "$FLUTTER_DIR/assets/dict/system.zdict"
 fi
 
+HW_SRC="$ROOT_DIR/data/compiled/handwriting.zhand"
+HW_DST="$FLUTTER_DIR/assets/dict/handwriting.zhand"
+if [[ "$SEED_ONLY" == "0" && -f "$HW_SRC" ]]; then
+  cp "$HW_SRC" "$HW_DST"
+else
+  echo "[flutter-ffi] Building compact seed handwriting.zhand..."
+  (
+    cd "$ROOT_DIR"
+    cargo run --release -p zhuo-cli -- build-handwriting \
+      --out "$HW_DST" \
+      --makemeahanzi "$ROOT_DIR/data/seed/handwriting_seed.jsonl"
+  )
+fi
+
 # 2. Host dylib (macOS) for `flutter test`
 if [[ "$BUILD_HOST" == "1" ]]; then
   echo "[flutter-ffi] Building host release libzhuo_ffi..."
@@ -115,6 +129,7 @@ if [[ "$BUILD_IOS" == "1" ]]; then
 
   mkdir -p "$FLUTTER_DIR/ios/ZhuoKeyboardExtension"
   cp "$SEED_ZDICT" "$FLUTTER_DIR/ios/ZhuoKeyboardExtension/seed.zdict"
+  cp "$HW_DST" "$FLUTTER_DIR/ios/ZhuoKeyboardExtension/handwriting.zhand"
 
   if [[ -f "$ROOT_DIR/scripts/configure_ios_extension.rb" ]]; then
     echo "[flutter-ffi] Configuring Xcode project for ZhuoKeyboardExtension..."

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show Offset;
 
 import 'package:flutter/foundation.dart';
 
@@ -29,6 +30,9 @@ class ImeRepository extends ChangeNotifier {
 
   bool _isFullDictLoaded = false;
   bool get isFullDictLoaded => _isFullDictLoaded;
+
+  bool _hasHandwritingModel = false;
+  bool get hasHandwritingModel => _hasHandwritingModel;
 
   String _userDirPath = '';
   String get userDirPath => _userDirPath;
@@ -77,6 +81,7 @@ class ImeRepository extends ChangeNotifier {
         if (ok) {
           _isReady = true;
           _isFullDictLoaded = fullDict;
+          _loadHandwritingIfPresent(paths.handwritingModelPath, dictToOpen);
           _syncConfigAndPhrasesToEngine();
           _stats = _ffi.getStats();
         } else {
@@ -103,6 +108,10 @@ class ImeRepository extends ChangeNotifier {
             _isReady = true;
             _isFullDictLoaded = true;
             _initError = null;
+            _loadHandwritingIfPresent(
+              paths.handwritingModelPath,
+              extractedPath,
+            );
             _syncConfigAndPhrasesToEngine();
             _stats = _ffi.getStats();
             await _platform.notifyConfigUpdated();
@@ -120,6 +129,7 @@ class ImeRepository extends ChangeNotifier {
   Future<bool> initializeWithPaths({
     required String systemDictPath,
     required String userDirPath,
+    String? handwritingModelPath,
   }) async {
     _userDirPath = userDirPath;
     _config = await _configService.loadConfig(_userDirPath);
@@ -133,11 +143,34 @@ class ImeRepository extends ChangeNotifier {
     _isFullDictLoaded = ok;
     if (ok) {
       _initError = null;
+      _loadHandwritingIfPresent(handwritingModelPath ?? '', systemDictPath);
       _syncConfigAndPhrasesToEngine();
       _stats = _ffi.getStats();
     }
     notifyListeners();
     return ok;
+  }
+
+  void _loadHandwritingIfPresent(String explicitPath, String dictPath) {
+    if (_ffi.hasHandwritingModel()) {
+      _hasHandwritingModel = true;
+      return;
+    }
+    final candidates = <String>[
+      if (explicitPath.isNotEmpty) explicitPath,
+      if (dictPath.isNotEmpty)
+        '${File(dictPath).parent.path}/handwriting.zhand',
+      if (_userDirPath.isNotEmpty) '$_userDirPath/handwriting.zhand',
+    ];
+    for (final path in candidates) {
+      if (path.isNotEmpty && File(path).existsSync()) {
+        if (_ffi.loadHandwritingModel(path)) {
+          _hasHandwritingModel = true;
+          return;
+        }
+      }
+    }
+    _hasHandwritingModel = _ffi.hasHandwritingModel();
   }
 
   void _syncConfigAndPhrasesToEngine() {
@@ -327,6 +360,18 @@ class ImeRepository extends ChangeNotifier {
 
   EngineKeyResponse filterT9Syllable(String? syllable) =>
       _ffi.filterT9Syllable(syllable);
+
+  EngineKeyResponse recognizeHandwriting(List<List<Offset>> strokes) =>
+      _ffi.recognizeHandwriting(strokes);
+
+  EngineKeyResponse commitHandwritingCandidate(int globalIndex) {
+    final res = _ffi.commitHandwritingCandidate(globalIndex);
+    if (res.commitText != null) refreshStats();
+    return res;
+  }
+
+  EngineKeyResponse predictNext(String contextText) =>
+      _ffi.predictNext(contextText);
 
   /// Exposes mobile keycodes for clean caller usage.
   static int get keyBackspace => ZhuoMobileKeyCode.backspace;

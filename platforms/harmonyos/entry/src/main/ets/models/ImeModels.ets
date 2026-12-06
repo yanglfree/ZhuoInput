@@ -24,7 +24,13 @@ export interface EngineKeyOutcome {
 
 export enum SoftKeyboardLayout {
   QWERTY = 0,
-  T9 = 1
+  T9 = 1,
+  HANDWRITING = 2
+}
+
+export interface StrokePoint {
+  x: number;
+  y: number;
 }
 
 export enum ArrowKeysMode {

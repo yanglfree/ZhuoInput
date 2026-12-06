@@ -17,7 +17,10 @@ import java.util.TimeZone
 
 class ZhuoInputMethodService : InputMethodService() {
     private var engineReady = false
-    private var isT9 = false
+    private var hasHandwritingModel = false
+    private var currentLayoutMode = "qwerty"
+    private var isHandwritingCandidatesActive = false
+    private var isAssociativeActive = false
     private var keyboardView: ZhuoKeyboardView? = null
     private var activeFilterSyllable: String? = null
 
@@ -80,16 +83,60 @@ class ZhuoInputMethodService : InputMethodService() {
                 val out = AndroidKeyOutcome.fromJson(ZhuoNativeBridge.nativeToggleCharset())
                 applyOutcome(out)
             }
-            onToggleLayout = {
-                isT9 = !isT9
+            onToggleLayout = { nextMode ->
+                currentLayoutMode = nextMode
                 activeFilterSyllable = null
-                ZhuoNativeBridge.nativeSetT9(isT9)
-                setLayoutT9(isT9)
+                isHandwritingCandidatesActive = false
+                isAssociativeActive = false
+                ZhuoNativeBridge.nativeReset()
+                ZhuoNativeBridge.nativeSetT9(currentLayoutMode == "t9")
+                setLayoutMode(currentLayoutMode)
                 applyOutcome(
                     AndroidKeyOutcome.fromJson(
                         ZhuoNativeBridge.nativeActivate(currentInputEditorInfo?.packageName ?: "")
                     )
                 )
+            }
+            onHandwritingStrokes = { strokes ->
+                if (engineReady && hasHandwritingModel) {
+                    val lens = IntArray(strokes.size)
+                    var totalPts = 0
+                    for (i in strokes.indices) {
+                        lens[i] = strokes[i].size
+                        totalPts += strokes[i].size
+                    }
+                    val xy = FloatArray(totalPts * 2)
+                    var off = 0
+                    for (st in strokes) {
+                        for (pt in st) {
+                            xy[off++] = pt.x
+                            xy[off++] = pt.y
+                        }
+                    }
+                    val out = AndroidKeyOutcome.fromJson(
+                        ZhuoNativeBridge.nativeRecognizeHandwriting(xy, lens)
+                    )
+                    isHandwritingCandidatesActive = out.candidates.isNotEmpty()
+                    isAssociativeActive = false
+                    applyOutcome(out)
+                }
+            }
+            onHandwritingCommitAt = { globalIdx ->
+                if (engineReady) {
+                    val out = AndroidKeyOutcome.fromJson(
+                        ZhuoNativeBridge.nativeCommitHandwritingCandidate(globalIdx)
+                    )
+                    isHandwritingCandidatesActive = false
+                    isAssociativeActive = out.candidates.isNotEmpty()
+                    applyOutcome(out)
+                }
+            }
+            onHandwritingReset = {
+                isHandwritingCandidatesActive = false
+                isAssociativeActive = false
+                if (engineReady) {
+                    ZhuoNativeBridge.nativeReset()
+                }
             }
             onFilterT9Syllable = { syl ->
                 activeFilterSyllable = if (activeFilterSyllable == syl) null else syl
@@ -102,7 +149,8 @@ class ZhuoInputMethodService : InputMethodService() {
             onHideRequested = { requestHideSelf(0) }
         }
         keyboardView = view
-        view.setLayoutT9(isT9)
+        view.setLayoutMode(currentLayoutMode)
+        view.setHandwritingModelReady(hasHandwritingModel)
         return view
     }
 
@@ -207,13 +255,19 @@ class ZhuoInputMethodService : InputMethodService() {
                 ic.finishComposingText()
             }
         }
-        val syls = if (isT9 && outcome.preeditText.isNotEmpty()) {
+        val syls = if (currentLayoutMode == "t9" && outcome.preeditText.isNotEmpty()) {
             ZhuoNativeBridge.parseSyllablesJson(ZhuoNativeBridge.nativeGetT9Syllables())
         } else {
             activeFilterSyllable = null
             emptyList()
         }
-        keyboardView?.updateOutcome(outcome, syls, activeFilterSyllable)
+        keyboardView?.updateOutcome(
+            outcome,
+            syls,
+            activeFilterSyllable,
+            handwritingMode = isHandwritingCandidatesActive,
+            associativeMode = isAssociativeActive
+        )
     }
 
     private fun initEngineIfNeeded() {
@@ -222,10 +276,19 @@ class ZhuoInputMethodService : InputMethodService() {
         if (!dir.exists()) dir.mkdirs()
         val sysFile = File(dir, "system.zdict")
         val seedFile = File(dir, "seed.zdict")
+        val hwFile = File(dir, "handwriting.zhand")
         if (!seedFile.exists()) {
             try {
                 assets.open("flutter_assets/assets/dict/seed.zdict").use { input ->
                     FileOutputStream(seedFile).use { output -> input.copyTo(output) }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        if (!hwFile.exists() || hwFile.length() < 64) {
+            try {
+                assets.open("flutter_assets/assets/dict/handwriting.zhand").use { input ->
+                    FileOutputStream(hwFile).use { output -> input.copyTo(output) }
                 }
             } catch (_: Exception) {
             }
@@ -237,6 +300,12 @@ class ZhuoInputMethodService : InputMethodService() {
         }
         engineReady = ZhuoNativeBridge.nativeInit(dictPath, dir.absolutePath)
         if (engineReady) {
+            if (hwFile.exists() && hwFile.length() > 64) {
+                hasHandwritingModel = ZhuoNativeBridge.nativeLoadHandwritingModel(hwFile.absolutePath)
+            } else {
+                hasHandwritingModel = ZhuoNativeBridge.nativeHasHandwritingModel()
+            }
+            keyboardView?.setHandwritingModelReady(hasHandwritingModel)
             syncConfigAndPhrases()
         }
     }
@@ -250,10 +319,15 @@ class ZhuoInputMethodService : InputMethodService() {
                 val raw = cfgFile.readText()
                 ZhuoNativeBridge.nativeSetConfigJson(raw)
                 val obj = JSONObject(raw)
-                isT9 = obj.optString("default_layout", "qwerty") == "t9"
-                ZhuoNativeBridge.nativeSetT9(isT9)
-                keyboardView?.setLayoutT9(isT9)
+                currentLayoutMode = obj.optString("default_layout", "qwerty")
+                ZhuoNativeBridge.nativeSetT9(currentLayoutMode == "t9")
+                keyboardView?.setLayoutMode(currentLayoutMode)
                 keyboardView?.applyThemePreset(obj.optString("candidate_theme", "system_vibrancy"))
+                keyboardView?.applyHandwritingConfig(
+                    strokeWidthDp = obj.optDouble("handwriting_stroke_width", 5.0).toFloat(),
+                    autoCommitMs = obj.optLong("handwriting_auto_commit_ms", 950L),
+                    inkColorName = obj.optString("handwriting_ink_color", "theme")
+                )
             } catch (_: Exception) {
             }
         }
