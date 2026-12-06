@@ -1,5 +1,11 @@
 import UIKit
 
+/// Imperceptible non-zero alpha fill used instead of `.clear` on interactive keyboard surfaces.
+/// On iOS 26 out-of-process keyboard extensions, fully transparent (`alpha == 0`) pixels in the
+/// composited IOSurface are treated as hit-test transparent by the system window server, causing
+/// touches outside opaque glyph strokes (candidate padding, thin symbols, preedit bar) to drop.
+private let kHitSurfaceTint = UIColor(white: 0.5, alpha: 0.015)
+
 private struct KeyboardPalette {
   let background: UIColor
   let headerBackground: UIColor
@@ -514,7 +520,7 @@ private final class SymbolGridCellButton: UIButton {
 
   override var isHighlighted: Bool {
     didSet {
-      backgroundColor = isHighlighted ? currentPalette.keyHighlighted : .clear
+      backgroundColor = isHighlighted ? currentPalette.keyHighlighted : kHitSurfaceTint
     }
   }
 
@@ -524,7 +530,7 @@ private final class SymbolGridCellButton: UIButton {
     badgeLabel?.textColor = palette.textSecondary
     rightBorder.backgroundColor = palette.separator
     bottomBorder.backgroundColor = palette.separator
-    backgroundColor = isHighlighted ? palette.keyHighlighted : .clear
+    backgroundColor = isHighlighted ? palette.keyHighlighted : kHitSurfaceTint
   }
 }
 
@@ -686,12 +692,12 @@ private final class CandidateBarButton: UIButton {
     highlightedFill = palette.actionKeyHighlighted
     setTitleColor(normalTextColor, for: .normal)
     setTitleColor(normalTextColor, for: .highlighted)
-    backgroundColor = isHighlighted ? highlightedFill : .clear
+    backgroundColor = isHighlighted ? highlightedFill : kHitSurfaceTint
   }
 
   override var isHighlighted: Bool {
     didSet {
-      backgroundColor = isHighlighted ? highlightedFill : .clear
+      backgroundColor = isHighlighted ? highlightedFill : kHitSurfaceTint
     }
   }
 
@@ -1000,6 +1006,8 @@ final class KeyboardViewController: UIInputViewController {
     preeditContainer.isHidden = true
     let preeditPan = UIPanGestureRecognizer(target: self, action: #selector(handlePreeditPan(_:)))
     preeditContainer.addGestureRecognizer(preeditPan)
+    let preeditTap = UITapGestureRecognizer(target: self, action: #selector(handlePreeditTap(_:)))
+    preeditContainer.addGestureRecognizer(preeditTap)
 
     preeditLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
     preeditLabel.lineBreakMode = .byTruncatingHead
@@ -2058,10 +2066,18 @@ final class KeyboardViewController: UIInputViewController {
     }
     lastAppliedDark = dark
     palette = dark ? .dark : .light
-    // Keep root and header transparent so the system keyboard backdrop (including iOS 26 rounded
-    // glass sheet and bottom globe dock) flows seamlessly behind the keys without a top color seam.
-    view.backgroundColor = .clear
-    headerContainer.backgroundColor = .clear
+    // Use an imperceptible non-zero alpha tint (`kHitSurfaceTint`) instead of `.clear` so the
+    // iOS 26 rounded glass backdrop flows through seamlessly while ensuring every interactive
+    // pixel in the out-of-process keyboard extension receives touches (not just opaque glyphs).
+    view.backgroundColor = kHitSurfaceTint
+    headerContainer.backgroundColor = kHitSurfaceTint
+    preeditContainer.backgroundColor = kHitSurfaceTint
+    topBarContainer.backgroundColor = kHitSurfaceTint
+    candidateScroll.backgroundColor = kHitSurfaceTint
+    rightBarButton.backgroundColor = kHitSurfaceTint
+    symbolGridScroll.backgroundColor = kHitSurfaceTint
+    emojiGridScroll.backgroundColor = kHitSurfaceTint
+    emojiTabScroll.backgroundColor = kHitSurfaceTint
     preeditLabel.textColor = palette.textPrimary
     preeditSeparator.backgroundColor = palette.separator
     headerBottomSeparator.backgroundColor = palette.separator
@@ -2748,6 +2764,18 @@ final class KeyboardViewController: UIInputViewController {
       }
     default:
       break
+    }
+  }
+
+  @objc private func handlePreeditTap(_ gesture: UITapGestureRecognizer) {
+    guard isComposing, gesture.state == .ended else { return }
+    let ptInPreedit = gesture.location(in: preeditContainer)
+    let ptInScroll = CGPoint(
+      x: preeditContainer.convert(ptInPreedit, to: candidateScroll).x,
+      y: candidateScroll.bounds.midY
+    )
+    if let hit = candidateScroll.hitTest(ptInScroll, with: nil) as? CandidateBarButton {
+      hit.sendActions(for: .touchUpInside)
     }
   }
 
