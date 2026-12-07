@@ -1456,6 +1456,39 @@ impl InputSession {
                         rest.push(cand);
                     }
                 }
+                // Ensure every single-character homophone of the explicitly selected T9 syllable
+                // (e.g. selecting `shi` in `74494264` to pick `屎`) is reachable, even when the
+                // syllable was outside the top leading T9 edges.
+                if let Some(syl_id) = lookup_syllable(filter_syl.as_str()) {
+                    let consumed = filter_syl.len().min(self.raw_input.len());
+                    if consumed > 0 && !self.raw_input[..consumed].contains('\'') {
+                        let lex = read_lock(&self.engine.user_lexicon);
+                        let mut existing: rustc_hash::FxHashSet<String> =
+                            exact.iter().map(|c| c.text.clone()).collect();
+                        for entry in self.engine.system_dict.lookup_single(syl_id, 256) {
+                            if lex.is_suppressed(entry.word) {
+                                continue;
+                            }
+                            let text = if cfg.charset == CharsetMode::Traditional {
+                                self.engine.system_dict.convert_s2t(entry.word)
+                            } else {
+                                entry.word.to_string()
+                            };
+                            if existing.insert(text.clone()) {
+                                exact.push(Candidate {
+                                    text,
+                                    comment: String::new(),
+                                    consumed_bytes: consumed,
+                                    syllables: vec![syl_id],
+                                    boundaries: vec![(0, consumed as u16)],
+                                    score: entry.unigram_q8 as i32,
+                                    source: CandidateSource::SingleChar,
+                                    has_typo: false,
+                                });
+                            }
+                        }
+                    }
+                }
                 exact.extend(prefixed);
                 exact.extend(rest);
                 self.candidates = exact;
@@ -3966,5 +3999,111 @@ mod tests {
         // 4) Intra-word vowel hiatus (`xian` -> `西安`) remains intact.
         let xian_out = type_chars_at(&mut s, "xian", 2_000_300);
         assert_eq!(xian_out.candidates[0].text, "西安");
+    }
+
+    #[test]
+    fn leading_syllable_recalls_beyond_24_chars_including_yashixiang_and_t9_filter() {
+        let mut b = DictBuilder::new();
+        let ya = lookup_syllable("ya").unwrap();
+        let shi = lookup_syllable("shi").unwrap();
+        let xiang = lookup_syllable("xiang").unwrap();
+        let pi = lookup_syllable("pi").unwrap();
+
+        let mut entries = vec![
+            zhuo_dict::RawWordEntry {
+                word: "鸭".into(),
+                syllables: vec![ya],
+                weight: 90_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "香".into(),
+                syllables: vec![xiang],
+                weight: 95_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "皮".into(),
+                syllables: vec![pi],
+                weight: 90_000.0,
+            },
+        ];
+        // Add 44 higher-frequency `shi` chars before `屎` (#45) plus 5 lower-frequency chars.
+        let shi_chars = [
+            "是", "时", "市", "使", "式", "饰", "事", "石", "氏", "史", "十", "士", "师", "世",
+            "诗", "食", "实", "施", "室", "试", "视", "始", "识", "失", "势", "湿", "狮", "仕",
+            "尸", "释", "矢", "拾", "侍", "适", "示", "谥", "逝", "嗜", "誓", "驶", "匙", "柿",
+            "蚀", "恃", "屎", "弑", "拭", "虱", "噬", "舐",
+        ];
+        for (i, ch) in shi_chars.iter().enumerate() {
+            entries.push(zhuo_dict::RawWordEntry {
+                word: (*ch).into(),
+                syllables: vec![shi],
+                weight: 90_000.0 - (i as f64) * 1_500.0,
+            });
+        }
+        for (i, w) in ["是想", "市长", "事项", "师长", "是像", "试想", "失向", "石像", "十项"]
+            .iter()
+            .enumerate()
+        {
+            entries.push(zhuo_dict::RawWordEntry {
+                word: (*w).into(),
+                syllables: vec![shi, xiang],
+                weight: 80_000.0 - (i as f64) * 2_000.0,
+            });
+        }
+        b.add_entries(entries);
+        let dict = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let eng = Arc::new(ZhuoEngineCore::new(
+            dict,
+            UserLexicon::in_memory(),
+            EngineConfig::default(),
+        ));
+        let mut s = eng.create_session();
+
+        // 1) Standalone `shi` must recall all 50 characters including #45 `屎`.
+        let _ = type_chars_at(&mut s, "shi", 10_000);
+        assert!(s.total_candidates() >= 50);
+        assert!(
+            s.candidates_range(0, 256).iter().any(|c| c.text == "屎"),
+            "expected 屎 in standalone `shi` candidates"
+        );
+        s.reset_composition();
+
+        // 2) Progressive selection for `yashixiang`: lock `鸭`, then pick `屎` from `shi'xiang`,
+        //    then commit `香` -> `鸭屎香`.
+        let _ = type_chars_at(&mut s, "yashixiang", 10_100);
+        let ya_idx = s
+            .candidates_range(0, 256)
+            .iter()
+            .position(|c| c.text == "鸭")
+            .expect("鸭 should be selectable in yashixiang");
+        let after_ya = s.select_candidate_global(ya_idx);
+        assert!(after_ya.commit_text.is_none());
+        assert!(after_ya.preedit_text.starts_with("鸭 "));
+        let shi_idx = s
+            .candidates_range(0, 256)
+            .iter()
+            .position(|c| c.text == "屎")
+            .expect("屎 must be reachable inside remaining `shixiang` candidates");
+        let after_shi = s.select_candidate_global(shi_idx);
+        assert!(after_shi.commit_text.is_none());
+        assert!(after_shi.preedit_text.starts_with("鸭屎 "));
+        let committed = press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 10_200);
+        assert_eq!(committed.commit_text.as_deref(), Some("鸭屎香"));
+
+        // 3) T9 mode: type `74494264` (`shi'xiang`), filter left rail by `shi` -> `屎` is
+        //    reachable and selecting it locks `屎 ` with remaining `94264` -> `香`.
+        s.set_t9_mode(true);
+        let _ = type_chars_at(&mut s, "74494264", 10_300);
+        let _ = s.filter_t9_syllable(Some("shi"));
+        let t9_shi_idx = s
+            .candidates_range(0, 256)
+            .iter()
+            .position(|c| c.text == "屎")
+            .expect("屎 must be reachable in T9 when filtered by `shi`");
+        let t9_after_shi = s.select_candidate_global(t9_shi_idx);
+        assert!(t9_after_shi.commit_text.is_none());
+        assert!(t9_after_shi.preedit_text.starts_with("屎 "));
+        let t9_committed = press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 10_400);
+        assert_eq!(t9_committed.commit_text.as_deref(), Some("屎香"));
     }
 }

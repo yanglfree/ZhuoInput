@@ -505,6 +505,37 @@ public final class ZhuoEngineBridge {
         return convertResult(cResult)
     }
 
+    public func totalCandidates(_ session: OpaquePointer?) -> Int {
+        guard let sess = session else { return 0 }
+        return Int(zhuo_session_total_candidates(sess))
+    }
+
+    public func peekCandidates(_ session: OpaquePointer?, offset: Int = 0, limit: Int = 256) -> [CandidateItem] {
+        guard let sess = session, limit > 0 else { return [] }
+        var count: UInt32 = 0
+        guard let ptr = zhuo_session_peek_candidates(sess, UInt32(max(0, offset)), UInt32(limit), &count),
+              count > 0
+        else {
+            return []
+        }
+        var items: [CandidateItem] = []
+        items.reserveCapacity(Int(count))
+        for i in 0..<Int(count) {
+            let c = ptr[i]
+            let text = c.text != nil ? String(cString: c.text) : ""
+            let comment = c.comment != nil ? String(cString: c.comment) : ""
+            items.append(CandidateItem(id: offset + i, text: text, comment: comment))
+        }
+        return items
+    }
+
+    public func selectCandidateGlobal(_ session: OpaquePointer?, globalIndex: Int) -> IMEngineResponse? {
+        guard let sess = session, globalIndex >= 0 else { return nil }
+        var cResult = ZhuoKeyResult()
+        guard zhuo_session_select_candidate_at(sess, UInt32(globalIndex), &cResult) else { return nil }
+        return convertResult(cResult)
+    }
+
     public func stepPage(_ session: OpaquePointer?, forward: Bool) -> IMEngineResponse? {
         guard let sess = session else { return nil }
         var cResult = ZhuoKeyResult()

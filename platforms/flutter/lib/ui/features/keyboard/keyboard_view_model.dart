@@ -640,7 +640,7 @@ class KeyboardViewModel extends ChangeNotifier {
       _expandedCandidates = const <CandidateItem>[];
       return;
     }
-    _expandedCandidates = _repository.peekCandidates(offset: 0, limit: 100);
+    _expandedCandidates = _repository.peekCandidates(offset: 0, limit: 256);
   }
 
   void _showHud(String message) {

@@ -444,6 +444,55 @@ final class ZhuoInputTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(sendKey(char: " ", keyCode: 49))
     }
 
+    @MainActor
+    func testSingleCharFullRecallForShiAndExpandedGridNavigation() {
+        // Ensure horizontal layout for Down/Tab grid expansion.
+        let prefs = ZhuoEngineBridge.shared.preferences!
+        let prevOrient = prefs.config.candidate_orientation
+        prefs.config.candidate_orientation = .horizontal
+        defer { prefs.config.candidate_orientation = prevOrient }
+
+        // 1) Standalone `shi` must recall all 80+ homophones including `屎` (past #24).
+        typeAscii("shi")
+        XCTAssertFalse(ZhuoCandidatePanel.shared.isExpanded)
+        XCTAssertTrue(sendKey(char: "", keyCode: 125)) // Down Arrow opens expanded grid
+        XCTAssertTrue(ZhuoCandidatePanel.shared.isExpanded)
+        let shiAll = ZhuoCandidatePanel.shared.lastExpandedState?.allCandidates ?? []
+        XCTAssertGreaterThanOrEqual(shiAll.count, 70)
+        XCTAssertTrue(shiAll.contains(where: { $0.text == "屎" }))
+        // Down Arrow opened on row 2 (index == columns).
+        let cols = ZhuoCandidatePanel.shared.lastExpandedState?.columns ?? 7
+        XCTAssertEqual(ZhuoCandidatePanel.shared.lastExpandedState?.highlightedDisplayIndex, cols)
+
+        // Escape collapses grid without clearing preedit `shi`.
+        XCTAssertTrue(sendKey(char: "", keyCode: 53))
+        XCTAssertFalse(ZhuoCandidatePanel.shared.isExpanded)
+        XCTAssertEqual(client.markedText, "shi")
+
+        // Second Escape clears composition.
+        XCTAssertTrue(sendKey(char: "", keyCode: 53))
+        XCTAssertTrue(client.markedText.isEmpty)
+
+        // 2) `shixiang`: Tab opens expanded grid, second Tab switches to single-char filter where `屎` is listed.
+        typeAscii("shixiang")
+        XCTAssertTrue(sendKey(char: "\t", keyCode: 48)) // Tab expands
+        XCTAssertTrue(ZhuoCandidatePanel.shared.isExpanded)
+        XCTAssertEqual(ZhuoCandidatePanel.shared.lastExpandedState?.filter, .all)
+
+        XCTAssertTrue(sendKey(char: "\t", keyCode: 48)) // Tab toggles to single-char filter
+        XCTAssertEqual(ZhuoCandidatePanel.shared.lastExpandedState?.filter, .singleChar)
+        let singleList = ZhuoCandidatePanel.shared.lastExpandedState?.filteredCandidates ?? []
+        XCTAssertTrue(singleList.contains(where: { $0.text == "屎" }))
+
+        // Move down one row and press `1` to select the first item of row 2; grid collapses automatically.
+        let expectedPick = singleList.count > cols ? singleList[cols].text : singleList[0].text
+        XCTAssertTrue(sendKey(char: "", keyCode: 125)) // Down Arrow -> row 2
+        XCTAssertTrue(sendKey(char: "1"))
+        XCTAssertFalse(ZhuoCandidatePanel.shared.isExpanded)
+        XCTAssertTrue(client.markedText.hasPrefix(expectedPick))
+        XCTAssertTrue(sendKey(char: "", keyCode: 53))
+    }
+
     func testInputSourceMetadataAndVersion() {
         XCTAssertEqual(InputSourceRegistrar.bundleIdentifier, "com.youdroid.inputmethod.zhuo")
         XCTAssertEqual(InputSourceRegistrar.primaryModeID, "com.youdroid.inputmethod.zhuo.pinyin")

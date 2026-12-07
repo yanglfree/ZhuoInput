@@ -52,6 +52,10 @@ public final class ZhuoInputController: IMKInputController {
     private var lastResponse: IMEngineResponse?
     private var hasMarkedText: Bool = false
     private var lastKnownCaretRect: NSRect?
+    private var isGridExpanded: Bool = false
+    private var gridFilter: CandidateGridFilter = .all
+    private var gridAllCandidates: [CandidateItem] = []
+    private var gridHighlightedIndex: Int = 0
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         super.init(server: server, delegate: delegate, client: inputClient)
@@ -83,6 +87,7 @@ public final class ZhuoInputController: IMKInputController {
         let boxedSender = UncheckedSendable(value: sender)
         MainActor.assumeIsolated {
             self.hasMarkedText = false
+            self.collapseGridState()
             self.currentClientObj = boxedSender.value as AnyObject?
             let adapter = self.resolveClient(boxedSender.value)
             let bundleId = adapter?.zhuoBundleIdentifier() ?? ""
@@ -96,6 +101,7 @@ public final class ZhuoInputController: IMKInputController {
         let isTestMock = sender is ZhuoTextClient
         let boxedSender = UncheckedSendable(value: sender)
         MainActor.assumeIsolated {
+            self.collapseGridState()
             let client = self.resolveClient(boxedSender.value) ?? self.resolveClient(self.currentClientObj)
             if let flushed = ZhuoEngineBridge.shared.deactivateSession(self.sessionPtr),
                !flushed.isEmpty
@@ -116,6 +122,7 @@ public final class ZhuoInputController: IMKInputController {
     public override func commitComposition(_ sender: Any!) {
         let boxedSender = UncheckedSendable(value: sender)
         MainActor.assumeIsolated {
+            self.collapseGridState()
             let client = self.resolveClient(boxedSender.value) ?? self.resolveClient(self.currentClientObj)
             if let flushed = ZhuoEngineBridge.shared.deactivateSession(self.sessionPtr),
                !flushed.isEmpty
@@ -138,6 +145,7 @@ public final class ZhuoInputController: IMKInputController {
             let clientObj = boxed.value.1
             self.currentClientObj = clientObj as AnyObject?
             if ev.type == .leftMouseDown {
+                self.collapseGridState()
                 if self.hasMarkedText {
                     let client = self.resolveClient(clientObj)
                     if let flushed = ZhuoEngineBridge.shared.deactivateSession(self.sessionPtr),
@@ -151,6 +159,12 @@ public final class ZhuoInputController: IMKInputController {
                 }
                 ZhuoCandidatePanel.shared.hide()
                 return false
+            }
+            if ev.type == .keyDown,
+               self.hasMarkedText,
+               self.handleExpandedGridKeyEvent(ev, client: self.resolveClient(clientObj))
+            {
+                return true
             }
             guard let resp = ZhuoEngineBridge.shared.processNSEvent(ev, session: self.sessionPtr) else {
                 return false
@@ -301,8 +315,248 @@ public final class ZhuoInputController: IMKInputController {
     }
 
     @MainActor
+    private var gridColumns: Int {
+        max(5, min(9, ZhuoEngineBridge.shared.preferences.config.page_size))
+    }
+
+    @MainActor
+    private func collapseGridState() {
+        isGridExpanded = false
+        gridFilter = .all
+        gridAllCandidates = []
+        gridHighlightedIndex = 0
+    }
+
+    @MainActor
+    private func filteredGridCandidates() -> [CandidateItem] {
+        switch gridFilter {
+        case .all:
+            return gridAllCandidates
+        case .singleChar:
+            let singles = gridAllCandidates.filter { $0.text.count == 1 && $0.comment != "英文" }
+            return singles.isEmpty ? gridAllCandidates : singles
+        }
+    }
+
+    @MainActor
+    private func expandGrid(client: ZhuoTextClient?, jumpToSecondRow: Bool) {
+        guard let resp = lastResponse, resp.totalPages > 1 else { return }
+        let all = ZhuoEngineBridge.shared.peekCandidates(sessionPtr, offset: 0, limit: 256)
+        guard all.count > 1 else { return }
+        gridAllCandidates = all
+        gridFilter = .all
+        isGridExpanded = true
+        let cols = gridColumns
+        if jumpToSecondRow {
+            gridHighlightedIndex = min(cols, all.count - 1)
+        } else {
+            let pageSize = max(5, min(9, ZhuoEngineBridge.shared.preferences.config.page_size))
+            let currentGlobal = resp.pageIndex * pageSize + resp.highlightedIndex
+            gridHighlightedIndex = min(max(0, currentGlobal), all.count - 1)
+        }
+        renderCandidatePanel(resp, client: client)
+    }
+
+    @MainActor
+    private func handleExpandedGridKeyEvent(_ ev: NSEvent, client: ZhuoTextClient?) -> Bool {
+        let hasDisqualifyingMods = !ev.modifierFlags
+            .intersection([.control, .option, .command, .shift])
+            .isEmpty
+        let keyCode = ev.keyCode
+
+        if !isGridExpanded {
+            // In horizontal multi-page mode, Down Arrow or Tab opens the multi-row candidate grid.
+            guard !hasDisqualifyingMods,
+                  let resp = lastResponse,
+                  resp.totalPages > 1,
+                  ZhuoEngineBridge.shared.preferences.config.candidate_orientation == .horizontal
+            else {
+                return false
+            }
+            if keyCode == 125 { // Down Arrow
+                expandGrid(client: client, jumpToSecondRow: true)
+                return true
+            }
+            if keyCode == 48 { // Tab
+                expandGrid(client: client, jumpToSecondRow: false)
+                return true
+            }
+            return false
+        }
+
+        // Expanded grid is open.
+        if hasDisqualifyingMods {
+            collapseGridState()
+            return false
+        }
+
+        let items = filteredGridCandidates()
+        let cols = gridColumns
+        let count = items.count
+        guard let resp = lastResponse, count > 0 else {
+            collapseGridState()
+            return false
+        }
+        gridHighlightedIndex = min(max(0, gridHighlightedIndex), count - 1)
+
+        switch keyCode {
+        case 53: // Escape: collapse grid without discarding preedit
+            collapseGridState()
+            renderCandidatePanel(resp, client: client)
+            return true
+        case 126: // Up Arrow
+            if gridHighlightedIndex < cols {
+                collapseGridState()
+                renderCandidatePanel(resp, client: client)
+            } else {
+                gridHighlightedIndex -= cols
+                renderCandidatePanel(resp, client: client)
+            }
+            return true
+        case 125: // Down Arrow
+            gridHighlightedIndex = min(count - 1, gridHighlightedIndex + cols)
+            renderCandidatePanel(resp, client: client)
+            return true
+        case 123: // Left Arrow
+            gridHighlightedIndex = max(0, gridHighlightedIndex - 1)
+            renderCandidatePanel(resp, client: client)
+            return true
+        case 124: // Right Arrow
+            gridHighlightedIndex = min(count - 1, gridHighlightedIndex + 1)
+            renderCandidatePanel(resp, client: client)
+            return true
+        case 48: // Tab: toggle All / Single-Char filter when applicable, otherwise collapse
+            let singles = gridAllCandidates.filter { $0.text.count == 1 && $0.comment != "英文" }
+            if !singles.isEmpty && singles.count < gridAllCandidates.count {
+                gridFilter = (gridFilter == .all) ? .singleChar : .all
+                gridHighlightedIndex = 0
+                renderCandidatePanel(resp, client: client)
+            } else {
+                collapseGridState()
+                renderCandidatePanel(resp, client: client)
+            }
+            return true
+        case 49: // Space: commit highlighted candidate
+            let targetGlobal = items[gridHighlightedIndex].id
+            collapseGridState()
+            if let next = ZhuoEngineBridge.shared.selectCandidateGlobal(sessionPtr, globalIndex: targetGlobal) {
+                applyResponse(next, client: client)
+            }
+            return true
+        case 116: // PageUp: jump one visible block (5 rows) up
+            gridHighlightedIndex = max(0, gridHighlightedIndex - cols * 5)
+            renderCandidatePanel(resp, client: client)
+            return true
+        case 121: // PageDown: jump one visible block (5 rows) down
+            gridHighlightedIndex = min(count - 1, gridHighlightedIndex + cols * 5)
+            renderCandidatePanel(resp, client: client)
+            return true
+        default:
+            break
+        }
+
+        if let ch = ev.charactersIgnoringModifiers?.first {
+            if ch == "-" || ch == "[" {
+                gridHighlightedIndex = max(0, gridHighlightedIndex - cols * 5)
+                renderCandidatePanel(resp, client: client)
+                return true
+            }
+            if ch == "=" || ch == "]" {
+                gridHighlightedIndex = min(count - 1, gridHighlightedIndex + cols * 5)
+                renderCandidatePanel(resp, client: client)
+                return true
+            }
+            if let digit = ch.wholeNumberValue, digit >= 1, digit <= cols {
+                let rowStart = (gridHighlightedIndex / cols) * cols
+                let pickDisplayIdx = rowStart + (digit - 1)
+                if pickDisplayIdx < count {
+                    let targetGlobal = items[pickDisplayIdx].id
+                    collapseGridState()
+                    if let next = ZhuoEngineBridge.shared.selectCandidateGlobal(sessionPtr, globalIndex: targetGlobal) {
+                        applyResponse(next, client: client)
+                    }
+                    return true
+                }
+            }
+        }
+
+        // Any other key (typing more letters, Backspace, Return, etc.) collapses grid and delegates to engine.
+        collapseGridState()
+        return false
+    }
+
+    @MainActor
+    private func renderCandidatePanel(_ resp: IMEngineResponse, client: ZhuoTextClient?) {
+        let caretRect = queryCaretRect(client: client)
+        let expandedState: ExpandedGridState? = isGridExpanded
+            ? ExpandedGridState(
+                allCandidates: gridAllCandidates,
+                filter: gridFilter,
+                columns: gridColumns,
+                highlightedDisplayIndex: gridHighlightedIndex,
+                onToggleExpand: { [weak self] in
+                    guard let self else { return }
+                    self.collapseGridState()
+                    if let latest = self.lastResponse {
+                        self.renderCandidatePanel(latest, client: self.resolveClient(self.currentClientObj))
+                    }
+                },
+                onChangeFilter: { [weak self] nextFilter in
+                    guard let self else { return }
+                    self.gridFilter = nextFilter
+                    self.gridHighlightedIndex = 0
+                    if let latest = self.lastResponse {
+                        self.renderCandidatePanel(latest, client: self.resolveClient(self.currentClientObj))
+                    }
+                },
+                onSelectGlobal: { [weak self] globalIndex in
+                    guard let self else { return }
+                    self.collapseGridState()
+                    if let next = ZhuoEngineBridge.shared.selectCandidateGlobal(self.sessionPtr, globalIndex: globalIndex) {
+                        self.applyResponse(next, client: self.resolveClient(self.currentClientObj))
+                    }
+                }
+            )
+            : nil
+
+        ZhuoCandidatePanel.shared.update(
+            response: resp,
+            caretRect: caretRect,
+            onSelectCandidate: { [weak self] indexInPage in
+                guard let self else { return }
+                self.collapseGridState()
+                if let next = ZhuoEngineBridge.shared.selectCandidate(self.sessionPtr, indexInPage: indexInPage) {
+                    self.applyResponse(next, client: self.resolveClient(self.currentClientObj))
+                }
+            },
+            onStepPage: { [weak self] forward in
+                guard let self else { return }
+                self.collapseGridState()
+                if let next = ZhuoEngineBridge.shared.stepPage(self.sessionPtr, forward: forward) {
+                    self.applyResponse(next, client: self.resolveClient(self.currentClientObj))
+                }
+            },
+            onToggleExpand: resp.totalPages > 1
+                ? { [weak self] in
+                    guard let self else { return }
+                    if self.isGridExpanded {
+                        self.collapseGridState()
+                        if let latest = self.lastResponse {
+                            self.renderCandidatePanel(latest, client: self.resolveClient(self.currentClientObj))
+                        }
+                    } else {
+                        self.expandGrid(client: self.resolveClient(self.currentClientObj), jumpToSecondRow: false)
+                    }
+                }
+                : nil,
+            expandedGrid: expandedState
+        )
+    }
+
+    @MainActor
     private func applyResponse(_ resp: IMEngineResponse, client: ZhuoTextClient?) {
         self.lastResponse = resp
+        self.collapseGridState()
 
         var didInsert = false
         if let commit = resp.commitText, !commit.isEmpty {
@@ -320,23 +574,7 @@ public final class ZhuoInputController: IMKInputController {
         } else {
             client?.zhuoSetMarkedText(resp.preeditText, caretUTF16: resp.preeditCaretUTF16)
             self.hasMarkedText = true
-            let caretRect = queryCaretRect(client: client)
-            ZhuoCandidatePanel.shared.update(
-                response: resp,
-                caretRect: caretRect,
-                onSelectCandidate: { [weak self] indexInPage in
-                    guard let self else { return }
-                    if let next = ZhuoEngineBridge.shared.selectCandidate(self.sessionPtr, indexInPage: indexInPage) {
-                        self.applyResponse(next, client: self.resolveClient(self.currentClientObj))
-                    }
-                },
-                onStepPage: { [weak self] forward in
-                    guard let self else { return }
-                    if let next = ZhuoEngineBridge.shared.stepPage(self.sessionPtr, forward: forward) {
-                        self.applyResponse(next, client: self.resolveClient(self.currentClientObj))
-                    }
-                }
-            )
+            self.renderCandidatePanel(resp, client: client)
         }
 
         if let badge = resp.hudBadge,

@@ -1096,6 +1096,7 @@ final class KeyboardViewController: UIInputViewController {
 
   private let expandedScroll = KeyboardScrollView(axis: .vertical)
   private let expandedStack = UIStackView()
+  private var expandedSingleCharOnly: Bool = false
 
   private var heightConstraint: NSLayoutConstraint?
   private var backspaceTimer: Timer?
@@ -2585,7 +2586,10 @@ final class KeyboardViewController: UIInputViewController {
       updateEmojiTabAppearance()
       renderEmojiGrid()
     } else if overlay == .expanded {
+      expandedSingleCharOnly = false
       renderExpandedCandidates()
+    } else {
+      expandedSingleCharOnly = false
     }
     syncDeckVisibility()
     updateRightBarButtonIcon()
@@ -2759,9 +2763,9 @@ final class KeyboardViewController: UIInputViewController {
     candidateScroll.setContentOffset(.zero, animated: false)
 
     guard let s = sessionPtr else { return }
-    // Fetch up to 32 candidates so users can swipe horizontally across multiple pages smoothly.
+    // Fetch up to 64 candidates so users can swipe horizontally across multiple pages smoothly.
     var peekCount: UInt32 = 0
-    if let ptr = zhuo_session_peek_candidates(s, 0, 32, &peekCount), peekCount > 0 {
+    if let ptr = zhuo_session_peek_candidates(s, 0, 64, &peekCount), peekCount > 0 {
       for i in 0..<Int(peekCount) {
         let item = ptr[i]
         let title = item.text != nil ? String(cString: item.text) : ""
@@ -2832,13 +2836,69 @@ final class KeyboardViewController: UIInputViewController {
 
   private func renderExpandedCandidates() {
     expandedStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    expandedScroll.setContentOffset(.zero, animated: false)
     guard let s = sessionPtr else { return }
     var count: UInt32 = 0
-    guard let ptr = zhuo_session_peek_candidates(s, 0, 80, &count), count > 0 else { return }
+    guard let ptr = zhuo_session_peek_candidates(s, 0, 256, &count), count > 0 else { return }
+
+    var allItems: [(globalIndex: Int, text: String)] = []
+    allItems.reserveCapacity(Int(count))
+    for i in 0..<Int(count) {
+      let title = ptr[i].text != nil ? String(cString: ptr[i].text) : ""
+      allItems.append((i, title))
+    }
+
+    let singleItems = allItems.filter { $0.text.count == 1 }
+    let showFilterRow = !singleItems.isEmpty && singleItems.count < allItems.count
+    if !showFilterRow {
+      expandedSingleCharOnly = false
+    }
+
+    if showFilterRow {
+      let filterRow = UIStackView()
+      filterRow.axis = .horizontal
+      filterRow.spacing = 6
+      filterRow.distribution = .fillEqually
+
+      let allBtn = ThemedKeyButton(
+        title: "全部 (\(allItems.count))",
+        fontSize: 13,
+        fontWeight: expandedSingleCharOnly ? .regular : .semibold,
+        style: expandedSingleCharOnly ? .action : .accent
+      ) { [weak self] in
+        guard let self, self.expandedSingleCharOnly else { return }
+        self.triggerKeyHaptic()
+        self.expandedSingleCharOnly = false
+        self.renderExpandedCandidates()
+      }
+      allBtn.apply(palette: palette)
+      allBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+
+      let singleBtn = ThemedKeyButton(
+        title: "单字 (\(singleItems.count))",
+        fontSize: 13,
+        fontWeight: expandedSingleCharOnly ? .semibold : .regular,
+        style: expandedSingleCharOnly ? .accent : .action
+      ) { [weak self] in
+        guard let self, !self.expandedSingleCharOnly else { return }
+        self.triggerKeyHaptic()
+        self.expandedSingleCharOnly = true
+        self.renderExpandedCandidates()
+      }
+      singleBtn.apply(palette: palette)
+      singleBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+
+      filterRow.addArrangedSubview(allBtn)
+      filterRow.addArrangedSubview(singleBtn)
+      expandedStack.addArrangedSubview(filterRow)
+    }
+
+    let displayItems = (expandedSingleCharOnly && !singleItems.isEmpty) ? singleItems : allItems
+    let cols = (expandedSingleCharOnly || allItems.allSatisfy { $0.text.count == 1 }) ? 5 : 4
 
     var rowStack: UIStackView?
-    for i in 0..<Int(count) {
-      if i % 4 == 0 {
+    for (displayIdx, item) in displayItems.enumerated() {
+      if displayIdx % cols == 0 {
         let row = UIStackView()
         row.axis = .horizontal
         row.spacing = 6
@@ -2846,10 +2906,10 @@ final class KeyboardViewController: UIInputViewController {
         expandedStack.addArrangedSubview(row)
         rowStack = row
       }
-      let title = ptr[i].text != nil ? String(cString: ptr[i].text) : ""
+      let globalIdx = item.globalIndex
       let btn = ThemedKeyButton(
-        title: title,
-        fontSize: 16,
+        title: item.text,
+        fontSize: cols == 5 ? 18 : 16,
         fontWeight: .regular,
         style: .primary
       ) { [weak self] in
@@ -2857,23 +2917,37 @@ final class KeyboardViewController: UIInputViewController {
         self.triggerKeyHaptic()
         if self.isHandwritingCandidatesActive || self.isAssociativeCandidatesActive {
           self.deckOverlay = .none
-          self.commitHandwritingCandidate(at: UInt32(i))
+          self.expandedSingleCharOnly = false
+          self.commitHandwritingCandidate(at: UInt32(globalIdx))
           return
         }
         var res = ZhuoKeyResult()
-        if zhuo_session_select_candidate_at(sess, UInt32(i), &res) {
+        if zhuo_session_select_candidate_at(sess, UInt32(globalIdx), &res) {
           self.deckOverlay = .none
+          self.expandedSingleCharOnly = false
           self.applyResult(res)
         }
       }
       btn.maxTapDrift = 10
       btn.apply(palette: palette)
-      btn.tag = i
+      btn.tag = globalIdx
       btn.heightAnchor.constraint(equalToConstant: 40).isActive = true
       let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleCandidateLongPress(_:)))
       lp.minimumPressDuration = 0.45
       btn.addGestureRecognizer(lp)
       rowStack?.addArrangedSubview(btn)
+    }
+
+    // Pad trailing partial row so equal-width cells stay aligned.
+    if let lastRow = rowStack {
+      let remainder = displayItems.count % cols
+      if remainder > 0 {
+        for _ in 0..<(cols - remainder) {
+          let spacer = UIView()
+          spacer.isUserInteractionEnabled = false
+          lastRow.addArrangedSubview(spacer)
+        }
+      }
     }
   }
 

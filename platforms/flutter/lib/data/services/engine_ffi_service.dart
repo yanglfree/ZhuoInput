@@ -202,7 +202,7 @@ class EngineFfiService {
     return _bindings.sessionTotalCandidates(_session);
   }
 
-  List<CandidateItem> peekCandidates({int offset = 0, int limit = 80}) {
+  List<CandidateItem> peekCandidates({int offset = 0, int limit = 256}) {
     if (!isInitialized || limit <= 0) return const <CandidateItem>[];
     final outCount = _scratchCount!;
     outCount.value = 0;

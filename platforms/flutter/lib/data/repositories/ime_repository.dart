@@ -353,7 +353,7 @@ class ImeRepository extends ChangeNotifier {
 
   int totalCandidates() => _ffi.totalCandidates();
 
-  List<CandidateItem> peekCandidates({int offset = 0, int limit = 80}) =>
+  List<CandidateItem> peekCandidates({int offset = 0, int limit = 256}) =>
       _ffi.peekCandidates(offset: offset, limit: limit);
 
   List<String> getT9Syllables() => _ffi.getT9Syllables();

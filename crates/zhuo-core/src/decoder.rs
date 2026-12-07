@@ -27,6 +27,8 @@ const DEFAULT_MAX_EOS_BIGRAM_Q8: i32 = 360;
 const FRESH_KEY_MRU_BOOST_THRESHOLD: i16 = 2200;
 const MAX_EDGE_SYLS: usize = 5;
 const MAX_LEARNED_PHRASE_SYLS: usize = 8;
+const MAX_CANDIDATES: usize = 256;
+const LEADING_SINGLE_CHAR_LIMIT: usize = 256;
 
 /// Internal decoder tuning constants for Viterbi beam search and N-best sentence assembly.
 ///
@@ -373,6 +375,54 @@ impl LatticeDecoder {
             }
         }
 
+        // Supplement complete single-character homophones for the leading exact syllable(s) at
+        // offset 0 so large homophone sets (e.g. `shi` with 83 chars including `屎` at #45, or
+        // `yi` with 141 chars) are never truncated at Viterbi's per-node cap of 24.
+        {
+            let mut leading_edges: Vec<&SyllableEdge> = lattice
+                .edges_from(0)
+                .filter(|e| e.match_kind == MatchKind::Exact && e.penalty_q8 == 0)
+                .collect();
+            let best_first_end = best_boundaries.first().map(|&(_, end)| end);
+            leading_edges.sort_by(|a, b| {
+                let a_best = best_first_end == Some(a.end);
+                let b_best = best_first_end == Some(b.end);
+                b_best
+                    .cmp(&a_best)
+                    .then_with(|| b.end.cmp(&a.end))
+                    .then_with(|| a.syllable.0.cmp(&b.syllable.0))
+            });
+            let mut single_buf: Vec<DictEntryRef<'_>> = Vec::with_capacity(160);
+            let max_leading = if is_t9 { 3 } else { 2 };
+            for edge in leading_edges.into_iter().take(max_leading) {
+                system.lookup_exact_into(&[edge.syllable], LEADING_SINGLE_CHAR_LIMIT, &mut single_buf);
+                let is_full = edge.end as usize == raw_tail.len();
+                let full_bonus = if is_full {
+                    tuning.full_span_bonus_q8 - tuning.segment_penalty_q8 + 400
+                } else {
+                    0
+                };
+                let coverage_bonus = (edge.end as i32) * tuning.coverage_weight_per_byte;
+                let len_bonus = 180;
+                for &entry in &single_buf {
+                    if user.is_suppressed(entry.word) {
+                        continue;
+                    }
+                    let score = entry.unigram_q8 as i32 + full_bonus + coverage_bonus + len_bonus;
+                    candidates.push(Candidate {
+                        text: entry.word.to_string(),
+                        comment: String::new(),
+                        consumed_bytes: edge.end as usize,
+                        syllables: vec![edge.syllable],
+                        boundaries: vec![(edge.start, edge.end)],
+                        score,
+                        source: CandidateSource::SingleChar,
+                        has_typo: false,
+                    });
+                }
+            }
+        }
+
         // Also recall 6..=8 syllable learned phrases whose exact syllable path was decoded above.
         for syls in long_path_syls {
             for hit in user.lookup_exact_detailed(&syls, now_ms) {
@@ -523,7 +573,7 @@ impl LatticeDecoder {
         candidates.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.consumed_bytes.cmp(&a.consumed_bytes)));
 
         let mut seen = FxHashSet::default();
-        let mut deduped = Vec::with_capacity(candidates.len().min(64));
+        let mut deduped = Vec::with_capacity(candidates.len().min(MAX_CANDIDATES));
         for mut c in candidates {
             if user.is_suppressed(&c.text) {
                 continue;
@@ -535,7 +585,7 @@ impl LatticeDecoder {
             }
             if seen.insert(c.text.clone()) {
                 deduped.push(c);
-                if deduped.len() >= 64 {
+                if deduped.len() >= MAX_CANDIDATES {
                     break;
                 }
             }
@@ -683,7 +733,7 @@ impl LatticeDecoder {
                 deduped.splice(insert_at..insert_at, english_block);
             }
         }
-        deduped.truncate(64);
+        deduped.truncate(MAX_CANDIDATES);
 
         // 9. Keep single characters reachable: when a word-only first page is full (`shishi` ->
         // 事实/实施/试试/实时/适时/时时/实事), the character the user may want (`是`, `事`) would
