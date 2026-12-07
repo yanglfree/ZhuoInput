@@ -3845,4 +3845,126 @@ mod tests {
         let out_fanga = press_key_at(&mut s, KeyCode::Char('a'), Modifiers::empty(), 2_000_400);
         assert_eq!(out_fanga.candidates[0].text, "一个反感");
     }
+
+    #[test]
+    fn quanzhuan_prefers_exact_syllables_over_cross_word_hiatus_and_speculative_zhuang() {
+        let mut b = DictBuilder::new();
+        let ci = lookup_syllable("ci").unwrap();
+        let xi = lookup_syllable("xi").unwrap();
+        let quan = lookup_syllable("quan").unwrap();
+        let zhuan = lookup_syllable("zhuan").unwrap();
+        let zhuang = lookup_syllable("zhuang").unwrap();
+        let qu = lookup_syllable("qu").unwrap();
+        let an = lookup_syllable("an").unwrap();
+        let zhu = lookup_syllable("zhu").unwrap();
+        let xian = lookup_syllable("xian").unwrap();
+        b.add_entries([
+            zhuo_dict::RawWordEntry {
+                word: "慈禧".into(),
+                syllables: vec![ci, xi],
+                weight: 85_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "全".into(),
+                syllables: vec![quan],
+                weight: 90_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "圈".into(),
+                syllables: vec![quan],
+                weight: 50_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "转".into(),
+                syllables: vec![zhuan],
+                weight: 88_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "传".into(),
+                syllables: vec![zhuan],
+                weight: 70_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "去".into(),
+                syllables: vec![qu],
+                weight: 120_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "安装".into(),
+                syllables: vec![an, zhuang],
+                weight: 110_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "圈住".into(),
+                syllables: vec![quan, zhu],
+                weight: 80_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "按".into(),
+                syllables: vec![an],
+                weight: 95_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "全装".into(),
+                syllables: vec![quan, zhuang],
+                weight: 45_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "西安".into(),
+                syllables: vec![xi, an],
+                weight: 180_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "先".into(),
+                syllables: vec![xian],
+                weight: 80_000.0,
+            },
+        ]);
+        // Strong bigram favoring `去` -> `安装` to mirror real-world system bigrams.
+        b.add_bigrams([("去".into(), "安装".into(), 90_000.0)]);
+        let dict = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let mut user = UserLexicon::in_memory();
+        for i in 0..5u64 {
+            user.record_commit("去", &[qu], None, 1_000_000 + i);
+            user.record_commit("安装", &[an, zhuang], Some("去"), 1_000_010 + i);
+            user.record_commit("圈住", &[quan, zhu], None, 1_000_020 + i);
+            user.record_commit("按", &[an], None, 1_000_030 + i);
+        }
+        let eng = Arc::new(ZhuoEngineCore::new(dict, user, EngineConfig::default()));
+        let mut s = eng.create_session();
+
+        // 1) Locking `慈禧` then decoding remaining `quanzhuan` must keep `quan'zhuan` intact,
+        //    not split into `qu'an'zhuan` (`去安装`) or `quan'zhu'an` (`圈住按`) or `全装`.
+        let full = type_chars_at(&mut s, "cixiquanzhuan", 2_000_000);
+        let cx_idx = full
+            .candidates
+            .iter()
+            .position(|c| c.text == "慈禧")
+            .expect("慈禧 should be selectable");
+        let after_lock = s.select_candidate_in_page(cx_idx);
+        assert_eq!(after_lock.preedit_text, "慈禧 quan'zhuan");
+        assert!(
+            matches!(
+                after_lock.candidates.first().map(|c| c.text.as_str()),
+                Some("全转") | Some("全传")
+            ),
+            "expected exact quan'zhuan candidate #1, got {:?}",
+            after_lock.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+        s.reset_composition();
+
+        // 2) Explicit apostrophe `qu'anzhuang` still produces `去安装`.
+        let explicit = type_chars_at(&mut s, "qu'anzhuang", 2_000_100);
+        assert_eq!(explicit.candidates[0].text, "去安装");
+        s.reset_composition();
+
+        // 3) Typing `quanzhuang` in full immediately produces `全装`.
+        let qzg = type_chars_at(&mut s, "quanzhuang", 2_000_200);
+        assert_eq!(qzg.candidates[0].text, "全装");
+        s.reset_composition();
+
+        // 4) Intra-word vowel hiatus (`xian` -> `西安`) remains intact.
+        let xian_out = type_chars_at(&mut s, "xian", 2_000_300);
+        assert_eq!(xian_out.candidates[0].text, "西安");
+    }
 }

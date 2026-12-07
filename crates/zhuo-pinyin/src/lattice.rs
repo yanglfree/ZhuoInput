@@ -5,8 +5,9 @@ use crate::typo::typo_candidates;
 
 /// Cost of completing a tail that cannot be a syllable on its own (`zhongg` -> `zhong` + `guo`).
 const TRAILING_PREFIX_PENALTY_Q8: i16 = 380;
-/// Extra cost of speculatively extending a tail that already is a syllable (`fan|ti` -> `fan|tie`).
-const SPECULATIVE_EXTENSION_PENALTY_Q8: i16 = 900;
+/// Extra cost of speculatively extending a tail that already is a syllable (`fan|ti` -> `fan|tie`,
+/// `quan|zhuan` -> `quan|zhuang`).
+const SPECULATIVE_EXTENSION_PENALTY_Q8: i16 = 1650;
 /// Penalty for splitting inside a valid syllable before an un-apostrophed zero-initial
 /// `a/o/e` syllable after a vowel (`xi|an` inside `xian`, `yu|e` inside `yue`), while
 /// leaving explicit apostrophes (`xi'an`) and consonant-coda transitions (`fang|an`) unpenalized.
@@ -31,6 +32,16 @@ pub struct SyllableEdge {
     pub penalty_q8: i16,
 }
 
+impl SyllableEdge {
+    /// True when this edge speculatively extends an already valid trailing syllable
+    /// (`zhuan` -> `zhuang`, `ne` -> `neng`), as opposed to completing an unfinished consonant
+    /// tail (`zhongg` -> `guo`, `quang` -> `guo`).
+    #[inline]
+    pub fn is_speculative_prefix(&self) -> bool {
+        self.match_kind == MatchKind::Prefix && self.penalty_q8 >= SPECULATIVE_EXTENSION_PENALTY_Q8
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbbrevEdge {
     pub start: u16,
@@ -46,6 +57,9 @@ pub struct SyllableLattice {
     pub edges: Vec<SyllableEdge>,
     pub abbrev_edges: Vec<AbbrevEdge>,
     pub apostrophes: Vec<usize>,
+    /// Byte offsets where an un-apostrophed zero-initial `a/o/e` follows a vowel while bisecting
+    /// a valid `Exact` syllable (`qu|an` in `quan`, `zhu|an` in `zhuan`, `xi|an` in `xian`).
+    pub vowel_hiatus_positions: Vec<u16>,
     pub is_t9: bool,
 }
 
@@ -58,6 +72,11 @@ impl SyllableLattice {
         self.abbrev_edges
             .iter()
             .filter(move |e| e.start as usize == start)
+    }
+
+    #[inline]
+    pub fn is_vowel_hiatus(&self, pos: usize) -> bool {
+        self.vowel_hiatus_positions.contains(&(pos as u16))
     }
 }
 
@@ -82,6 +101,7 @@ pub fn build_syllable_dag_with_options(
     let mut edges = Vec::new();
     let mut abbrev_edges = Vec::new();
     let mut apostrophes = Vec::new();
+    let mut vowel_hiatus_positions = Vec::new();
 
     for (i, &b) in bytes.iter().enumerate() {
         if b == b'\'' {
@@ -92,7 +112,14 @@ pub fn build_syllable_dag_with_options(
     if schema.is_shuangpin() {
         build_shuangpin_dag(bytes, schema, fuzzy, &mut edges, &mut abbrev_edges);
     } else {
-        build_full_pinyin_dag(bytes, fuzzy, enable_typo, &mut edges, &mut abbrev_edges);
+        build_full_pinyin_dag(
+            bytes,
+            fuzzy,
+            enable_typo,
+            &mut edges,
+            &mut abbrev_edges,
+            &mut vowel_hiatus_positions,
+        );
     }
 
     // Deduplicate identical (start, end, syllable) keeping lowest penalty,
@@ -122,6 +149,7 @@ pub fn build_syllable_dag_with_options(
         edges: dedup_edges,
         abbrev_edges,
         apostrophes,
+        vowel_hiatus_positions,
         is_t9: false,
     }
 }
@@ -132,6 +160,7 @@ fn build_full_pinyin_dag(
     enable_typo: bool,
     edges: &mut Vec<SyllableEdge>,
     abbrev_edges: &mut Vec<AbbrevEdge>,
+    vowel_hiatus_positions: &mut Vec<u16>,
 ) {
     let n = bytes.len();
     // `gang` is a complete syllable; reading it as `gan` + a guessed `g` (`gang`/`guang`/...)
@@ -231,13 +260,19 @@ fn build_full_pinyin_dag(
             }
         }
     }
+    for s in 1..n {
+        if matches!(bytes[s - 1], b'a' | b'e' | b'i' | b'o' | b'u' | b'v')
+            && matches!(bytes[s], b'a' | b'o' | b'e')
+            && spanned_by_exact[s]
+        {
+            vowel_hiatus_positions.push(s as u16);
+        }
+    }
     for e in edges.iter_mut() {
         let s = e.start as usize;
         if s > 0
             && matches!(e.match_kind, MatchKind::Exact | MatchKind::Fuzzy)
-            && matches!(bytes[s - 1], b'a' | b'e' | b'i' | b'o' | b'u' | b'v')
-            && matches!(bytes[s], b'a' | b'o' | b'e')
-            && spanned_by_exact[s]
+            && vowel_hiatus_positions.contains(&(s as u16))
         {
             e.penalty_q8 = e.penalty_q8.saturating_add(VOWEL_HIATUS_PENALTY_Q8);
         }
@@ -638,6 +673,7 @@ pub fn t9_digits_to_dag(digits: &str, fuzzy: FuzzyFlags) -> SyllableLattice {
         edges,
         abbrev_edges,
         apostrophes,
+        vowel_hiatus_positions: Vec::new(),
         is_t9: true,
     }
 }
@@ -973,6 +1009,32 @@ mod tests {
             .find(|e| e.start == 3 && e.end == 5 && e.syllable.text() == "an")
             .unwrap();
         assert_eq!(an_split.penalty_q8, 0);
+        assert!(!lat_split.is_vowel_hiatus(3));
+
+        // `quanzhuan` marks both `qu|an` (offset 2) and `zhu|an` (offset 7) as vowel hiatuses,
+        // and flags `zhuan -> zhuang` as a speculative prefix (unlike unfinished `quang -> guo`).
+        let lat_qz =
+            build_syllable_dag("quanzhuan", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(lat_qz.is_vowel_hiatus(2));
+        assert!(lat_qz.is_vowel_hiatus(7));
+        let zhuang_ext = lat_qz
+            .edges
+            .iter()
+            .find(|e| e.start == 4 && e.end == 9 && e.syllable.text() == "zhuang")
+            .expect("expected speculative zhuang extension on quanzhuan");
+        assert!(zhuang_ext.is_speculative_prefix());
+
+        let lat_qu_az =
+            build_syllable_dag("qu'anzhuang", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        assert!(!lat_qu_az.is_vowel_hiatus(3));
+
+        let lat_quang = build_syllable_dag("quang", PinyinSchema::FullPinyin, FuzzyFlags::empty());
+        let guo_tail = lat_quang
+            .edges
+            .iter()
+            .find(|e| e.start == 4 && e.end == 5 && e.syllable.text() == "guo")
+            .expect("expected unfinished-tail guo completion on quang");
+        assert!(!guo_tail.is_speculative_prefix());
     }
 
     #[test]

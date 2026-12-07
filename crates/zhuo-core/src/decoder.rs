@@ -118,6 +118,7 @@ struct WordEdge<'a> {
     is_key_mru: bool,
     has_typo: bool,
     has_prefix: bool,
+    has_speculative_prefix: bool,
 }
 
 #[inline]
@@ -331,7 +332,9 @@ impl LatticeDecoder {
             };
             let is_full = we.end as usize == raw_tail.len();
             let full_bonus = if is_full {
-                if we.has_prefix && we.syl_len >= 3 {
+                if we.has_speculative_prefix {
+                    tuning.full_span_bonus_q8 - tuning.segment_penalty_q8 - 450
+                } else if we.has_prefix && we.syl_len >= 3 {
                     tuning.full_span_bonus_q8 - tuning.segment_penalty_q8 - 250
                 } else {
                     tuning.full_span_bonus_q8 - tuning.segment_penalty_q8 + 400
@@ -745,6 +748,14 @@ fn collect_word_edges<'a>(
         if by_start[start].is_empty() {
             continue;
         }
+        // Never open a new word boundary (`start > 0`) at an un-apostrophed vowel hiatus that
+        // bisects a valid `Exact` syllable (`qu | an'zhuang` inside `quan`, `quan'zhu | an`
+        // inside `zhuan`). Intra-word hiatus phrases (`xi'an` -> `西安`, `qi'e` -> `企鹅`) start
+        // before the hiatus and explicit apostrophes (`qu'anzhuang`, `quan'zhu'an`) are not
+        // marked as vowel hiatuses, so both remain unaffected.
+        if start > 0 && lattice.is_vowel_hiatus(start) {
+            continue;
+        }
         // Enumerate syllable paths of length 1..=5 starting at `start`
         path_syls.clear();
         path_bnds.clear();
@@ -755,7 +766,9 @@ fn collect_word_edges<'a>(
                              bnds: &[(u16, u16)],
                              edge_penalty: i32,
                              has_typo: bool,
-                             has_prefix: bool| {
+                             has_prefix: bool,
+                             has_speculative_prefix: bool| {
+            let total_penalty = edge_penalty;
             let limit = if syls.len() == 1 {
                 if start == 0 {
                     if lattice.raw_len == 1 { 10 } else { 24 }
@@ -799,7 +812,7 @@ fn collect_word_edges<'a>(
                     None if hit.is_used => -(UNKNOWN_USER_WORD_PENALTY_Q8 / 2),
                     None => -UNKNOWN_USER_WORD_PENALTY_Q8,
                 };
-                let base_score = hit.boost as i32 + sys_q8 - edge_penalty
+                let base_score = hit.boost as i32 + sys_q8 - total_penalty
                     + (syl_len as i32 * tuning.multi_char_len_bonus_q8);
                 // Cap per-segment user boost inside Viterbi so splitting a word into multiple
                 // user-known characters cannot accumulate N * boost > N * segment_penalty.
@@ -810,7 +823,7 @@ fn collect_word_edges<'a>(
                     0
                 };
                 let viterbi_score = (hit.boost as i32).min(viterbi_boost_cap) + sys_q8
-                    - edge_penalty
+                    - total_penalty
                     + viterbi_len_bonus;
                 let (word_hash, first_char_hash, last_char_hash, char_len) =
                     word_hashes(&hit.word);
@@ -833,6 +846,7 @@ fn collect_word_edges<'a>(
                     is_key_mru: hit.is_key_mru,
                     has_typo,
                     has_prefix,
+                    has_speculative_prefix,
                 });
             }
 
@@ -848,7 +862,7 @@ fn collect_word_edges<'a>(
                 }
                 let (word_hash, first_char_hash, last_char_hash, char_len) =
                     word_hashes(entry.word);
-                let score = entry.unigram_q8 as i32 - edge_penalty + len_bonus;
+                let score = entry.unigram_q8 as i32 - total_penalty + len_bonus;
                 out.push(WordEdge {
                     start: start as u16,
                     end: end as u16,
@@ -868,6 +882,7 @@ fn collect_word_edges<'a>(
                     is_key_mru: false,
                     has_typo,
                     has_prefix,
+                    has_speculative_prefix,
                 });
             }
         };
@@ -885,6 +900,7 @@ fn collect_word_edges<'a>(
                 start,
                 start,
                 0,
+                false,
                 false,
                 false,
                 lattice.raw_len,
@@ -924,6 +940,7 @@ fn enum_paths<F>(
     acc_penalty: i32,
     acc_typo: bool,
     acc_prefix: bool,
+    acc_speculative_prefix: bool,
     raw_len: usize,
     by_start: &[Vec<&SyllableEdge>],
     apostrophes: &[usize],
@@ -932,7 +949,7 @@ fn enum_paths<F>(
     path_count: &mut usize,
     emit: &mut F,
 ) where
-    F: FnMut(usize, &[SyllableId], &[(u16, u16)], i32, bool, bool),
+    F: FnMut(usize, &[SyllableId], &[(u16, u16)], i32, bool, bool, bool),
 {
     if *path_count >= 64 || syls.len() >= 5 {
         return;
@@ -966,8 +983,17 @@ fn enum_paths<F>(
         let new_pen = acc_penalty + edge.penalty_q8 as i32;
         let new_typo = acc_typo || edge.match_kind == MatchKind::Typo;
         let new_prefix = acc_prefix || is_prefix;
+        let new_speculative = acc_speculative_prefix || edge.is_speculative_prefix();
 
-        emit(edge.end as usize, syls, bnds, new_pen, new_typo, new_prefix);
+        emit(
+            edge.end as usize,
+            syls,
+            bnds,
+            new_pen,
+            new_typo,
+            new_prefix,
+            new_speculative,
+        );
 
         if !is_prefix && *path_count < 64 {
             enum_paths(
@@ -976,6 +1002,7 @@ fn enum_paths<F>(
                 new_pen,
                 new_typo,
                 new_prefix,
+                new_speculative,
                 raw_len,
                 by_start,
                 apostrophes,
@@ -1003,7 +1030,7 @@ fn enum_paths_t9<F>(
     apostrophes: &[usize],
     emit: &mut F,
 ) where
-    F: FnMut(usize, &[SyllableId], &[(u16, u16)], i32, bool, bool),
+    F: FnMut(usize, &[SyllableId], &[(u16, u16)], i32, bool, bool, bool),
 {
     struct PartialPath {
         end: usize,
@@ -1030,7 +1057,15 @@ fn enum_paths_t9<F>(
         let bnd_slice = [(edge.start, edge.end)];
         let pen = edge.penalty_q8 as i32;
         let has_typo = edge.match_kind == MatchKind::Typo;
-        emit(edge.end as usize, &syl_slice, &bnd_slice, pen, has_typo, is_prefix);
+        emit(
+            edge.end as usize,
+            &syl_slice,
+            &bnd_slice,
+            pen,
+            has_typo,
+            is_prefix,
+            edge.is_speculative_prefix(),
+        );
 
         if !is_prefix && non_prefix_frontier < 18 && (edge.end as usize) < raw_len {
             non_prefix_frontier += 1;
@@ -1104,6 +1139,7 @@ fn enum_paths_t9<F>(
                     new_pen,
                     new_typo,
                     is_prefix,
+                    edge.is_speculative_prefix(),
                 );
                 emitted += 1;
 
@@ -1343,15 +1379,20 @@ fn run_beam_viterbi<'a>(
     let final_limit = tuning.final_beam_width.max(3);
     let mut seen_sentences = FxHashSet::default();
     let mut top = Vec::new();
+    let mut multi_seg_count = 0usize;
     for st in finals.into_iter().take(final_limit) {
         let segments = reconstruct_segments(word_edges, &nodes, st.node_idx);
+        let is_multi = segments.len() >= 2;
         let text: String = segments.iter().map(|s| s.word.as_ref()).collect();
         if seen_sentences.insert(text) {
+            if is_multi {
+                multi_seg_count += 1;
+            }
             top.push(BeamPath {
                 score: st.score,
                 segments,
             });
-            if top.len() >= 3 {
+            if multi_seg_count >= 3 {
                 break;
             }
         }
