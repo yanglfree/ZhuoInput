@@ -1,5 +1,5 @@
 use crate::error::DictError;
-use crate::format::{get_u32, get_u64, put_u32, put_u64};
+use crate::format::{get_u32, get_u64, hash_str, put_u32, put_u64};
 use crate::importers::{parse_custom_phrases, CustomPhrase};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -105,6 +105,11 @@ struct UserSnapshot {
 
 type InitialIndexEntry = (String, String, u32, u64, u64);
 
+#[inline]
+fn bigram_hash_key(prev_hash: u32, curr_hash: u32) -> u64 {
+    ((prev_hash as u64) << 32) | (curr_hash as u64)
+}
+
 struct ResetFlag(Arc<AtomicBool>);
 
 impl Drop for ResetFlag {
@@ -120,6 +125,7 @@ pub struct UserLexicon {
     /// Maps initial string (len >= 1) -> `(word, syl_key, count, last_ts_ms, last_seq)`.
     by_initials: FxHashMap<String, Vec<InitialIndexEntry>>,
     bigrams: FxHashMap<(String, String), (u32, u64)>,
+    bigrams_by_hash: FxHashMap<u64, (u32, u64)>,
     suppressed: FxHashSet<String>,
     /// Committed ASCII words keyed by lowercase form (see [`EnglishWordEntry`]).
     english: FxHashMap<String, EnglishWordEntry>,
@@ -163,6 +169,7 @@ impl UserLexicon {
             by_syl: FxHashMap::default(),
             by_initials: FxHashMap::default(),
             bigrams: FxHashMap::default(),
+            bigrams_by_hash: FxHashMap::default(),
             suppressed: FxHashSet::default(),
             english: FxHashMap::default(),
             custom_phrases: FxHashMap::default(),
@@ -561,7 +568,22 @@ impl UserLexicon {
     }
 
     pub fn bigram_bonus(&self, prev: &str, curr: &str, now_ms: u64) -> i16 {
+        if prev.is_empty() || curr.is_empty() || self.bigrams.is_empty() {
+            return 0;
+        }
         if let Some(&(cnt, ts)) = self.bigrams.get(&(prev.to_string(), curr.to_string())) {
+            return compute_user_boost(cnt, ts, 0, 10, now_ms).min(1800);
+        }
+        0
+    }
+
+    #[inline]
+    pub fn bigram_bonus_hashed(&self, prev_hash: u32, curr_hash: u32, now_ms: u64) -> i16 {
+        if self.bigrams_by_hash.is_empty() || prev_hash == 0 || curr_hash == 0 {
+            return 0;
+        }
+        let key = bigram_hash_key(prev_hash, curr_hash);
+        if let Some(&(cnt, ts)) = self.bigrams_by_hash.get(&key) {
             return compute_user_boost(cnt, ts, 0, 10, now_ms).min(1800);
         }
         0
@@ -600,6 +622,7 @@ impl UserLexicon {
         self.by_syl.clear();
         self.by_initials.clear();
         self.bigrams.clear();
+        self.bigrams_by_hash.clear();
         self.suppressed.clear();
         self.english.clear();
         self.wal_records = 0;
@@ -678,6 +701,16 @@ impl UserLexicon {
         });
         self.compact_thread = Some(handle);
         Ok(true)
+    }
+
+    /// Flush any pending buffered WAL bytes to the OS kernel page cache without synchronous
+    /// `fsync`, and trigger off-thread compaction if thresholds were crossed.
+    pub fn flush_wal(&mut self) -> Result<(), DictError> {
+        if let Some(ref mut f) = self.wal_file {
+            f.flush()?;
+        }
+        let _ = self.maybe_compact()?;
+        Ok(())
     }
 
     /// Synchronously flush any active background compaction and persist remaining WAL entries.
@@ -780,7 +813,9 @@ impl UserLexicon {
             self.by_syl.entry(w.syllable_key.clone()).or_default().push(w);
         }
         for (p, c, cnt, ts) in snap.bigrams {
+            let hkey = bigram_hash_key(hash_str(&p), hash_str(&c));
             self.bigrams.insert((p, c), (cnt, ts));
+            self.bigrams_by_hash.insert(hkey, (cnt, ts));
         }
         for s in snap.suppressed {
             self.suppressed.insert(s);
@@ -926,8 +961,16 @@ impl UserLexicon {
     }
 
     fn apply_commit_bigram(&mut self, prev: String, curr: String, ts_ms: u64) {
+        let hkey = bigram_hash_key(hash_str(&prev), hash_str(&curr));
         self.bigrams
             .entry((prev, curr))
+            .and_modify(|(cnt, ts)| {
+                *cnt = cnt.saturating_add(1);
+                *ts = ts_ms;
+            })
+            .or_insert((1, ts_ms));
+        self.bigrams_by_hash
+            .entry(hkey)
             .and_modify(|(cnt, ts)| {
                 *cnt = cnt.saturating_add(1);
                 *ts = ts_ms;
@@ -1515,5 +1558,54 @@ mod tests {
         let exact_after = lex.lookup_exact_detailed(&ceshi, 1_021_000);
         assert_eq!(exact_after[0].word, "测试");
         assert!(exact_after[0].is_key_mru);
+    }
+
+    #[test]
+    fn hashed_bigram_bonus_and_flush_wal_persist_across_reopen() {
+        let dir = std::env::temp_dir().join(format!("zhuo_user_hash_wal_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let ni = lookup_syllable("ni").unwrap();
+        let hao = lookup_syllable("hao").unwrap();
+        let now = 1_764_050_000_000;
+
+        {
+            let mut lex = UserLexicon::open_or_create(&dir).unwrap();
+            lex.record_commit("你好", &[ni, hao], Some("今天"), now);
+            lex.flush_wal().unwrap();
+            let direct = lex.bigram_bonus("今天", "你好", now);
+            let hashed = lex.bigram_bonus_hashed(hash_str("今天"), hash_str("你好"), now);
+            assert!(direct > 0);
+            assert_eq!(hashed, direct);
+            assert_eq!(lex.bigram_bonus_hashed(0, hash_str("你好"), now), 0);
+        }
+
+        // Reopen without calling compact(): WAL replay must restore both word & hashed bigram.
+        {
+            let mut lex = UserLexicon::open_or_create(&dir).unwrap();
+            assert_eq!(
+                lex.bigram_bonus_hashed(hash_str("今天"), hash_str("你好"), now),
+                lex.bigram_bonus("今天", "你好", now)
+            );
+            assert!(lex.bigram_bonus_hashed(hash_str("今天"), hash_str("你好"), now) > 0);
+
+            // Compact snapshot and reload to verify load_snapshot populates bigrams_by_hash.
+            lex.compact().unwrap();
+        }
+
+        {
+            let mut lex = UserLexicon::open_or_create(&dir).unwrap();
+            assert_eq!(
+                lex.bigram_bonus_hashed(hash_str("今天"), hash_str("你好"), now),
+                lex.bigram_bonus("今天", "你好", now)
+            );
+            assert!(lex.bigram_bonus_hashed(hash_str("今天"), hash_str("你好"), now) > 0);
+
+            lex.reset().unwrap();
+            assert_eq!(lex.bigram_bonus_hashed(hash_str("今天"), hash_str("你好"), now), 0);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

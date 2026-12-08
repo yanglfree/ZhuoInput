@@ -26,12 +26,60 @@ pub struct ZhuoEngine {
     core: Arc<ZhuoEngineCore>,
 }
 
+struct ScratchArena {
+    bytes: Vec<u8>,
+    offsets: Vec<u32>,
+}
+
+impl ScratchArena {
+    fn with_capacity(bytes_cap: usize, offsets_cap: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(bytes_cap),
+            offsets: Vec::with_capacity(offsets_cap),
+        }
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.offsets.clear();
+    }
+
+    #[inline]
+    fn push_str(&mut self, s: &str) -> usize {
+        let slot = self.offsets.len();
+        self.offsets.push(self.bytes.len() as u32);
+        let raw = s.as_bytes();
+        if !raw.contains(&0) {
+            self.bytes.extend_from_slice(raw);
+        } else {
+            for &b in raw {
+                if b != 0 {
+                    self.bytes.push(b);
+                }
+            }
+        }
+        self.bytes.push(0);
+        slot
+    }
+
+    #[inline]
+    fn ptr_at(&self, slot: usize) -> *const c_char {
+        // SAFETY: `slot` was pushed since the last `clear()`, and pointers are only taken in
+        // Phase 2 after all `push_str` calls for the current batch have completed.
+        unsafe { self.bytes.as_ptr().add(self.offsets[slot] as usize) as *const c_char }
+    }
+}
+
 pub struct ZhuoSession {
     inner: InputSession,
-    strings: Vec<CString>,
+    result_arena: ScratchArena,
     cands: Vec<ZhuoCandidateC>,
-    peek_strings: Vec<CString>,
+    peek_arena: ScratchArena,
     peek_cands: Vec<ZhuoCandidateC>,
+    t9_arena: ScratchArena,
+    t9_ptrs: Vec<*const c_char>,
+    hw_strokes: Vec<Vec<(f32, f32)>>,
 }
 
 #[repr(C)]
@@ -98,38 +146,35 @@ impl Default for ZhuoKeyResult {
 }
 
 impl ZhuoSession {
-    fn alloc_str(&mut self, s: &str) -> *const c_char {
-        let sanitized = if s.as_bytes().contains(&0) {
-            s.replace('\0', "")
-        } else {
-            s.to_string()
-        };
-        let cs = CString::new(sanitized).unwrap_or_default();
-        let p = cs.as_ptr();
-        self.strings.push(cs);
-        p
-    }
-
     fn fill_result(&mut self, outcome: KeyOutcome, out: &mut ZhuoKeyResult) {
-        self.strings.clear();
+        self.result_arena.clear();
         self.cands.clear();
 
-        let commit_ptr = match outcome.commit_text.as_deref() {
-            Some(t) => self.alloc_str(t),
-            None => ptr::null(),
-        };
-        let preedit_ptr = self.alloc_str(&outcome.preedit_text);
-        let hud_ptr = match outcome.hud_badge.as_deref() {
-            Some(b) => self.alloc_str(b),
-            None => ptr::null(),
-        };
-
+        // Phase 1: push all strings into contiguous arena before taking any pointers.
+        let commit_slot = outcome
+            .commit_text
+            .as_deref()
+            .map(|t| self.result_arena.push_str(t));
+        let preedit_slot = self.result_arena.push_str(&outcome.preedit_text);
+        let hud_slot = outcome
+            .hud_badge
+            .as_deref()
+            .map(|b| self.result_arena.push_str(b));
+        let cand_base_slot = self.result_arena.offsets.len();
         for c in &outcome.candidates {
-            let text_ptr = self.alloc_str(&c.text);
-            let comment_ptr = self.alloc_str(&c.comment);
+            self.result_arena.push_str(&c.text);
+            self.result_arena.push_str(&c.comment);
+        }
+
+        // Phase 2: resolve pointers now that `result_arena.bytes` will not reallocate.
+        let commit_ptr = commit_slot.map_or(ptr::null(), |s| self.result_arena.ptr_at(s));
+        let preedit_ptr = self.result_arena.ptr_at(preedit_slot);
+        let hud_ptr = hud_slot.map_or(ptr::null(), |s| self.result_arena.ptr_at(s));
+
+        for i in 0..outcome.candidates.len() {
             self.cands.push(ZhuoCandidateC {
-                text: text_ptr,
-                comment: comment_ptr,
+                text: self.result_arena.ptr_at(cand_base_slot + i * 2),
+                comment: self.result_arena.ptr_at(cand_base_slot + i * 2 + 1),
             });
         }
 
@@ -365,6 +410,17 @@ pub unsafe extern "C" fn zhuo_engine_flush_user_dict(engine: *mut ZhuoEngine) ->
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn zhuo_engine_flush_wal(engine: *mut ZhuoEngine) -> bool {
+    catch_unwind(|| {
+        if engine.is_null() {
+            return false;
+        }
+        (&*engine).core.flush_wal().is_ok()
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn zhuo_string_free(ptr: *mut c_char) {
     let _ = catch_unwind(|| {
         if !ptr.is_null() {
@@ -382,10 +438,13 @@ pub unsafe extern "C" fn zhuo_session_new(engine: *mut ZhuoEngine) -> *mut ZhuoS
         let eng = &*engine;
         Box::into_raw(Box::new(ZhuoSession {
             inner: eng.core.create_session(),
-            strings: Vec::with_capacity(32),
+            result_arena: ScratchArena::with_capacity(1024, 32),
             cands: Vec::with_capacity(16),
-            peek_strings: Vec::with_capacity(64),
+            peek_arena: ScratchArena::with_capacity(2048, 64),
             peek_cands: Vec::with_capacity(32),
+            t9_arena: ScratchArena::with_capacity(512, 32),
+            t9_ptrs: Vec::with_capacity(32),
+            hw_strokes: Vec::with_capacity(16),
         }))
     })
     .unwrap_or(ptr::null_mut())
@@ -576,15 +635,6 @@ pub unsafe extern "C" fn zhuo_session_set_t9(session: *mut ZhuoSession, enabled:
     });
 }
 
-fn sanitize_cstring(s: &str) -> CString {
-    let sanitized = if s.as_bytes().contains(&0) {
-        s.replace('\0', "")
-    } else {
-        s.to_string()
-    };
-    CString::new(sanitized).unwrap_or_default()
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn zhuo_session_total_candidates(session: *const ZhuoSession) -> u32 {
     catch_unwind(|| {
@@ -611,24 +661,20 @@ pub unsafe extern "C" fn zhuo_session_peek_candidates(
             return ptr::null();
         }
         let sess = &mut *session;
-        sess.peek_strings.clear();
+        sess.peek_arena.clear();
         sess.peek_cands.clear();
-        let slice = sess
-            .inner
-            .candidates_range(offset as usize, limit as usize)
-            .to_vec();
-        for c in &slice {
-            let cs_text = sanitize_cstring(&c.text);
-            let text_ptr = cs_text.as_ptr();
-            sess.peek_strings.push(cs_text);
-
-            let cs_comment = sanitize_cstring(&c.comment);
-            let comment_ptr = cs_comment.as_ptr();
-            sess.peek_strings.push(cs_comment);
-
+        let count = {
+            let slice = sess.inner.candidates_range(offset as usize, limit as usize);
+            for c in slice {
+                sess.peek_arena.push_str(&c.text);
+                sess.peek_arena.push_str(&c.comment);
+            }
+            slice.len()
+        };
+        for i in 0..count {
             sess.peek_cands.push(ZhuoCandidateC {
-                text: text_ptr,
-                comment: comment_ptr,
+                text: sess.peek_arena.ptr_at(i * 2),
+                comment: sess.peek_arena.ptr_at(i * 2 + 1),
             });
         }
         if !out_count.is_null() {
@@ -715,6 +761,39 @@ pub unsafe extern "C" fn zhuo_session_get_t9_syllables_json(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn zhuo_session_peek_t9_syllables(
+    session: *mut ZhuoSession,
+    out_count: *mut u32,
+) -> *const *const c_char {
+    catch_unwind(|| {
+        if !out_count.is_null() {
+            *out_count = 0;
+        }
+        if session.is_null() {
+            return ptr::null();
+        }
+        let sess = &mut *session;
+        sess.t9_arena.clear();
+        sess.t9_ptrs.clear();
+        let syls = sess.inner.t9_syllables();
+        if syls.is_empty() {
+            return ptr::null();
+        }
+        for s in &syls {
+            sess.t9_arena.push_str(s);
+        }
+        for i in 0..syls.len() {
+            sess.t9_ptrs.push(sess.t9_arena.ptr_at(i));
+        }
+        if !out_count.is_null() {
+            *out_count = sess.t9_ptrs.len() as u32;
+        }
+        sess.t9_ptrs.as_ptr()
+    })
+    .unwrap_or(ptr::null())
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn zhuo_session_filter_t9_syllable(
     session: *mut ZhuoSession,
     syllable: *const c_char,
@@ -791,19 +870,20 @@ pub unsafe extern "C" fn zhuo_session_recognize_handwriting(
             return true;
         }
         let coords = std::slice::from_raw_parts(xy_points, total_pts * 2);
-        let mut strokes: Vec<Vec<(f32, f32)>> = Vec::with_capacity(sc);
+        if sess.hw_strokes.len() < sc {
+            sess.hw_strokes.resize_with(sc, Vec::new);
+        }
         let mut offset = 0usize;
-        for &len in lengths {
+        for (slot, &len) in sess.hw_strokes[..sc].iter_mut().zip(lengths.iter()) {
             let n = len as usize;
-            let mut pts = Vec::with_capacity(n);
+            slot.clear();
             for k in 0..n {
                 let idx = (offset + k) * 2;
-                pts.push((coords[idx], coords[idx + 1]));
+                slot.push((coords[idx], coords[idx + 1]));
             }
             offset += n;
-            strokes.push(pts);
         }
-        let outcome = sess.inner.recognize_handwriting(&strokes);
+        let outcome = sess.inner.recognize_handwriting(&sess.hw_strokes[..sc]);
         sess.fill_result(outcome, &mut *out_result);
         true
     })
@@ -1312,6 +1392,91 @@ mod tests {
             let c_ctx = CString::new("十").unwrap();
             assert!(zhuo_session_predict_next(sess, c_ctx.as_ptr(), &mut res));
             assert!(res.candidate_count >= 1);
+
+            zhuo_session_free(sess);
+            zhuo_engine_free(eng);
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn scratch_arena_isolates_peek_and_t9_syllables_and_flush_wal() {
+        let tmp_dir = std::env::temp_dir().join(format!("zhuo_ffi_arena_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let dict_path = tmp_dir.join("test.zdict");
+        let mut b = DictBuilder::new();
+        b.add_entries(parse_tsv_entries(include_str!(
+            "../../../data/seed/seed_chars_words.tsv"
+        )));
+        b.write_to_file(&dict_path).unwrap();
+
+        let c_dict = CString::new(dict_path.to_str().unwrap()).unwrap();
+        let c_dir = CString::new(tmp_dir.to_str().unwrap()).unwrap();
+
+        unsafe {
+            assert!(!zhuo_engine_flush_wal(ptr::null_mut()));
+            let mut nil_count: u32 = 77;
+            assert!(zhuo_session_peek_t9_syllables(ptr::null_mut(), &mut nil_count).is_null());
+            assert_eq!(nil_count, 0);
+
+            let eng = zhuo_engine_new(c_dict.as_ptr(), c_dir.as_ptr());
+            assert!(!eng.is_null());
+            let sess = zhuo_session_new(eng);
+            assert!(!sess.is_null());
+
+            let mut res = ZhuoKeyResult::default();
+            zhuo_session_set_t9(sess, true);
+            for ch in ['6', '4', '4', '2', '6'] {
+                let ev = ZhuoKeyEvent {
+                    platform: 3,
+                    kind: 0,
+                    raw_keycode: 0,
+                    unicode: ch as u32,
+                    modifiers: 0,
+                    timestamp_ms: 1_764_050_000_000,
+                    tz_offset_minutes: 480,
+                };
+                assert!(zhuo_session_process_key(sess, &ev, &mut res));
+            }
+            assert!(res.candidate_count >= 1);
+            let res_preedit_before = CStr::from_ptr(res.preedit_text).to_str().unwrap().to_string();
+            let res_cand0_before = CStr::from_ptr((*res.candidates).text).to_str().unwrap().to_string();
+
+            // Peek candidates and peek T9 syllables must NOT overwrite `result_arena` pointers.
+            let mut peek_count: u32 = 0;
+            let peek_ptr = zhuo_session_peek_candidates(sess, 0, 16, &mut peek_count);
+            assert!(!peek_ptr.is_null() && peek_count >= 1);
+
+            let mut t9_count: u32 = 0;
+            let t9_ptr = zhuo_session_peek_t9_syllables(sess, &mut t9_count);
+            assert!(!t9_ptr.is_null() && t9_count >= 1);
+            let t9_slice = std::slice::from_raw_parts(t9_ptr, t9_count as usize);
+            let t9_vec: Vec<String> = t9_slice
+                .iter()
+                .map(|&p| CStr::from_ptr(p).to_str().unwrap().to_string())
+                .collect();
+
+            let json_ptr = zhuo_session_get_t9_syllables_json(sess);
+            let json_vec: Vec<String> =
+                serde_json::from_str(CStr::from_ptr(json_ptr).to_str().unwrap()).unwrap();
+            zhuo_string_free(json_ptr);
+            assert_eq!(t9_vec, json_vec);
+
+            // Result pointers from before peek calls must still read identically.
+            assert_eq!(
+                CStr::from_ptr(res.preedit_text).to_str().unwrap(),
+                res_preedit_before
+            );
+            assert_eq!(
+                CStr::from_ptr((*res.candidates).text).to_str().unwrap(),
+                res_cand0_before
+            );
+
+            assert!(zhuo_session_select_candidate(sess, 0, &mut res));
+            assert!(res.has_commit);
+            assert!(zhuo_engine_flush_wal(eng));
 
             zhuo_session_free(sess);
             zhuo_engine_free(eng);

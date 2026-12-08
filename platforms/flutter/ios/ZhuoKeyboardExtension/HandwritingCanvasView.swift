@@ -1,37 +1,67 @@
 import UIKit
 
-/// Touch handwriting canvas with dashed 米字格 guides, velocity-modulated Bezier ink,
-/// undo/clear helpers, and smooth overlay fade for Sogou-style 叠写 continuous writing.
+/// Touch handwriting canvas with CAShapeLayer dashed 米字格 guides, bitmap-cached completed
+/// strokes, coalesced 120Hz touch sampling, partial dirty-rect invalidation, and smooth
+/// overlay fade for Sogou-style 叠写 continuous writing.
 final class HandwritingCanvasView: UIView {
   var onStrokeBegan: (() -> Void)?
   var onStrokesChanged: (([[CGPoint]]) -> Void)?
 
   var baseStrokeWidth: CGFloat = 5.0 {
-    didSet { setNeedsDisplay() }
+    didSet {
+      guard baseStrokeWidth != oldValue else { return }
+      if !strokes.isEmpty {
+        rebuildCompletedStrokesImage()
+        inkView.setNeedsDisplay()
+      } else if !activeStroke.isEmpty {
+        inkView.setNeedsDisplay()
+      }
+    }
   }
 
   var inkColor: UIColor = .label {
-    didSet { setNeedsDisplay() }
+    didSet {
+      guard inkColor != oldValue else { return }
+      if !strokes.isEmpty {
+        rebuildCompletedStrokesImage()
+        inkView.setNeedsDisplay()
+      } else if !activeStroke.isEmpty {
+        inkView.setNeedsDisplay()
+      }
+    }
   }
 
   var guideColor: UIColor = UIColor(white: 0.5, alpha: 0.22) {
-    didSet { setNeedsDisplay() }
+    didSet {
+      guideLayer.strokeColor = guideColor.cgColor
+    }
   }
 
   var placeholderText: String = "手写区 · 支持连笔/叠写" {
-    didSet { placeholderLabel.text = placeholderText }
+    didSet {
+      if placeholderLabel.text != placeholderText {
+        placeholderLabel.text = placeholderText
+      }
+    }
   }
 
   var placeholderColor: UIColor = .secondaryLabel {
-    didSet { placeholderLabel.textColor = placeholderColor }
+    didSet {
+      placeholderLabel.textColor = placeholderColor
+    }
   }
 
   private(set) var strokes: [[CGPoint]] = []
-  private var activeStroke: [CGPoint] = []
+  fileprivate var activeStroke: [CGPoint] = []
   private var activeTimestamps: [TimeInterval] = []
   private var strokeWidthsPerSegment: [[CGFloat]] = []
-  private var activeSegmentWidths: [CGFloat] = []
+  fileprivate var activeSegmentWidths: [CGFloat] = []
 
+  fileprivate var completedStrokesImage: UIImage?
+  private var lastBoundsSize: CGSize = .zero
+
+  private let guideLayer = CAShapeLayer()
+  private let inkView = HandwritingInkView()
   private let placeholderLabel = UILabel()
 
   override init(frame: CGRect) {
@@ -41,6 +71,20 @@ final class HandwritingCanvasView: UIView {
     layer.cornerRadius = 9
     // Keep non-zero alpha surface for iOS 26 out-of-process hit testing.
     backgroundColor = UIColor(white: 0.5, alpha: 0.015)
+
+    guideLayer.fillColor = nil
+    guideLayer.lineWidth = 0.8
+    guideLayer.lineDashPattern = [4, 4]
+    guideLayer.strokeColor = guideColor.cgColor
+    layer.addSublayer(guideLayer)
+
+    inkView.owner = self
+    inkView.frame = bounds
+    inkView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    inkView.isUserInteractionEnabled = false
+    inkView.backgroundColor = .clear
+    inkView.isOpaque = false
+    addSubview(inkView)
 
     placeholderLabel.text = placeholderText
     placeholderLabel.font = .systemFont(ofSize: 13, weight: .medium)
@@ -63,6 +107,20 @@ final class HandwritingCanvasView: UIView {
     !strokes.isEmpty || !activeStroke.isEmpty
   }
 
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard bounds.size != lastBoundsSize else { return }
+    lastBoundsSize = bounds.size
+    guideLayer.frame = bounds
+    guideLayer.path = makeGuidePath(for: bounds)
+    if !strokes.isEmpty {
+      rebuildCompletedStrokesImage()
+      inkView.setNeedsDisplay()
+    } else {
+      completedStrokesImage = nil
+    }
+  }
+
   func undoLastStroke() -> Bool {
     guard !strokes.isEmpty else { return false }
     strokes.removeLast()
@@ -70,19 +128,28 @@ final class HandwritingCanvasView: UIView {
       strokeWidthsPerSegment.removeLast()
     }
     placeholderLabel.isHidden = hasVisibleStrokes
-    setNeedsDisplay()
+    rebuildCompletedStrokesImage()
+    inkView.setNeedsDisplay()
     onStrokesChanged?(strokes)
     return true
   }
 
   func clearStrokes(notify: Bool = false) {
+    if strokes.isEmpty && activeStroke.isEmpty && completedStrokesImage == nil {
+      placeholderLabel.isHidden = false
+      if notify {
+        onStrokesChanged?([])
+      }
+      return
+    }
     strokes.removeAll()
     activeStroke.removeAll()
     activeTimestamps.removeAll()
     strokeWidthsPerSegment.removeAll()
     activeSegmentWidths.removeAll()
+    completedStrokesImage = nil
     placeholderLabel.isHidden = false
-    setNeedsDisplay()
+    inkView.setNeedsDisplay()
     if notify {
       onStrokesChanged?([])
     }
@@ -92,9 +159,14 @@ final class HandwritingCanvasView: UIView {
     guard !strokes.isEmpty else { return }
     strokes.removeAll()
     strokeWidthsPerSegment.removeAll()
+    completedStrokesImage = nil
     placeholderLabel.isHidden = false
-    UIView.transition(with: self, duration: 0.14, options: [.transitionCrossDissolve, .allowUserInteraction]) {
-      self.setNeedsDisplay()
+    UIView.transition(
+      with: inkView,
+      duration: 0.14,
+      options: [.transitionCrossDissolve, .allowUserInteraction]
+    ) {
+      self.inkView.setNeedsDisplay()
     }
   }
 
@@ -106,24 +178,37 @@ final class HandwritingCanvasView: UIView {
     activeTimestamps = [touch.timestamp]
     activeSegmentWidths = []
     placeholderLabel.isHidden = true
-    setNeedsDisplay()
+    let pad = baseStrokeWidth * 1.5 + 4
+    inkView.setNeedsDisplay(CGRect(x: pt.x - pad, y: pt.y - pad, width: pad * 2, height: pad * 2))
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
     guard let touch = touches.first else { return }
-    let pt = touch.location(in: self)
-    if let prev = activeStroke.last {
-      let dist = hypot(pt.x - prev.x, pt.y - prev.y)
-      if dist < 1.5 { return }
-      let dt = max(0.004, touch.timestamp - (activeTimestamps.last ?? touch.timestamp))
-      let speed = dist / CGFloat(dt)
-      // Gently taper stroke width with fast movement for calligraphic feel.
-      let factor = max(0.68, min(1.18, 1.15 - (speed / 2400.0) * 0.45))
-      activeSegmentWidths.append(baseStrokeWidth * factor)
+    let coalesced = event?.coalescedTouches(for: touch) ?? [touch]
+    let startCount = activeStroke.count
+    var addedAny = false
+    for ct in coalesced {
+      let pt = ct.location(in: self)
+      if let prev = activeStroke.last {
+        let dx = pt.x - prev.x
+        let dy = pt.y - prev.y
+        let distSq = dx * dx + dy * dy
+        if distSq < 2.25 { continue }
+        let dist = sqrt(distSq)
+        let dt = max(0.004, ct.timestamp - (activeTimestamps.last ?? ct.timestamp))
+        let speed = dist / CGFloat(dt)
+        // Gently taper stroke width with fast movement for calligraphic feel.
+        let factor = max(0.68, min(1.18, 1.15 - (speed / 2400.0) * 0.45))
+        activeSegmentWidths.append(baseStrokeWidth * factor)
+      }
+      activeStroke.append(pt)
+      activeTimestamps.append(ct.timestamp)
+      addedAny = true
     }
-    activeStroke.append(pt)
-    activeTimestamps.append(touch.timestamp)
-    setNeedsDisplay()
+    guard addedAny else { return }
+    let tailStart = max(0, min(startCount - 2, activeStroke.count - 3))
+    let dirtyRect = boundingRect(for: activeStroke, from: tailStart, pad: baseStrokeWidth * 1.5 + 4)
+    inkView.setNeedsDisplay(dirtyRect)
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -136,46 +221,131 @@ final class HandwritingCanvasView: UIView {
 
   private func finishActiveStroke() {
     guard !activeStroke.isEmpty else { return }
-    strokes.append(activeStroke)
-    strokeWidthsPerSegment.append(activeSegmentWidths)
-    activeStroke.removeAll()
-    activeTimestamps.removeAll()
-    activeSegmentWidths.removeAll()
-    setNeedsDisplay()
+    let finishedPts = activeStroke
+    let finishedWidths = activeSegmentWidths
+    strokes.append(finishedPts)
+    strokeWidthsPerSegment.append(finishedWidths)
+    appendStrokeToCompletedImage(finishedPts, widths: finishedWidths)
+    let dirtyRect = boundingRect(for: finishedPts, from: 0, pad: baseStrokeWidth * 1.5 + 4)
+    activeStroke.removeAll(keepingCapacity: true)
+    activeTimestamps.removeAll(keepingCapacity: true)
+    activeSegmentWidths.removeAll(keepingCapacity: true)
+    inkView.setNeedsDisplay(dirtyRect)
     onStrokesChanged?(strokes)
   }
 
-  override func draw(_ rect: CGRect) {
-    super.draw(rect)
-    guard let ctx = UIGraphicsGetCurrentContext() else { return }
+  private func makeGuidePath(for rect: CGRect) -> CGPath {
+    let path = CGMutablePath()
+    let midX = rect.midX
+    let midY = rect.midY
+    path.move(to: CGPoint(x: 0, y: midY))
+    path.addLine(to: CGPoint(x: rect.width, y: midY))
+    path.move(to: CGPoint(x: midX, y: 0))
+    path.addLine(to: CGPoint(x: midX, y: rect.height))
+    path.move(to: .zero)
+    path.addLine(to: CGPoint(x: rect.width, y: rect.height))
+    path.move(to: CGPoint(x: rect.width, y: 0))
+    path.addLine(to: CGPoint(x: 0, y: rect.height))
+    return path
+  }
 
-    // Draw faint dashed 米字格
+  private func boundingRect(for pts: [CGPoint], from startIndex: Int, pad: CGFloat) -> CGRect {
+    guard startIndex < pts.count else { return .null }
+    var minX = CGFloat.greatestFiniteMagnitude
+    var minY = CGFloat.greatestFiniteMagnitude
+    var maxX = -CGFloat.greatestFiniteMagnitude
+    var maxY = -CGFloat.greatestFiniteMagnitude
+    for i in startIndex..<pts.count {
+      let p = pts[i]
+      if p.x < minX { minX = p.x }
+      if p.y < minY { minY = p.y }
+      if p.x > maxX { maxX = p.x }
+      if p.y > maxY { maxY = p.y }
+    }
+    return CGRect(
+      x: minX - pad,
+      y: minY - pad,
+      width: (maxX - minX) + pad * 2,
+      height: (maxY - minY) + pad * 2
+    )
+  }
+
+  private func rendererFormat() -> UIGraphicsImageRendererFormat {
+    let fmt = UIGraphicsImageRendererFormat.default()
+    fmt.opaque = false
+    if let scale = window?.screen.scale, scale > 0 {
+      fmt.scale = scale
+    }
+    return fmt
+  }
+
+  private func appendStrokeToCompletedImage(_ pts: [CGPoint], widths: [CGFloat]) {
+    guard bounds.width > 0 && bounds.height > 0 else { return }
+    let prev = completedStrokesImage
+    let renderer = UIGraphicsImageRenderer(size: bounds.size, format: rendererFormat())
+    completedStrokesImage = renderer.image { ctx in
+      prev?.draw(at: .zero)
+      drawStroke(pts, widths: widths, in: ctx.cgContext)
+    }
+  }
+
+  private func rebuildCompletedStrokesImage() {
+    guard !strokes.isEmpty, bounds.width > 0, bounds.height > 0 else {
+      completedStrokesImage = nil
+      return
+    }
+    let renderer = UIGraphicsImageRenderer(size: bounds.size, format: rendererFormat())
+    completedStrokesImage = renderer.image { ctx in
+      let cg = ctx.cgContext
+      for (idx, pts) in strokes.enumerated() {
+        let widths = idx < strokeWidthsPerSegment.count ? strokeWidthsPerSegment[idx] : []
+        drawStroke(pts, widths: widths, in: cg)
+      }
+    }
+  }
+
+  fileprivate func drawActiveStroke(in ctx: CGContext, dirtyRect: CGRect) {
+    let pts = activeStroke
+    let widths = activeSegmentWidths
+    guard let first = pts.first else { return }
     ctx.saveGState()
-    ctx.setStrokeColor(guideColor.cgColor)
-    ctx.setLineWidth(0.8)
-    ctx.setLineDash(phase: 0, lengths: [4, 4])
+    ctx.setFillColor(inkColor.cgColor)
+    ctx.setStrokeColor(inkColor.cgColor)
+    ctx.setLineCap(.round)
+    ctx.setLineJoin(.round)
 
-    let midX = bounds.midX
-    let midY = bounds.midY
-    ctx.move(to: CGPoint(x: 0, y: midY))
-    ctx.addLine(to: CGPoint(x: bounds.width, y: midY))
-    ctx.move(to: CGPoint(x: midX, y: 0))
-    ctx.addLine(to: CGPoint(x: midX, y: bounds.height))
-    ctx.move(to: .zero)
-    ctx.addLine(to: CGPoint(x: bounds.width, y: bounds.height))
-    ctx.move(to: CGPoint(x: bounds.width, y: 0))
-    ctx.addLine(to: CGPoint(x: 0, y: bounds.height))
-    ctx.strokePath()
+    if pts.count == 1 {
+      let r = baseStrokeWidth * 0.55
+      let dotRect = CGRect(x: first.x - r, y: first.y - r, width: r * 2, height: r * 2)
+      if dotRect.intersects(dirtyRect) {
+        ctx.fillEllipse(in: dotRect)
+      }
+      ctx.restoreGState()
+      return
+    }
+
+    var prevMid = first
+    for i in 1..<pts.count {
+      let p0 = pts[i - 1]
+      let p1 = pts[i]
+      let nextMid = (i == pts.count - 1) ? p1 : CGPoint(x: (p0.x + p1.x) * 0.5, y: (p0.y + p1.y) * 0.5)
+      let w = (i - 1 < widths.count) ? widths[i - 1] : baseStrokeWidth
+      let pad = w + 2
+      let minX = min(prevMid.x, min(p0.x, nextMid.x)) - pad
+      let maxX = max(prevMid.x, max(p0.x, nextMid.x)) + pad
+      let minY = min(prevMid.y, min(p0.y, nextMid.y)) - pad
+      let maxY = max(prevMid.y, max(p0.y, nextMid.y)) + pad
+      let segRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+      if segRect.intersects(dirtyRect) {
+        ctx.beginPath()
+        ctx.move(to: prevMid)
+        ctx.addQuadCurve(to: nextMid, control: p0)
+        ctx.setLineWidth(w)
+        ctx.strokePath()
+      }
+      prevMid = nextMid
+    }
     ctx.restoreGState()
-
-    // Draw completed strokes + active stroke
-    for (idx, pts) in strokes.enumerated() {
-      let widths = idx < strokeWidthsPerSegment.count ? strokeWidthsPerSegment[idx] : []
-      drawStroke(pts, widths: widths, in: ctx)
-    }
-    if !activeStroke.isEmpty {
-      drawStroke(activeStroke, widths: activeSegmentWidths, in: ctx)
-    }
   }
 
   private func drawStroke(_ pts: [CGPoint], widths: [CGFloat], in ctx: CGContext) {
@@ -222,5 +392,19 @@ final class HandwritingCanvasView: UIView {
       ctx.strokePath()
     }
     ctx.restoreGState()
+  }
+}
+
+private final class HandwritingInkView: UIView {
+  weak var owner: HandwritingCanvasView?
+
+  override func draw(_ rect: CGRect) {
+    guard let owner, let ctx = UIGraphicsGetCurrentContext() else { return }
+    if let cached = owner.completedStrokesImage {
+      cached.draw(in: bounds)
+    }
+    if !owner.activeStroke.isEmpty {
+      owner.drawActiveStroke(in: ctx, dirtyRect: rect)
+    }
   }
 }

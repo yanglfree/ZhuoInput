@@ -91,6 +91,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(viewModel.panelMode, KeyboardPanelMode.letters);
       expect(find.textContaining('你好'), findsWidgets);
+      // Allow the 450 ms stats debounce timer to fire cleanly before test ends.
+      await tester.pump(const Duration(milliseconds: 500));
     },
   );
 
@@ -220,6 +222,33 @@ void main() {
       viewModel.onHandwritingClear();
       await tester.pump(const Duration(milliseconds: 1100));
       expect(viewModel.response.candidates, isEmpty);
+    },
+  );
+
+  test(
+    '50 handwriting stroke updates update handwritingRepaintNotifier with 0 KeyboardViewModel notifications',
+    () {
+      var vmNotifications = 0;
+      var repaintNotifications = 0;
+      viewModel.addListener(() => vmNotifications++);
+      viewModel.handwritingRepaintNotifier.addListener(
+        () => repaintNotifications++,
+      );
+
+      viewModel.onHandwritingStrokeStart(const Offset(10, 10));
+      expect(vmNotifications, 1);
+      vmNotifications = 0;
+      final repaintBeforeUpdates = repaintNotifications;
+
+      for (int i = 1; i <= 50; i++) {
+        viewModel.onHandwritingStrokeUpdate(
+          Offset(10.0 + i * 3.0, 10.0 + i * 2.0),
+        );
+      }
+
+      expect(vmNotifications, 0);
+      expect(repaintNotifications, repaintBeforeUpdates + 50);
+      expect(viewModel.rawHandwritingStrokes.single.length, 51);
     },
   );
 }

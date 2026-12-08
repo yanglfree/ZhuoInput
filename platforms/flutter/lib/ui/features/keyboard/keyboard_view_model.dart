@@ -48,6 +48,8 @@ class KeyboardViewModel extends ChangeNotifier {
   final List<List<Offset>> _handwritingStrokes = <List<Offset>>[];
   List<List<Offset>> get handwritingStrokes =>
       List<List<Offset>>.unmodifiable(_handwritingStrokes);
+  List<List<Offset>> get rawHandwritingStrokes => _handwritingStrokes;
+  final ValueNotifier<int> handwritingRepaintNotifier = ValueNotifier<int>(0);
 
   bool _isHandwritingCandidatesActive = false;
   bool get isHandwritingCandidatesActive => _isHandwritingCandidatesActive;
@@ -95,7 +97,10 @@ class KeyboardViewModel extends ChangeNotifier {
   void setLayoutMode(SoftKeyboardLayout next, {bool persistDefault = false}) {
     if (_layoutMode == next && _panelMode == KeyboardPanelMode.letters) return;
     _cancelHandwritingFadeTimer();
-    _handwritingStrokes.clear();
+    if (_handwritingStrokes.isNotEmpty) {
+      _handwritingStrokes.clear();
+      handwritingRepaintNotifier.value++;
+    }
     _isHandwritingCandidatesActive = false;
     _isAssociativeActive = false;
     _hasFadedPendingCommit = false;
@@ -135,6 +140,8 @@ class KeyboardViewModel extends ChangeNotifier {
 
   void onHandwritingStrokeStart(Offset pt) {
     _cancelHandwritingFadeTimer();
+    final wasEmpty = _handwritingStrokes.isEmpty;
+    var stateChanged = false;
     if (_hasFadedPendingCommit &&
         _isHandwritingCandidatesActive &&
         _response.candidates.isNotEmpty &&
@@ -147,24 +154,34 @@ class KeyboardViewModel extends ChangeNotifier {
       _isHandwritingCandidatesActive = false;
       _isAssociativeActive = false;
       _handwritingStrokes.clear();
+      stateChanged = true;
     } else if (_isAssociativeActive && _handwritingStrokes.isEmpty) {
       _isAssociativeActive = false;
+      stateChanged = true;
     }
-    _hasFadedPendingCommit = false;
+    if (_hasFadedPendingCommit) {
+      _hasFadedPendingCommit = false;
+      stateChanged = true;
+    }
     _handwritingStrokes.add(<Offset>[pt]);
-    notifyListeners();
+    handwritingRepaintNotifier.value++;
+    if (wasEmpty || stateChanged) {
+      notifyListeners();
+    }
   }
 
   void onHandwritingStrokeUpdate(Offset pt) {
     if (_handwritingStrokes.isEmpty) {
       _handwritingStrokes.add(<Offset>[pt]);
-    } else {
-      final current = _handwritingStrokes.last;
-      if (current.isEmpty || (current.last - pt).distanceSquared >= 2.0) {
-        current.add(pt);
-      }
+      handwritingRepaintNotifier.value++;
+      notifyListeners();
+      return;
     }
-    notifyListeners();
+    final current = _handwritingStrokes.last;
+    if (current.isEmpty || (current.last - pt).distanceSquared >= 2.25) {
+      current.add(pt);
+      handwritingRepaintNotifier.value++;
+    }
   }
 
   void onHandwritingStrokeEnd() {
@@ -178,6 +195,7 @@ class KeyboardViewModel extends ChangeNotifier {
     _cancelHandwritingFadeTimer();
     if (_handwritingStrokes.isNotEmpty) {
       _handwritingStrokes.removeLast();
+      handwritingRepaintNotifier.value++;
       if (_handwritingStrokes.isNotEmpty) {
         _runHandwritingRecognition();
         _scheduleHandwritingOverlayFade();
@@ -220,7 +238,10 @@ class KeyboardViewModel extends ChangeNotifier {
   void onHandwritingClear() {
     _triggerHaptic();
     _cancelHandwritingFadeTimer();
-    _handwritingStrokes.clear();
+    if (_handwritingStrokes.isNotEmpty) {
+      _handwritingStrokes.clear();
+      handwritingRepaintNotifier.value++;
+    }
     _isHandwritingCandidatesActive = false;
     _isAssociativeActive = false;
     _hasFadedPendingCommit = false;
@@ -258,6 +279,7 @@ class KeyboardViewModel extends ChangeNotifier {
     _handwritingFadeTimer = Timer(Duration(milliseconds: delayMs), () {
       if (_handwritingStrokes.isEmpty) return;
       _handwritingStrokes.clear();
+      handwritingRepaintNotifier.value++;
       _hasFadedPendingCommit =
           _isHandwritingCandidatesActive && _response.candidates.isNotEmpty;
       notifyListeners();
@@ -268,7 +290,10 @@ class KeyboardViewModel extends ChangeNotifier {
     if (!_repository.isReady) return;
     _cancelHandwritingFadeTimer();
     final res = _repository.commitHandwritingCandidate(globalIndex);
-    _handwritingStrokes.clear();
+    if (_handwritingStrokes.isNotEmpty) {
+      _handwritingStrokes.clear();
+      handwritingRepaintNotifier.value++;
+    }
     _hasFadedPendingCommit = false;
     _isHandwritingCandidatesActive = false;
     if (res.commitText != null && res.commitText!.isNotEmpty) {
@@ -363,7 +388,10 @@ class KeyboardViewModel extends ChangeNotifier {
       if (res.commitText != null && res.commitText!.isNotEmpty) {
         _insertText(res.commitText!);
       }
-      _handwritingStrokes.clear();
+      if (_handwritingStrokes.isNotEmpty) {
+        _handwritingStrokes.clear();
+        handwritingRepaintNotifier.value++;
+      }
       _isHandwritingCandidatesActive = false;
       _hasFadedPendingCommit = false;
     }
@@ -576,7 +604,10 @@ class KeyboardViewModel extends ChangeNotifier {
 
   void resetAll() {
     _cancelHandwritingFadeTimer();
-    _handwritingStrokes.clear();
+    if (_handwritingStrokes.isNotEmpty) {
+      _handwritingStrokes.clear();
+      handwritingRepaintNotifier.value++;
+    }
     _isHandwritingCandidatesActive = false;
     _isAssociativeActive = false;
     _hasFadedPendingCommit = false;
@@ -716,6 +747,7 @@ class KeyboardViewModel extends ChangeNotifier {
   void dispose() {
     _hudTimer?.cancel();
     _handwritingFadeTimer?.cancel();
+    handwritingRepaintNotifier.dispose();
     _repository.removeListener(_onRepositoryChanged);
     super.dispose();
   }

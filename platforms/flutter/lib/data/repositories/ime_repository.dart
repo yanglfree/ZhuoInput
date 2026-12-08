@@ -46,6 +46,8 @@ class ImeRepository extends ChangeNotifier {
   DictionaryStats _stats = const DictionaryStats();
   DictionaryStats get stats => _stats;
 
+  Timer? _statsDebounceTimer;
+
   List<CustomPhraseEntry> _customPhrases = const <CustomPhraseEntry>[];
   List<CustomPhraseEntry> get customPhrases => _customPhrases;
 
@@ -279,9 +281,30 @@ class ImeRepository extends ChangeNotifier {
     return ok;
   }
 
+  static bool _statsEqual(DictionaryStats a, DictionaryStats b) {
+    return a.systemEntries == b.systemEntries &&
+        a.systemBigrams == b.systemBigrams &&
+        a.userWords == b.userWords &&
+        a.userCommits == b.userCommits &&
+        a.userBigrams == b.userBigrams &&
+        a.suppressedWords == b.suppressedWords &&
+        a.customPhrases == b.customPhrases;
+  }
+
+  void _scheduleRefreshStats() {
+    if (!_isReady) return;
+    _statsDebounceTimer?.cancel();
+    _statsDebounceTimer = Timer(const Duration(milliseconds: 450), () {
+      _statsDebounceTimer = null;
+      refreshStats();
+    });
+  }
+
   void refreshStats() {
     if (!_isReady) return;
-    _stats = _ffi.getStats();
+    final next = _ffi.getStats();
+    if (_statsEqual(_stats, next)) return;
+    _stats = next;
     notifyListeners();
   }
 
@@ -295,7 +318,7 @@ class ImeRepository extends ChangeNotifier {
 
   EngineKeyResponse processChar(String ch, {int modifiers = 0}) {
     final res = _ffi.processChar(ch, modifiers: modifiers);
-    if (res.commitText != null) refreshStats();
+    if (res.commitText != null) _scheduleRefreshStats();
     return res;
   }
 
@@ -304,19 +327,19 @@ class ImeRepository extends ChangeNotifier {
       rawKeycode: keycode,
       modifiers: modifiers,
     );
-    if (res.commitText != null) refreshStats();
+    if (res.commitText != null) _scheduleRefreshStats();
     return res;
   }
 
   EngineKeyResponse selectCandidateInPage(int indexInPage) {
     final res = _ffi.selectCandidateInPage(indexInPage);
-    if (res.commitText != null) refreshStats();
+    if (res.commitText != null) _scheduleRefreshStats();
     return res;
   }
 
   EngineKeyResponse selectCandidateAt(int globalIndex) {
     final res = _ffi.selectCandidateAt(globalIndex);
-    if (res.commitText != null) refreshStats();
+    if (res.commitText != null) _scheduleRefreshStats();
     return res;
   }
 
@@ -366,7 +389,7 @@ class ImeRepository extends ChangeNotifier {
 
   EngineKeyResponse commitHandwritingCandidate(int globalIndex) {
     final res = _ffi.commitHandwritingCandidate(globalIndex);
-    if (res.commitText != null) refreshStats();
+    if (res.commitText != null) _scheduleRefreshStats();
     return res;
   }
 
@@ -381,6 +404,8 @@ class ImeRepository extends ChangeNotifier {
 
   @override
   void dispose() {
+    _statsDebounceTimer?.cancel();
+    _statsDebounceTimer = null;
     _ffi.flushUserDict();
     _ffi.dispose();
     super.dispose();

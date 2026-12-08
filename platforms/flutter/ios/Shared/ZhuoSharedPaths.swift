@@ -5,7 +5,13 @@ enum ZhuoSharedPaths {
   static let appGroupId = "group.com.youdroid.inputmethod.zhuo"
   static let configNotificationName = "com.youdroid.inputmethod.zhuo.configChanged"
 
-  static func sharedUserDir() -> URL {
+  private static let cacheLock = NSLock()
+  private static var cachedBundleDicts: [String: URL] = [:]
+  private static var cachedContainingDicts: [String: URL] = [:]
+  private static var cachedBundleHandwritingURL: URL?
+  private static var cachedContainingHandwritingURL: URL?
+
+  private static let cachedUserDir: URL = {
     if let groupUrl = FileManager.default.containerURL(
       forSecurityApplicationGroupIdentifier: appGroupId
     ) {
@@ -20,18 +26,26 @@ enum ZhuoSharedPaths {
     let dir = appSupport.appendingPathComponent("ZhuoInput", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir
+  }()
+
+  private static let cachedSystemDictURL: URL = cachedUserDir.appendingPathComponent("system.zdict")
+  private static let cachedSeedDictURL: URL = cachedUserDir.appendingPathComponent("seed.zdict")
+  private static let cachedHandwritingModelURL: URL = cachedUserDir.appendingPathComponent("handwriting.zhand")
+
+  static func sharedUserDir() -> URL {
+    cachedUserDir
   }
 
   static func sharedSystemDictURL() -> URL {
-    sharedUserDir().appendingPathComponent("system.zdict")
+    cachedSystemDictURL
   }
 
   static func sharedSeedDictURL() -> URL {
-    sharedUserDir().appendingPathComponent("seed.zdict")
+    cachedSeedDictURL
   }
 
   static func sharedHandwritingModelURL() -> URL {
-    sharedUserDir().appendingPathComponent("handwriting.zhand")
+    cachedHandwritingModelURL
   }
 
   static func isValidDict(at url: URL) -> Bool {
@@ -61,6 +75,13 @@ enum ZhuoSharedPaths {
   }
 
   static func bundleAssetHandwritingURL() -> URL? {
+    cacheLock.lock()
+    if let cached = cachedBundleHandwritingURL {
+      cacheLock.unlock()
+      return cached
+    }
+    cacheLock.unlock()
+
     let candidates: [URL?] = [
       Bundle.main.url(
         forResource: "handwriting",
@@ -76,6 +97,9 @@ enum ZhuoSharedPaths {
     ]
     for item in candidates {
       if let url = item, isValidHandwritingModel(at: url) {
+        cacheLock.lock()
+        cachedBundleHandwritingURL = url
+        cacheLock.unlock()
         return url
       }
     }
@@ -83,6 +107,13 @@ enum ZhuoSharedPaths {
   }
 
   static func containingAppHandwritingURL() -> URL? {
+    cacheLock.lock()
+    if let cached = cachedContainingHandwritingURL {
+      cacheLock.unlock()
+      return cached
+    }
+    cacheLock.unlock()
+
     let bundleURL = Bundle.main.bundleURL
     guard bundleURL.pathExtension == "appex" else {
       return bundleAssetHandwritingURL()
@@ -96,12 +127,22 @@ enum ZhuoSharedPaths {
       appURL.appendingPathComponent("handwriting.zhand"),
     ]
     for url in candidates where isValidHandwritingModel(at: url) {
+      cacheLock.lock()
+      cachedContainingHandwritingURL = url
+      cacheLock.unlock()
       return url
     }
     return nil
   }
 
   static func bundleAssetDictURL(named name: String) -> URL? {
+    cacheLock.lock()
+    if let cached = cachedBundleDicts[name] {
+      cacheLock.unlock()
+      return cached
+    }
+    cacheLock.unlock()
+
     let candidates: [URL?] = [
       Bundle.main.url(
         forResource: name,
@@ -117,6 +158,9 @@ enum ZhuoSharedPaths {
     ]
     for item in candidates {
       if let url = item, isValidDict(at: url) {
+        cacheLock.lock()
+        cachedBundleDicts[name] = url
+        cacheLock.unlock()
         return url
       }
     }
@@ -126,6 +170,13 @@ enum ZhuoSharedPaths {
   /// Resolves a `.zdict` packaged inside the containing `.app` bundle when called from an
   /// `.appex` extension (e.g. `Runner.app/PlugIns/ZhuoKeyboardExtension.appex` -> `Runner.app`).
   static func containingAppDictURL(named name: String) -> URL? {
+    cacheLock.lock()
+    if let cached = cachedContainingDicts[name] {
+      cacheLock.unlock()
+      return cached
+    }
+    cacheLock.unlock()
+
     let bundleURL = Bundle.main.bundleURL
     guard bundleURL.pathExtension == "appex" else {
       return bundleAssetDictURL(named: name)
@@ -139,6 +190,9 @@ enum ZhuoSharedPaths {
       appURL.appendingPathComponent("\(name).zdict"),
     ]
     for url in candidates where isValidDict(at: url) {
+      cacheLock.lock()
+      cachedContainingDicts[name] = url
+      cacheLock.unlock()
       return url
     }
     return nil

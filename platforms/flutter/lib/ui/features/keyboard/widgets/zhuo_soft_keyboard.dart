@@ -145,16 +145,18 @@ class ZhuoSoftKeyboard extends StatelessWidget {
         );
 
       case KeyboardPanelMode.numericSymbols:
-        return NumericSymbolPanel(
-          palette: palette,
-          metrics: metrics,
-          category: viewModel.symbolCategory,
-          onSelectCategory: viewModel.selectSymbolCategory,
-          onSymbolTap: viewModel.onDirectSymbolTap,
-          onBackspaceTap: viewModel.onBackspaceTap,
-          onSpaceTap: viewModel.onSpaceTap,
-          onEnterTap: viewModel.onEnterTap,
-          onReturnLetters: viewModel.returnToLetters,
+        return RepaintBoundary(
+          child: NumericSymbolPanel(
+            palette: palette,
+            metrics: metrics,
+            category: viewModel.symbolCategory,
+            onSelectCategory: viewModel.selectSymbolCategory,
+            onSymbolTap: viewModel.onDirectSymbolTap,
+            onBackspaceTap: viewModel.onBackspaceTap,
+            onSpaceTap: viewModel.onSpaceTap,
+            onEnterTap: viewModel.onEnterTap,
+            onReturnLetters: viewModel.returnToLetters,
+          ),
         );
 
       case KeyboardPanelMode.letters:
@@ -162,7 +164,8 @@ class ZhuoSoftKeyboard extends StatelessWidget {
           return HandwritingPad(
             palette: palette,
             metrics: metrics,
-            strokes: viewModel.handwritingStrokes,
+            strokes: viewModel.rawHandwritingStrokes,
+            repaintNotifier: viewModel.handwritingRepaintNotifier,
             hasModel: viewModel.hasHandwritingModel,
             hasPendingCandidates:
                 viewModel.isHandwritingCandidatesActive &&
@@ -181,47 +184,51 @@ class ZhuoSoftKeyboard extends StatelessWidget {
           );
         }
         if (viewModel.layoutMode == SoftKeyboardLayout.t9) {
-          return T9KeyGrid(
+          return RepaintBoundary(
+            child: T9KeyGrid(
+              palette: palette,
+              metrics: metrics,
+              isComposing: viewModel.isComposing,
+              isChineseMode: viewModel.response.isChineseMode,
+              t9Syllables: viewModel.t9Syllables,
+              activeSyllable: viewModel.activeT9Syllable,
+              onDigitTap: viewModel.onLetterOrDigitTap,
+              onSyllableTap: viewModel.onT9SyllableTap,
+              onPunctuationTap: viewModel.onDirectSymbolTap,
+              onApostropheTap: viewModel.onT9ApostropheTap,
+              onBackspaceTap: viewModel.onBackspaceTap,
+              onClearTap: viewModel.onClearCompositionTap,
+              onSpaceTap: viewModel.onSpaceTap,
+              onEnterTap: viewModel.onEnterTap,
+              onSymbolsTap: viewModel.openNumericSymbols,
+            ),
+          );
+        }
+        return RepaintBoundary(
+          child: QwertyKeyGrid(
             palette: palette,
             metrics: metrics,
+            schema: viewModel.config.pinyinSchema,
+            shiftState: viewModel.shiftState,
             isComposing: viewModel.isComposing,
             isChineseMode: viewModel.response.isChineseMode,
-            t9Syllables: viewModel.t9Syllables,
-            activeSyllable: viewModel.activeT9Syllable,
-            onDigitTap: viewModel.onLetterOrDigitTap,
-            onSyllableTap: viewModel.onT9SyllableTap,
-            onPunctuationTap: viewModel.onDirectSymbolTap,
-            onApostropheTap: viewModel.onT9ApostropheTap,
+            enablePopup: viewModel.config.enableKeyPopup,
+            onLetterTap: viewModel.onLetterOrDigitTap,
+            onShiftTap: viewModel.onShiftTap,
             onBackspaceTap: viewModel.onBackspaceTap,
-            onClearTap: viewModel.onClearCompositionTap,
             onSpaceTap: viewModel.onSpaceTap,
             onEnterTap: viewModel.onEnterTap,
             onSymbolsTap: viewModel.openNumericSymbols,
-          );
-        }
-        return QwertyKeyGrid(
-          palette: palette,
-          metrics: metrics,
-          schema: viewModel.config.pinyinSchema,
-          shiftState: viewModel.shiftState,
-          isComposing: viewModel.isComposing,
-          isChineseMode: viewModel.response.isChineseMode,
-          enablePopup: viewModel.config.enableKeyPopup,
-          onLetterTap: viewModel.onLetterOrDigitTap,
-          onShiftTap: viewModel.onShiftTap,
-          onBackspaceTap: viewModel.onBackspaceTap,
-          onSpaceTap: viewModel.onSpaceTap,
-          onEnterTap: viewModel.onEnterTap,
-          onSymbolsTap: viewModel.openNumericSymbols,
-          onCommaOrApostropheTap: () {
-            if (viewModel.isComposing) {
-              viewModel.onDirectSymbolTap("'");
-            } else {
-              viewModel.onDirectSymbolTap(',');
-            }
-          },
-          onDotTap: () => viewModel.onDirectSymbolTap('.'),
-          onSpaceSwipeDelta: viewModel.onSpaceSwipeDelta,
+            onCommaOrApostropheTap: () {
+              if (viewModel.isComposing) {
+                viewModel.onDirectSymbolTap("'");
+              } else {
+                viewModel.onDirectSymbolTap(',');
+              }
+            },
+            onDotTap: () => viewModel.onDirectSymbolTap('.'),
+            onSpaceSwipeDelta: viewModel.onSpaceSwipeDelta,
+          ),
         );
     }
   }

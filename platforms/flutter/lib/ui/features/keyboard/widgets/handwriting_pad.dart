@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../domain/models/mobile_config.dart';
@@ -13,6 +14,7 @@ class HandwritingPad extends StatelessWidget {
     required this.palette,
     required this.metrics,
     required this.strokes,
+    this.repaintNotifier,
     required this.hasModel,
     required this.hasPendingCandidates,
     required this.strokeWidth,
@@ -31,6 +33,7 @@ class HandwritingPad extends StatelessWidget {
   final KeyboardPalette palette;
   final KeyboardLayoutMetrics metrics;
   final List<List<Offset>> strokes;
+  final ValueListenable<int>? repaintNotifier;
   final bool hasModel;
   final bool hasPendingCandidates;
   final double strokeWidth;
@@ -185,13 +188,18 @@ class HandwritingPad extends StatelessWidget {
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
-                                CustomPaint(
-                                  painter: _HandwritingCanvasPainter(
-                                    strokes: strokes,
-                                    inkColor: inkColor,
-                                    strokeWidth: strokeWidth,
-                                    guideColor: palette.textSecondary
-                                        .withOpacity(0.18),
+                                RepaintBoundary(
+                                  child: CustomPaint(
+                                    painter: _HandwritingCanvasPainter(
+                                      strokes: strokes,
+                                      inkColor: inkColor,
+                                      strokeWidth: strokeWidth,
+                                      guideColor: palette.textSecondary
+                                          .withOpacity(0.18),
+                                      strokesRevision:
+                                          repaintNotifier?.value ?? 0,
+                                      repaint: repaintNotifier,
+                                    ),
                                   ),
                                 ),
                                 if (strokes.isEmpty)
@@ -321,12 +329,15 @@ class _HandwritingCanvasPainter extends CustomPainter {
     required this.inkColor,
     required this.strokeWidth,
     required this.guideColor,
+    this.strokesRevision = 0,
+    super.repaint,
   });
 
   final List<List<Offset>> strokes;
   final Color inkColor;
   final double strokeWidth;
   final Color guideColor;
+  final int strokesRevision;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -405,7 +416,7 @@ class _HandwritingCanvasPainter extends CustomPainter {
     return oldDelegate.inkColor != inkColor ||
         oldDelegate.strokeWidth != strokeWidth ||
         oldDelegate.guideColor != guideColor ||
-        oldDelegate.strokes.length != strokes.length ||
-        true;
+        oldDelegate.strokesRevision != strokesRevision ||
+        oldDelegate.strokes.length != strokes.length;
   }
 }

@@ -60,16 +60,201 @@ private struct KeyboardPalette {
   )
 }
 
+private enum PrimaryKeyboardLayout: String {
+  case qwerty
+  case t9
+  case handwriting
+}
+
 private enum KeyStyle {
   case primary
   case action
   case accent
 }
 
-/// Reusable tactile keyboard keycap with adaptive dark/light theming and optional corner digit.
+private enum DeckOverlay {
+  case none
+  case symbols
+  case numeric
+  case emoji
+  case expanded
+}
+
+private enum ShiftState {
+  case off
+  case once
+  case locked
+}
+
+/// Process-wide singleton retaining the live mmap dictionary, session, and config across VC
+/// recreations so switching apps/fields reuses the engine in 0 ms without reloading `.zdict`.
+private final class SharedKeyboardEngine {
+  static let shared = SharedKeyboardEngine()
+
+  var enginePtr: OpaquePointer?
+  var sessionPtr: OpaquePointer?
+  var loadedDictPath: String?
+  var hasHandwritingModel = false
+  var configDirty = true
+  var lastConfigRaw: String?
+  var lastCustomPhrasesRaw: String?
+  var activeControllerID: ObjectIdentifier?
+
+  // Cached parsed config values so newly instantiated VCs apply them without re-reading JSON.
+  var enableHaptics = true
+  var enableKeyPopup = true
+  var handwritingStrokeWidth: CGFloat = 5.0
+  var handwritingAutoCommitMs = 950
+  var handwritingInkColorName = "theme"
+  var defaultLayout: PrimaryKeyboardLayout?
+
+  let walQueue = DispatchQueue(label: "com.youdroid.zhuo.walflush", qos: .utility)
+
+  private init() {}
+
+  private func resolveBestDictURL() -> URL? {
+    let sysDict = ZhuoSharedPaths.sharedSystemDictURL()
+    if ZhuoSharedPaths.isValidDict(at: sysDict) {
+      return sysDict
+    }
+    if let appSys = ZhuoSharedPaths.containingAppDictURL(named: "system") {
+      return appSys
+    }
+    if let seed = ZhuoSharedPaths.containingAppDictURL(named: "seed") {
+      return seed
+    }
+    if let bundledSeed = Bundle.main.url(forResource: "seed", withExtension: "zdict"),
+       ZhuoSharedPaths.isValidDict(at: bundledSeed) {
+      return bundledSeed
+    }
+    return nil
+  }
+
+  func ensureEngine(isT9Mode: Bool) {
+    if enginePtr != nil && sessionPtr != nil { return }
+    guard let chosenDict = resolveBestDictURL() else { return }
+    let userDir = ZhuoSharedPaths.sharedUserDir()
+    enginePtr = chosenDict.path.withCString { cDict in
+      userDir.path.withCString { cDir in
+        zhuo_engine_new(cDict, cDir)
+      }
+    }
+    if let eng = enginePtr {
+      loadedDictPath = chosenDict.path
+      sessionPtr = zhuo_session_new(eng)
+      if let s = sessionPtr {
+        zhuo_session_set_t9(s, isT9Mode)
+      }
+      configDirty = true
+    }
+  }
+
+  func hotUpgradeSystemDictIfAvailable(isT9Mode: Bool) -> Bool {
+    guard enginePtr != nil else { return false }
+    if loadedDictPath?.hasSuffix("/system.zdict") == true {
+      return false
+    }
+    let sysDict = ZhuoSharedPaths.sharedSystemDictURL()
+    let targetURL: URL?
+    if ZhuoSharedPaths.isValidDict(at: sysDict) {
+      targetURL = sysDict
+    } else if let appSys = ZhuoSharedPaths.containingAppDictURL(named: "system") {
+      targetURL = appSys
+    } else {
+      targetURL = nil
+    }
+    guard let newDict = targetURL, newDict.path != loadedDictPath else {
+      return false
+    }
+
+    if let s = sessionPtr {
+      if let ptr = zhuo_session_deactivate(s) {
+        zhuo_string_free(ptr)
+      }
+      zhuo_session_free(s)
+      sessionPtr = nil
+    }
+    walQueue.sync {}
+    if let oldEng = enginePtr {
+      _ = zhuo_engine_flush_wal(oldEng)
+      zhuo_engine_free(oldEng)
+      enginePtr = nil
+    }
+    loadedDictPath = nil
+    hasHandwritingModel = false
+    lastConfigRaw = nil
+    lastCustomPhrasesRaw = nil
+    configDirty = true
+    ensureEngine(isT9Mode: isT9Mode)
+    return enginePtr != nil
+  }
+
+  func ensureHandwritingModelLoaded() -> Bool {
+    if hasHandwritingModel { return true }
+    guard let eng = enginePtr else { return false }
+    let hwCandidates: [URL?] = [
+      ZhuoSharedPaths.sharedHandwritingModelURL(),
+      ZhuoSharedPaths.containingAppHandwritingURL(),
+      Bundle.main.url(forResource: "handwriting", withExtension: "zhand"),
+    ]
+    for cand in hwCandidates {
+      if let url = cand, ZhuoSharedPaths.isValidHandwritingModel(at: url) {
+        let loaded = url.path.withCString { cPath in
+          zhuo_engine_load_handwriting_model(eng, cPath)
+        }
+        if loaded {
+          hasHandwritingModel = true
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  func dispatchAsyncWalFlush() {
+    guard let eng = enginePtr else { return }
+    walQueue.async {
+      _ = zhuo_engine_flush_wal(eng)
+    }
+  }
+
+  func deactivateAndFlushIfActive(controllerID: ObjectIdentifier) {
+    guard activeControllerID == controllerID else { return }
+    activeControllerID = nil
+    if let s = sessionPtr, let ptr = zhuo_session_deactivate(s) {
+      zhuo_string_free(ptr)
+    }
+    dispatchAsyncWalFlush()
+  }
+}
+
+/// Container view that caches `layer.shadowPath` keyed by `bounds.size` to avoid offscreen shadow passes.
+private final class ShadowContainerView: UIView {
+  private var lastShadowBounds: CGSize = .zero
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    updateShadowPathIfNeeded()
+  }
+
+  func updateShadowPathIfNeeded() {
+    guard bounds.width > 0, bounds.height > 0, bounds.size != lastShadowBounds else { return }
+    lastShadowBounds = bounds.size
+    layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+  }
+}
+
+/// Reusable tactile keyboard keycap with adaptive dark/light theming, cached `shadowPath`, and optional corner digit.
 private final class ThemedKeyButton: UIButton {
-  let keyStyle: KeyStyle
+  var keyStyle: KeyStyle {
+    didSet {
+      if keyStyle != oldValue {
+        apply(palette: currentPalette)
+      }
+    }
+  }
   private var currentPalette: KeyboardPalette = .dark
+  private var appliedPaletteIsDark: Bool?
   private var cornerLabel: UILabel?
   var onTap: (() -> Void)?
   var onPressDown: ((ThemedKeyButton) -> Void)?
@@ -77,8 +262,13 @@ private final class ThemedKeyButton: UIButton {
   /// When placed inside a scroll view (e.g., expanded candidate grid), cancel tap if finger
   /// drifts beyond this threshold or if the enclosing `KeyboardScrollView` is scrolling.
   var maxTapDrift: CGFloat?
+  var candidateGlobalIndex: Int = 0
+  var didTriggerLongPress = false
   private var touchDownWindowPoint: CGPoint?
   private var didCancelByDrag = false
+  private var lastShadowBounds: CGSize = .zero
+  private var cachedTitle: String?
+  private var cachedFontSize: CGFloat = 0
 
   init(
     title: String? = nil,
@@ -87,6 +277,7 @@ private final class ThemedKeyButton: UIButton {
     fontSize: CGFloat = 17,
     fontWeight: UIFont.Weight = .medium,
     style: KeyStyle = .primary,
+    translatesAutoresizing: Bool = false,
     onTap: (() -> Void)? = nil
   ) {
     self.keyStyle = style
@@ -98,13 +289,20 @@ private final class ThemedKeyButton: UIButton {
     layer.shadowRadius = 0.5
     layer.shadowOpacity = 1
     clipsToBounds = false
-    translatesAutoresizingMaskIntoConstraints = false
+    translatesAutoresizingMaskIntoConstraints = translatesAutoresizing
 
     if let symbolName {
       let cfg = UIImage.SymbolConfiguration(pointSize: fontSize, weight: .medium)
       setImage(UIImage(systemName: symbolName, withConfiguration: cfg), for: .normal)
     } else if let title {
+      cachedTitle = title
+      cachedFontSize = fontSize
       setTitle(title, for: .normal)
+      titleLabel?.font = .systemFont(ofSize: fontSize, weight: fontWeight)
+      titleLabel?.adjustsFontSizeToFitWidth = true
+      titleLabel?.minimumScaleFactor = 0.75
+    } else {
+      cachedFontSize = fontSize
       titleLabel?.font = .systemFont(ofSize: fontSize, weight: fontWeight)
       titleLabel?.adjustsFontSizeToFitWidth = true
       titleLabel?.minimumScaleFactor = 0.75
@@ -126,11 +324,16 @@ private final class ThemedKeyButton: UIButton {
 
     addAction(UIAction { [weak self] _ in
       guard let self else { return }
+      self.didTriggerLongPress = false
       self.onPressDown?(self)
     }, for: .touchDown)
     addAction(UIAction { [weak self] _ in
       guard let self else { return }
       self.onPressEnd?()
+      if self.didTriggerLongPress {
+        self.didTriggerLongPress = false
+        return
+      }
       if self.didCancelByDrag {
         self.didCancelByDrag = false
         return
@@ -152,6 +355,21 @@ private final class ThemedKeyButton: UIButton {
     fatalError("init(coder:) has not been implemented")
   }
 
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if bounds.width > 0, bounds.height > 0, bounds.size != lastShadowBounds {
+      lastShadowBounds = bounds.size
+      layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+    }
+  }
+
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    if maxTapDrift == nil {
+      return bounds.inset(by: UIEdgeInsets(top: -3, left: -2, bottom: -3, right: -2)).contains(point)
+    }
+    return super.point(inside: point, with: event)
+  }
+
   override var isHighlighted: Bool {
     didSet {
       updateFillColor()
@@ -160,6 +378,7 @@ private final class ThemedKeyButton: UIButton {
 
   override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
     didCancelByDrag = false
+    didTriggerLongPress = false
     touchDownWindowPoint = touch.location(in: nil)
     return super.beginTracking(touch, with: event)
   }
@@ -197,6 +416,29 @@ private final class ThemedKeyButton: UIButton {
     return nil
   }
 
+  func configureExpandedCell(
+    globalIndex: Int,
+    title: String,
+    fontSize: CGFloat,
+    palette: KeyboardPalette,
+    isDark: Bool
+  ) {
+    candidateGlobalIndex = globalIndex
+    tag = globalIndex
+    if cachedTitle != title {
+      cachedTitle = title
+      setTitle(title, for: .normal)
+    }
+    if cachedFontSize != fontSize {
+      cachedFontSize = fontSize
+      titleLabel?.font = .systemFont(ofSize: fontSize, weight: .regular)
+    }
+    if appliedPaletteIsDark != isDark {
+      appliedPaletteIsDark = isDark
+      apply(palette: palette)
+    }
+  }
+
   func apply(palette: KeyboardPalette) {
     currentPalette = palette
     let fg: UIColor = (keyStyle == .accent) ? .white : palette.textPrimary
@@ -219,20 +461,6 @@ private final class ThemedKeyButton: UIButton {
       backgroundColor = isHighlighted ? currentPalette.accentHighlighted : currentPalette.accent
     }
   }
-}
-
-private enum DeckOverlay {
-  case none
-  case symbols
-  case numeric
-  case emoji
-  case expanded
-}
-
-private enum ShiftState {
-  case off
-  case once
-  case locked
 }
 
 private struct EmojiCategory {
@@ -504,63 +732,40 @@ private enum SymbolCatalog {
   }
 }
 
-/// Flat grid cell for the Sogou-style categorized symbol panel with hairline borders and optional `英` badge.
+/// Pooled grid cell for the Sogou-style categorized symbol panel with hairline borders and optional `英` badge.
 private final class SymbolGridCellButton: UIButton {
   private var currentPalette: KeyboardPalette = .dark
-  private var badgeLabel: UILabel?
+  private let badgeLabel = UILabel()
   private let rightBorder = UIView()
   private let bottomBorder = UIView()
-  var onTap: (() -> Void)?
+  var symbolText: String = ""
+  var onSelectSymbol: ((String) -> Void)?
   private var touchDownWindowPoint: CGPoint?
   private var didCancelByDrag = false
+  private var lastTitle: String?
+  private var lastFontSize: CGFloat = 0
+  private var lastBadge: String?
+  private var lastAppliedIsDark: Bool?
 
-  init(item: SymbolItem, showRightBorder: Bool, onTap: @escaping () -> Void) {
-    self.onTap = onTap
+  init(onSelect: @escaping (String) -> Void) {
+    self.onSelectSymbol = onSelect
     super.init(frame: .zero)
-    translatesAutoresizingMaskIntoConstraints = false
 
-    setTitle(item.text, for: .normal)
-    let fontSize: CGFloat = item.text.count >= 5 ? 12 : (item.text.count >= 2 ? 14 : 18)
-    titleLabel?.font = .systemFont(ofSize: fontSize, weight: .regular)
     titleLabel?.adjustsFontSizeToFitWidth = true
     titleLabel?.minimumScaleFactor = 0.72
     titleLabel?.lineBreakMode = .byClipping
 
-    if let badge = item.badge {
-      let lbl = UILabel()
-      lbl.text = badge
-      lbl.font = .systemFont(ofSize: 9, weight: .regular)
-      lbl.isUserInteractionEnabled = false
-      lbl.translatesAutoresizingMaskIntoConstraints = false
-      addSubview(lbl)
-      NSLayoutConstraint.activate([
-        lbl.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-        lbl.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
-      ])
-      badgeLabel = lbl
-    }
+    badgeLabel.font = .systemFont(ofSize: 9, weight: .regular)
+    badgeLabel.textAlignment = .right
+    badgeLabel.isUserInteractionEnabled = false
+    badgeLabel.isHidden = true
+    addSubview(badgeLabel)
 
-    rightBorder.isHidden = !showRightBorder
     rightBorder.isUserInteractionEnabled = false
-    rightBorder.translatesAutoresizingMaskIntoConstraints = false
     addSubview(rightBorder)
 
     bottomBorder.isUserInteractionEnabled = false
-    bottomBorder.translatesAutoresizingMaskIntoConstraints = false
     addSubview(bottomBorder)
-
-    NSLayoutConstraint.activate([
-      heightAnchor.constraint(equalToConstant: 43),
-      rightBorder.topAnchor.constraint(equalTo: topAnchor),
-      rightBorder.bottomAnchor.constraint(equalTo: bottomAnchor),
-      rightBorder.trailingAnchor.constraint(equalTo: trailingAnchor),
-      rightBorder.widthAnchor.constraint(equalToConstant: 0.5),
-
-      bottomBorder.leadingAnchor.constraint(equalTo: leadingAnchor),
-      bottomBorder.trailingAnchor.constraint(equalTo: trailingAnchor),
-      bottomBorder.bottomAnchor.constraint(equalTo: bottomAnchor),
-      bottomBorder.heightAnchor.constraint(equalToConstant: 0.5),
-    ])
 
     addAction(UIAction { [weak self] _ in
       guard let self else { return }
@@ -573,13 +778,51 @@ private final class SymbolGridCellButton: UIButton {
         if let sv = cur as? KeyboardScrollView, sv.shouldSuppressChildTap { return }
         v = cur.superview
       }
-      self.onTap?()
+      self.onSelectSymbol?(self.symbolText)
     }, for: .touchUpInside)
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) {
     fatalError("init(coder:) has not been implemented")
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let w = bounds.width
+    let h = bounds.height
+    rightBorder.frame = CGRect(x: w - 0.5, y: 0, width: 0.5, height: h)
+    bottomBorder.frame = CGRect(x: 0, y: h - 0.5, width: w, height: 0.5)
+    if !badgeLabel.isHidden {
+      badgeLabel.frame = CGRect(x: w - 18, y: 3, width: 13, height: 12)
+    }
+  }
+
+  func configure(item: SymbolItem, showRightBorder: Bool, palette: KeyboardPalette, isDark: Bool) {
+    symbolText = item.text
+    if lastTitle != item.text {
+      lastTitle = item.text
+      setTitle(item.text, for: .normal)
+    }
+    let fontSize: CGFloat = item.text.count >= 5 ? 12 : (item.text.count >= 2 ? 14 : 18)
+    if lastFontSize != fontSize {
+      lastFontSize = fontSize
+      titleLabel?.font = .systemFont(ofSize: fontSize, weight: .regular)
+    }
+    if lastBadge != item.badge {
+      lastBadge = item.badge
+      if let b = item.badge {
+        badgeLabel.text = b
+        badgeLabel.isHidden = false
+      } else {
+        badgeLabel.isHidden = true
+      }
+    }
+    rightBorder.isHidden = !showRightBorder
+    if lastAppliedIsDark != isDark {
+      lastAppliedIsDark = isDark
+      apply(palette: palette)
+    }
   }
 
   override var isHighlighted: Bool {
@@ -620,7 +863,7 @@ private final class SymbolGridCellButton: UIButton {
   func apply(palette: KeyboardPalette) {
     currentPalette = palette
     setTitleColor(palette.textPrimary, for: .normal)
-    badgeLabel?.textColor = palette.textSecondary
+    badgeLabel.textColor = palette.textSecondary
     rightBorder.backgroundColor = palette.separator
     bottomBorder.backgroundColor = palette.separator
     backgroundColor = isHighlighted ? palette.keyHighlighted : kHitSurfaceTint
@@ -636,11 +879,11 @@ private enum KeyboardScrollAxis {
 /// - Vertical scrollable lists/grids default to `delaysContentTouches = true` (like native iOS
 ///   tables/collections) so swiping never accidentally highlights or triggers child buttons.
 /// - Tracks active pan/deceleration state (`shouldSuppressChildTap`) to prevent scroll-lift misfires.
-/// - Optional edge/gap hit snapping (`snapStack`) so touches in leading padding or inter-item
+/// - Optional edge/gap hit snapping (`snapContainer`) so touches in leading padding or inter-item
 ///   gaps inside the candidate bar or T9 rail still land on the intended item on a clean tap.
 private final class KeyboardScrollView: UIScrollView {
   let scrollAxis: KeyboardScrollAxis
-  weak var snapStack: UIStackView?
+  weak var snapContainer: UIView?
   var snapLeadingEdge = false
   private var lastPanActiveTime: CFTimeInterval = 0
 
@@ -699,71 +942,82 @@ private final class KeyboardScrollView: UIScrollView {
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     let hit = super.hitTest(point, with: event)
-    guard let stack = snapStack,
+    guard let container = snapContainer,
           self.point(inside: point, with: event),
-          hit == nil || hit === self || hit === stack else {
+          hit == nil || hit === self || hit === container else {
       return hit
     }
-    let controls = stack.arrangedSubviews.compactMap { $0 as? UIControl }.filter {
-      !$0.isHidden && $0.isUserInteractionEnabled
-    }
-    guard let first = controls.first else { return hit }
-    let ptInStack = convert(point, to: stack)
+    let ptInContainer = convert(point, to: container)
+    var firstCtrl: UIControl?
+    var firstMinCoord = CGFloat.greatestFiniteMagnitude
+    var bestCtrl: UIControl?
+    var bestDist: CGFloat = (scrollAxis == .horizontal) ? 12 : 8
 
-    if scrollAxis == .horizontal {
-      if snapLeadingEdge && ptInStack.x <= first.frame.minX {
-        return first
+    for sub in container.subviews {
+      guard let ctrl = sub as? UIControl, !ctrl.isHidden, ctrl.isUserInteractionEnabled else {
+        continue
       }
-      var best: UIControl?
-      var bestDist: CGFloat = 12
-      for ctrl in controls {
+      let f = ctrl.frame
+      if scrollAxis == .horizontal {
+        if f.minX < firstMinCoord {
+          firstMinCoord = f.minX
+          firstCtrl = ctrl
+        }
         let dist: CGFloat
-        if ptInStack.x < ctrl.frame.minX {
-          dist = ctrl.frame.minX - ptInStack.x
-        } else if ptInStack.x > ctrl.frame.maxX {
-          dist = ptInStack.x - ctrl.frame.maxX
+        if ptInContainer.x < f.minX {
+          dist = f.minX - ptInContainer.x
+        } else if ptInContainer.x > f.maxX {
+          dist = ptInContainer.x - f.maxX
         } else {
           dist = 0
         }
         if dist < bestDist {
           bestDist = dist
-          best = ctrl
+          bestCtrl = ctrl
         }
-      }
-      return best ?? hit
-    } else {
-      if snapLeadingEdge && ptInStack.y <= first.frame.minY {
-        return first
-      }
-      var best: UIControl?
-      var bestDist: CGFloat = 8
-      for ctrl in controls {
+      } else {
+        if f.minY < firstMinCoord {
+          firstMinCoord = f.minY
+          firstCtrl = ctrl
+        }
         let dist: CGFloat
-        if ptInStack.y < ctrl.frame.minY {
-          dist = ctrl.frame.minY - ptInStack.y
-        } else if ptInStack.y > ctrl.frame.maxY {
-          dist = ptInStack.y - ctrl.frame.maxY
+        if ptInContainer.y < f.minY {
+          dist = f.minY - ptInContainer.y
+        } else if ptInContainer.y > f.maxY {
+          dist = ptInContainer.y - f.maxY
         } else {
           dist = 0
         }
         if dist < bestDist {
           bestDist = dist
-          best = ctrl
+          bestCtrl = ctrl
         }
       }
-      return best ?? hit
     }
+
+    if snapLeadingEdge, let first = firstCtrl {
+      if scrollAxis == .horizontal && ptInContainer.x <= first.frame.minX {
+        return first
+      }
+      if scrollAxis == .vertical && ptInContainer.y <= first.frame.minY {
+        return first
+      }
+    }
+    return bestCtrl ?? hit
   }
 }
 
-/// Scroll-safe button used in the T9 left rail, numeric rail, and Emoji grid so vertical/horizontal
+/// Scroll-safe pooled button used in the T9 left rail, numeric rail, and Emoji grid so vertical/horizontal
 /// scrolling over buttons never misfires a tap when the finger moves more than `10pt`.
 private final class ScrollSafeButton: UIButton {
+  var payload: String = ""
+  var onTapPayload: ((String) -> Void)?
   var onTap: (() -> Void)?
   private var touchDownWindowPoint: CGPoint?
   private var didCancelByDrag = false
 
-  init(onTap: @escaping () -> Void) {
+  init(onTapPayload: ((String) -> Void)? = nil, onTap: (() -> Void)? = nil) {
+    self.onTapPayload = onTapPayload
     self.onTap = onTap
     super.init(frame: .zero)
     addAction(UIAction { [weak self] _ in
@@ -777,7 +1031,11 @@ private final class ScrollSafeButton: UIButton {
         if let sv = cur as? KeyboardScrollView, sv.shouldSuppressChildTap { return }
         v = cur.superview
       }
-      self.onTap?()
+      if let onTapPayload = self.onTapPayload {
+        onTapPayload(self.payload)
+      } else {
+        self.onTap?()
+      }
     }, for: .touchUpInside)
   }
 
@@ -816,38 +1074,25 @@ private final class ScrollSafeButton: UIButton {
   }
 }
 
-/// Full-height candidate button with generous tap target, instant press highlight,
+/// Pooled candidate strip button with generous tap target, instant press highlight,
 /// and reliable tap/long-press separation inside `KeyboardScrollView`.
 private final class CandidateBarButton: UIButton {
-  private let minWidth: CGFloat
   private var highlightedFill: UIColor = .clear
   private var normalTextColor: UIColor = .white
-  private let candidateTitle: String
-  private let candidateComment: String
-  var hitInsets: UIEdgeInsets
-  var isCandidateHighlighted: Bool
+  private var cachedTitle: String?
+  private var cachedComment: String?
+  private var cachedHighlighted: Bool?
+  private var cachedIsDark: Bool?
+  var hitInsets = UIEdgeInsets(top: -8, left: -4, bottom: -4, right: -4)
+  var candidateIndex: Int = 0
   var didTriggerLongPress = false
 
-  init(
-    title: String,
-    comment: String = "",
-    highlighted: Bool,
-    isFirst: Bool,
-    palette: KeyboardPalette
-  ) {
-    self.candidateTitle = title
-    self.candidateComment = comment
-    self.minWidth = isFirst ? 56 : 46
-    self.hitInsets = isFirst
-      ? UIEdgeInsets(top: -10, left: -16, bottom: -4, right: -4)
-      : UIEdgeInsets(top: -8, left: -4, bottom: -4, right: -4)
-    self.isCandidateHighlighted = highlighted
+  init() {
     super.init(frame: .zero)
-    translatesAutoresizingMaskIntoConstraints = false
     layer.cornerRadius = 6
     titleLabel?.lineBreakMode = .byClipping
     contentHorizontalAlignment = .center
-    applyStyle(highlighted: highlighted, palette: palette)
+    backgroundColor = kHitSurfaceTint
   }
 
   @available(*, unavailable)
@@ -859,26 +1104,49 @@ private final class CandidateBarButton: UIButton {
     bounds.inset(by: hitInsets).contains(point)
   }
 
-  func applyStyle(highlighted: Bool, palette: KeyboardPalette) {
-    isCandidateHighlighted = highlighted
+  func configure(
+    index: Int,
+    title: String,
+    comment: String,
+    highlighted: Bool,
+    palette: KeyboardPalette,
+    isDark: Bool
+  ) {
+    candidateIndex = index
+    tag = index
+    hitInsets = (index == 0)
+      ? UIEdgeInsets(top: -10, left: -16, bottom: -4, right: -4)
+      : UIEdgeInsets(top: -8, left: -4, bottom: -4, right: -4)
+
+    if cachedTitle == title && cachedComment == comment && cachedHighlighted == highlighted && cachedIsDark == isDark {
+      return
+    }
+    cachedTitle = title
+    cachedComment = comment
+    cachedHighlighted = highlighted
+    cachedIsDark = isDark
+    applyStyle(title: title, comment: comment, highlighted: highlighted, palette: palette)
+  }
+
+  private func applyStyle(title: String, comment: String, highlighted: Bool, palette: KeyboardPalette) {
     normalTextColor = highlighted ? palette.candidateHighlight : palette.textPrimary
     highlightedFill = palette.actionKeyHighlighted
     let mainFont = UIFont.systemFont(ofSize: 18, weight: highlighted ? .semibold : .regular)
-    if candidateComment.isEmpty {
+    if comment.isEmpty {
       setAttributedTitle(nil, for: .normal)
       setAttributedTitle(nil, for: .highlighted)
-      setTitle(candidateTitle, for: .normal)
+      setTitle(title, for: .normal)
       titleLabel?.font = mainFont
       setTitleColor(normalTextColor, for: .normal)
       setTitleColor(normalTextColor, for: .highlighted)
     } else {
       let attr = NSMutableAttributedString(
-        string: candidateTitle,
+        string: title,
         attributes: [.font: mainFont, .foregroundColor: normalTextColor]
       )
       attr.append(
         NSAttributedString(
-          string: " \(candidateComment)",
+          string: " \(comment)",
           attributes: [
             .font: UIFont.systemFont(ofSize: 11, weight: .regular),
             .foregroundColor: palette.textSecondary,
@@ -897,19 +1165,296 @@ private final class CandidateBarButton: UIButton {
       backgroundColor = isHighlighted ? highlightedFill : kHitSurfaceTint
     }
   }
+}
 
-  override var intrinsicContentSize: CGSize {
-    let titleSize: CGSize
-    if let attr = attributedTitle(for: .normal) {
-      titleSize = attr.boundingRect(
-        with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: 42),
-        options: [.usesLineFragmentOrigin],
-        context: nil
-      ).size
-    } else {
-      titleSize = titleLabel?.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 42)) ?? .zero
+/// Zero-alloc virtualized candidate strip managing a ~14-button `CandidateBarButton` pool,
+/// bounded width cache, manual `CGRect` frames, and lazy `16..64` candidate paging.
+private final class CandidateStripView: NSObject {
+  private struct Entry {
+    let text: String
+    let comment: String
+  }
+
+  private static let initialPeekLimit: UInt32 = 16
+  private static let maxPeekLimit: Int = 64
+  private static let widthCacheLimit: Int = 2048
+  private static let normalFont = UIFont.systemFont(ofSize: 18, weight: .regular)
+  private static let boldFont = UIFont.systemFont(ofSize: 18, weight: .semibold)
+  private static let commentFont = UIFont.systemFont(ofSize: 11, weight: .regular)
+
+  let scrollView = KeyboardScrollView(axis: .horizontal)
+  let contentView = UIView()
+
+  private var pool: [CandidateBarButton] = []
+  private var entries: [Entry] = []
+  private var itemFrames: [CGRect] = []
+  private var widthCache: [String: CGFloat] = [:]
+  private var highlightedIndex: Int = 0
+  private var totalContentWidth: CGFloat = 14
+  private var isUsingDirectPage = false
+  private var reachedEnd = false
+  private var isLoadingMore = false
+  private var currentPalette: KeyboardPalette = .dark
+  private var currentIsDark = true
+  private var currentRowHeight: CGFloat = 42
+
+  var onSelectCandidate: ((_ index: Int, _ isDirectPage: Bool) -> Void)?
+  var onLongPressCandidate: ((_ index: Int, _ button: CandidateBarButton) -> Void)?
+  var onPeekRange: ((_ offset: UInt32, _ limit: UInt32) -> [(String, String)])?
+
+  override init() {
+    super.init()
+    scrollView.showsHorizontalScrollIndicator = false
+    scrollView.alwaysBounceHorizontal = false
+    scrollView.snapContainer = contentView
+    scrollView.snapLeadingEdge = true
+    scrollView.backgroundColor = kHitSurfaceTint
+    contentView.backgroundColor = kHitSurfaceTint
+    scrollView.addSubview(contentView)
+
+    // Pre-warm ~14 pooled buttons once for zero keystroke allocations.
+    pool.reserveCapacity(16)
+    for _ in 0..<14 {
+      let btn = createPooledButton()
+      btn.isHidden = true
+      pool.append(btn)
+      contentView.addSubview(btn)
     }
-    return CGSize(width: max(minWidth, ceil(titleSize.width) + 24), height: 42)
+  }
+
+  private func createPooledButton() -> CandidateBarButton {
+    let btn = CandidateBarButton()
+    btn.addAction(UIAction { [weak btn] _ in
+      btn?.didTriggerLongPress = false
+    }, for: .touchDown)
+    btn.addAction(UIAction { [weak self, weak btn] _ in
+      guard let self, let btn else { return }
+      if btn.didTriggerLongPress {
+        btn.didTriggerLongPress = false
+        return
+      }
+      self.onSelectCandidate?(btn.candidateIndex, self.isUsingDirectPage)
+    }, for: .touchUpInside)
+    let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleButtonLongPress(_:)))
+    lp.minimumPressDuration = 0.45
+    btn.addGestureRecognizer(lp)
+    return btn
+  }
+
+  @objc private func handleButtonLongPress(_ gesture: UILongPressGestureRecognizer) {
+    guard gesture.state == .began,
+          let btn = gesture.view as? CandidateBarButton else { return }
+    onLongPressCandidate?(btn.candidateIndex, btn)
+  }
+
+  func setTheme(palette: KeyboardPalette, isDark: Bool) {
+    currentPalette = palette
+    currentIsDark = isDark
+    scrollView.backgroundColor = kHitSurfaceTint
+    updateVisibleCells(forceReconfigure: true)
+  }
+
+  func updateRowHeightIfNeeded(_ height: CGFloat) {
+    let h = max(28, height)
+    guard abs(h - currentRowHeight) > 0.5 else { return }
+    currentRowHeight = h
+    for i in 0..<itemFrames.count {
+      itemFrames[i].size.height = h
+    }
+    contentView.frame = CGRect(x: 0, y: 0, width: totalContentWidth, height: h)
+    scrollView.contentSize = CGSize(width: totalContentWidth, height: h)
+    updateVisibleCells()
+  }
+
+  func reload(session: OpaquePointer?, result: ZhuoKeyResult, palette: KeyboardPalette, isDark: Bool) {
+    currentPalette = palette
+    currentIsDark = isDark
+    currentRowHeight = scrollView.bounds.height > 0 ? scrollView.bounds.height : currentRowHeight
+    entries.removeAll(keepingCapacity: true)
+    itemFrames.removeAll(keepingCapacity: true)
+    scrollView.setContentOffset(.zero, animated: false)
+    highlightedIndex = Int(result.highlighted_index)
+    isUsingDirectPage = false
+    reachedEnd = false
+    isLoadingMore = false
+    totalContentWidth = 14
+
+    if let s = session {
+      var peekCount: UInt32 = 0
+      if let ptr = zhuo_session_peek_candidates(s, 0, Self.initialPeekLimit, &peekCount), peekCount > 0 {
+        let count = Int(peekCount)
+        entries.reserveCapacity(count)
+        itemFrames.reserveCapacity(count)
+        for i in 0..<count {
+          let item = ptr[i]
+          let title = item.text != nil ? String(cString: item.text) : ""
+          let comment = item.comment != nil ? String(cString: item.comment) : ""
+          appendEntry(text: title, comment: comment)
+        }
+        if count < Int(Self.initialPeekLimit) {
+          reachedEnd = true
+        }
+        finalizeLayout()
+        updateVisibleCells(forceReconfigure: true)
+        return
+      }
+    }
+
+    // Fallback: direct current-page candidates from `ZhuoKeyResult`
+    isUsingDirectPage = true
+    reachedEnd = true
+    let count = Int(result.candidate_count)
+    if count > 0, let ptr = result.candidates {
+      entries.reserveCapacity(count)
+      itemFrames.reserveCapacity(count)
+      for i in 0..<count {
+        let item = ptr[i]
+        let title = item.text != nil ? String(cString: item.text) : ""
+        appendEntry(text: title, comment: "")
+      }
+    }
+    finalizeLayout()
+    updateVisibleCells(forceReconfigure: true)
+  }
+
+  private func measureWidth(index: Int, text: String, comment: String, highlighted: Bool) -> CGFloat {
+    let minWidth: CGFloat = (index == 0) ? 56 : 46
+    let cacheKey: String
+    if comment.isEmpty {
+      cacheKey = highlighted ? "\(text)\u{0}H" : text
+    } else {
+      cacheKey = "\(text)\u{0}\(comment)\u{0}\(highlighted ? 1 : 0)"
+    }
+    if let cached = widthCache[cacheKey] {
+      return max(minWidth, cached)
+    }
+    let font = highlighted ? Self.boldFont : Self.normalFont
+    var textWidth = (text as NSString).size(withAttributes: [.font: font]).width
+    if !comment.isEmpty {
+      textWidth += (" \(comment)" as NSString).size(withAttributes: [.font: Self.commentFont]).width
+    }
+    let computed = ceil(textWidth) + 24
+    if widthCache.count >= Self.widthCacheLimit {
+      widthCache.removeAll(keepingCapacity: true)
+    }
+    widthCache[cacheKey] = computed
+    return max(minWidth, computed)
+  }
+
+  private func appendEntry(text: String, comment: String) {
+    let idx = entries.count
+    let w = measureWidth(index: idx, text: text, comment: comment, highlighted: idx == highlightedIndex)
+    let x = totalContentWidth
+    itemFrames.append(CGRect(x: x, y: 0, width: w, height: currentRowHeight))
+    totalContentWidth = x + w + 2
+    entries.append(Entry(text: text, comment: comment))
+  }
+
+  private func finalizeLayout() {
+    let contentWidth = max(scrollView.bounds.width, totalContentWidth + 6)
+    contentView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: currentRowHeight)
+    scrollView.contentSize = CGSize(width: contentWidth, height: currentRowHeight)
+  }
+
+  func handleScroll(session: OpaquePointer?) {
+    if !isLoadingMore && !reachedEnd && !isUsingDirectPage && entries.count < Self.maxPeekLimit {
+      let viewportRight = scrollView.contentOffset.x + scrollView.bounds.width
+      if viewportRight >= totalContentWidth - 120 {
+        loadMore(session: session)
+      }
+    }
+    updateVisibleCells()
+  }
+
+  private func loadMore(session: OpaquePointer?) {
+    guard let s = session, !isLoadingMore, !reachedEnd, entries.count < Self.maxPeekLimit else { return }
+    isLoadingMore = true
+    defer { isLoadingMore = false }
+    let offset = UInt32(entries.count)
+    let remaining = UInt32(Self.maxPeekLimit - entries.count)
+    let batch = min(16, remaining)
+    var peekCount: UInt32 = 0
+    guard let ptr = zhuo_session_peek_candidates(s, offset, batch, &peekCount), peekCount > 0 else {
+      reachedEnd = true
+      return
+    }
+    let count = Int(peekCount)
+    for i in 0..<count {
+      let item = ptr[i]
+      let title = item.text != nil ? String(cString: item.text) : ""
+      let comment = item.comment != nil ? String(cString: item.comment) : ""
+      appendEntry(text: title, comment: comment)
+    }
+    if count < Int(batch) || entries.count >= Self.maxPeekLimit {
+      reachedEnd = true
+    }
+    finalizeLayout()
+  }
+
+  func updateVisibleCells(forceReconfigure: Bool = false) {
+    guard !itemFrames.isEmpty else {
+      for btn in pool {
+        btn.isHidden = true
+      }
+      return
+    }
+    let viewportW = scrollView.bounds.width > 0 ? scrollView.bounds.width : 375
+    let minX = scrollView.contentOffset.x - 40
+    let maxX = scrollView.contentOffset.x + viewportW + 40
+
+    // Binary search for first frame with maxX >= minX
+    var lo = 0
+    var hi = itemFrames.count - 1
+    var firstIdx = itemFrames.count
+    while lo <= hi {
+      let mid = (lo + hi) >> 1
+      if itemFrames[mid].maxX >= minX {
+        firstIdx = mid
+        hi = mid - 1
+      } else {
+        lo = mid + 1
+      }
+    }
+    if firstIdx >= itemFrames.count {
+      for btn in pool { btn.isHidden = true }
+      return
+    }
+
+    var lastIdx = firstIdx
+    while lastIdx + 1 < itemFrames.count && itemFrames[lastIdx + 1].minX <= maxX {
+      lastIdx += 1
+    }
+
+    let needed = lastIdx - firstIdx + 1
+    while pool.count < needed {
+      let btn = createPooledButton()
+      pool.append(btn)
+      contentView.addSubview(btn)
+    }
+
+    for slot in 0..<needed {
+      let candIdx = firstIdx + slot
+      let btn = pool[slot]
+      let entry = entries[candIdx]
+      let frame = itemFrames[candIdx]
+      if forceReconfigure || btn.isHidden || btn.candidateIndex != candIdx {
+        btn.configure(
+          index: candIdx,
+          title: entry.text,
+          comment: entry.comment,
+          highlighted: candIdx == highlightedIndex,
+          palette: currentPalette,
+          isDark: currentIsDark
+        )
+      }
+      if btn.frame != frame {
+        btn.frame = frame
+      }
+      btn.isHidden = false
+    }
+    for slot in needed..<pool.count {
+      pool[slot].isHidden = true
+    }
   }
 }
 
@@ -924,7 +1469,8 @@ private final class CandidateHeaderView: UIView {
     if isComposingProvider?() == true,
        let preedit = preeditContainer,
        !preedit.isHidden,
-       let topBar = topBarContainer {
+       let topBar = topBarContainer,
+       !topBar.isHidden {
       let ptInPreedit = convert(point, to: preedit)
       if ptInPreedit.y >= preedit.bounds.height - 8 && ptInPreedit.y <= preedit.bounds.height {
         let ptInTopBar = CGPoint(x: convert(point, to: topBar).x, y: 4)
@@ -937,15 +1483,12 @@ private final class CandidateHeaderView: UIView {
   }
 }
 
-private enum PrimaryKeyboardLayout: String {
-  case qwerty
-  case t9
-  case handwriting
-}
-
-final class KeyboardViewController: UIInputViewController {
-  private static let idleHeight: CGFloat = 266
-  private static let composingHeight: CGFloat = 286
+final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate {
+  private static let portraitHeight: CGFloat = 286
+  private static let landscapeHeight: CGFloat = 216
+  private static let ipadHeight: CGFloat = 334
+  private static let portraitHeaderHeight: CGFloat = 62
+  private static let landscapeHeaderHeight: CGFloat = 52
   // 16 highest-frequency Chinese/chat punctuation symbols (4 scrollable pages, paired quotes/brackets).
   private static let idlePuncts: [String] = [
     "，", "。", "？", "！",
@@ -960,14 +1503,14 @@ final class KeyboardViewController: UIInputViewController {
   private static let recentSymbolsPrefKey = "zhuo.keyboard.recentSymbols"
   private static let recentEmojisPrefKey = "zhuo.keyboard.recentEmojis"
 
-  private var enginePtr: OpaquePointer?
-  private var sessionPtr: OpaquePointer?
+  private var enginePtr: OpaquePointer? { SharedKeyboardEngine.shared.enginePtr }
+  private var sessionPtr: OpaquePointer? { SharedKeyboardEngine.shared.sessionPtr }
+  private var hasHandwritingModel: Bool { SharedKeyboardEngine.shared.hasHandwritingModel }
 
   private var primaryLayout: PrimaryKeyboardLayout = .qwerty
   private var preferredChineseLayout: PrimaryKeyboardLayout = .qwerty
   private var isT9Mode: Bool { primaryLayout == .t9 }
   private var isHandwritingMode: Bool { primaryLayout == .handwriting }
-  private var hasHandwritingModel = false
   private var isHandwritingCandidatesActive = false
   private var isAssociativeCandidatesActive = false
   private var hasFadedPendingCommit = false
@@ -979,7 +1522,6 @@ final class KeyboardViewController: UIInputViewController {
   private var forcedAsciiForField = false
   private var lastObservedKeyboardType: UIKeyboardType?
   private var lastObservedSecure: Bool?
-  private var lastConfigRaw: String?
 
   private var shiftState: ShiftState = .off
   private var lastShiftTapTime: TimeInterval = 0
@@ -991,6 +1533,16 @@ final class KeyboardViewController: UIInputViewController {
   private var activeT9Syllable: String?
   private var enableHaptics = true
   private var enableKeyPopup = true
+  private var cachedTzOffsetMinutes: Int16 = Int16(TimeZone.current.secondsFromGMT() / 60)
+
+  // Lazy deck construction flags
+  private var didBuildQwerty = false
+  private var didBuildT9 = false
+  private var didBuildHandwriting = false
+  private var didBuildSymbols = false
+  private var didBuildNumeric = false
+  private var didBuildEmoji = false
+  private var didBuildExpanded = false
 
   // Haptics
   private let impactLight = UIImpactFeedbackGenerator(style: .light)
@@ -1002,25 +1554,33 @@ final class KeyboardViewController: UIInputViewController {
   private var spacePanDidMove = false
   private var preeditPanAnchorX: CGFloat = 0
 
-  // Symbol panel state
+  // Symbol panel state & pool
   private var selectedSymbolCategoryIndex = 0
   private var isSymbolLocked = false
   private var recentSymbols: [String] = []
   private var symbolCategoryButtons: [UIButton] = []
-  private var symbolGridCells: [SymbolGridCellButton] = []
+  private var symbolCategoryItems: [SymbolItem] = []
+  private var symbolGridPool: [SymbolGridCellButton] = []
+  private var lastSymbolGridWidth: CGFloat = 0
+  private var lastSymbolLockIconName: String?
 
-  // Emoji panel state
+  // Emoji panel state & pool
   private var selectedEmojiCategoryIndex = 0
   private var recentEmojis: [String] = []
   private var emojiTabButtons: [UIButton] = []
+  private var emojiItems: [String] = []
+  private var emojiGridPool: [ScrollSafeButton] = []
+  private var lastEmojiGridWidth: CGFloat = 0
 
   private var palette: KeyboardPalette = .dark
   private var lastAppliedDark: Bool?
   private var themedKeys: [ThemedKeyButton] = []
   private var letterButtons: [ThemedKeyButton] = []
+  private var lastShiftIconName: String?
+  private var lastRightBarIconName: String?
 
   // Floating 26-key press popup preview
-  private let keyPopupView = UIView()
+  private let keyPopupView = ShadowContainerView()
   private let keyPopupLabel = UILabel()
 
   // Dynamic action buttons that adapt labels between idle and composing states
@@ -1039,32 +1599,51 @@ final class KeyboardViewController: UIInputViewController {
   private var hwConfirmButton: ThemedKeyButton?
   private var hwLangOrPinyinButton: ThemedKeyButton?
 
-  // Header UI
+  // Header UI (fixed height 62pt / 52pt landscape)
   private let headerContainer = CandidateHeaderView()
+  private var headerHeightConstraint: NSLayoutConstraint?
+  private let idleToolbarContainer = UIView()
+  private let idleToolbarScroll = UIScrollView()
+  private let idleToolbarContent = UIView()
+  private let idleDismissButton = UIButton(type: .system)
+  private var idlePillT9 = UIButton(type: .system)
+  private var idlePillQwerty = UIButton(type: .system)
+  private var idlePillHandwriting = UIButton(type: .system)
+  private var idlePillLang = UIButton(type: .system)
+  private var idlePillCharset = UIButton(type: .system)
+  private var idlePillSymbols = UIButton(type: .system)
+  private var idlePillEmoji = UIButton(type: .system)
+  private var idleLayoutDirty = true
+
   private let preeditContainer = UIView()
+  private var preeditHeightConstraint: NSLayoutConstraint?
   private let preeditLabel = UILabel()
   private let preeditSeparator = UIView()
   private let topBarContainer = UIView()
-  private let candidateScroll = KeyboardScrollView(axis: .horizontal)
-  private let candidateStack = UIStackView()
+  private let candidateStrip = CandidateStripView()
+  private var candidateScroll: KeyboardScrollView { candidateStrip.scrollView }
   private let rightBarButton = UIButton(type: .system)
   private let headerBottomSeparator = UIView()
 
   // Decks
   private let deckContainer = UIView()
   private let qwertyStack = UIStackView()
+
   private let t9RootView = UIView()
   private let t9RailContainer = UIView()
   private let t9LeftScroll = KeyboardScrollView(axis: .vertical)
-  private let t9LeftStack = UIStackView()
+  private let t9LeftContentView = UIView()
+  private var t9RailButtons: [ScrollSafeButton] = []
+  private var t9RailDividers: [UIView] = []
+  private var lastT9RailLabels: [String] = []
 
   // Sogou-style categorized symbol panel
   private let symbolsRootView = UIView()
   private let symbolCategoryScroll = KeyboardScrollView(axis: .vertical)
-  private let symbolCategoryStack = UIStackView()
+  private let symbolCategoryContent = UIView()
   private let symbolVerticalDivider = UIView()
   private let symbolGridScroll = KeyboardScrollView(axis: .vertical)
-  private let symbolGridStack = UIStackView()
+  private let symbolGridContent = UIView()
   private let symbolBottomDivider = UIView()
   private let symbolReturnButton = UIButton(type: .system)
   private let symbolLockButton = UIButton(type: .system)
@@ -1074,29 +1653,61 @@ final class KeyboardViewController: UIInputViewController {
   private let numericRootView = UIView()
   private let numericRailContainer = UIView()
   private let numericRailScroll = KeyboardScrollView(axis: .vertical)
-  private let numericRailStack = UIStackView()
+  private let numericRailContent = UIView()
+  private var numericRailButtons: [ScrollSafeButton] = []
+  private var numericRailDividers: [UIView] = []
 
   // Handwriting deck
   private let handwritingRootView = UIView()
   private let hwRailContainer = UIView()
   private let hwLeftScroll = KeyboardScrollView(axis: .vertical)
-  private let hwLeftStack = UIStackView()
-  private let hwCanvasContainer = UIView()
+  private let hwLeftContent = UIView()
+  private var hwRailButtons: [ScrollSafeButton] = []
+  private var hwRailDividers: [UIView] = []
+  private let hwCanvasContainer = ShadowContainerView()
   private let hwCanvasView = HandwritingCanvasView()
 
   // Categorized Emoji panel
   private let emojiRootView = UIView()
   private let emojiGridScroll = KeyboardScrollView(axis: .vertical)
-  private let emojiGridStack = UIStackView()
+  private let emojiGridContent = UIView()
   private let emojiBottomDivider = UIView()
   private let emojiReturnButton = UIButton(type: .system)
   private let emojiTabScroll = KeyboardScrollView(axis: .horizontal)
-  private let emojiTabStack = UIStackView()
+  private let emojiTabContent = UIView()
   private let emojiBackspaceButton = UIButton(type: .system)
 
+  // Virtualized Expanded Candidate Grid
+  private let expandedRootView = UIView()
+  private let expandedFilterBar = UIView()
+  private var expandedFilterHeightConstraint: NSLayoutConstraint?
+  private lazy var expandedAllFilterButton: ThemedKeyButton = {
+    let b = ThemedKeyButton(title: "全部", fontSize: 13, fontWeight: .semibold, style: .accent, translatesAutoresizing: true) { [weak self] in
+      guard let self, self.expandedSingleCharOnly else { return }
+      self.triggerKeyHaptic()
+      self.expandedSingleCharOnly = false
+      self.applyExpandedFilterSelection()
+    }
+    return b
+  }()
+  private lazy var expandedSingleFilterButton: ThemedKeyButton = {
+    let b = ThemedKeyButton(title: "单字", fontSize: 13, fontWeight: .regular, style: .action, translatesAutoresizing: true) { [weak self] in
+      guard let self, !self.expandedSingleCharOnly else { return }
+      self.triggerKeyHaptic()
+      self.expandedSingleCharOnly = true
+      self.applyExpandedFilterSelection()
+    }
+    return b
+  }()
   private let expandedScroll = KeyboardScrollView(axis: .vertical)
-  private let expandedStack = UIStackView()
+  private let expandedContentView = UIView()
+  private var expandedAllItems: [(globalIndex: Int, text: String)] = []
+  private var expandedSingleItems: [(globalIndex: Int, text: String)] = []
+  private var expandedDisplayItems: [(globalIndex: Int, text: String)] = []
+  private var expandedPool: [ThemedKeyButton] = []
+  private var expandedCols: Int = 4
   private var expandedSingleCharOnly: Bool = false
+  private var lastExpandedWidth: CGFloat = 0
 
   private var heightConstraint: NSLayoutConstraint?
   private var backspaceTimer: Timer?
@@ -1109,12 +1720,12 @@ final class KeyboardViewController: UIInputViewController {
     palette = resolvedPalette()
     setupUI()
     initEngineIfNeeded()
+    if isHandwritingMode {
+      _ = SharedKeyboardEngine.shared.ensureHandwritingModelLoaded()
+    }
     registerDarwinObserver()
     applyTheme(force: true)
     refreshHeaderIdle()
-    renderT9LeftRail()
-    renderHandwritingLeftRail()
-    renderNumericLeftRail()
     syncDynamicKeyLabels()
     syncDeckVisibility()
   }
@@ -1123,25 +1734,22 @@ final class KeyboardViewController: UIInputViewController {
     stopBackspaceRepeat()
     cancelHandwritingFadeTimer()
     unregisterDarwinObserver()
-    if let s = sessionPtr {
-      if let ptr = zhuo_session_deactivate(s) {
-        zhuo_string_free(ptr)
-      }
-      zhuo_session_free(s)
-      sessionPtr = nil
-    }
-    if let e = enginePtr {
-      _ = zhuo_engine_flush_user_dict(e)
-      zhuo_engine_free(e)
-      enginePtr = nil
-    }
+    SharedKeyboardEngine.shared.deactivateAndFlushIfActive(controllerID: ObjectIdentifier(self))
   }
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    cachedTzOffsetMinutes = Int16(TimeZone.current.secondsFromGMT() / 60)
+    SharedKeyboardEngine.shared.activeControllerID = ObjectIdentifier(self)
     loadPersistedPreferences()
     initEngineIfNeeded()
-    syncConfigAndPhrases()
+    if isHandwritingMode {
+      _ = SharedKeyboardEngine.shared.ensureHandwritingModelLoaded()
+    }
+    syncConfigAndPhrasesIfNeeded()
+    if enableHaptics {
+      impactLight.prepare()
+    }
     applyTheme()
     if let s = sessionPtr {
       zhuo_session_set_t9(s, isT9Mode)
@@ -1162,26 +1770,67 @@ final class KeyboardViewController: UIInputViewController {
     stopBackspaceRepeat()
     cancelHandwritingFadeTimer()
     hideKeyPopup()
-    if let s = sessionPtr {
-      if let ptr = zhuo_session_deactivate(s) {
-        zhuo_string_free(ptr)
-      }
-    }
-    if let e = enginePtr {
-      _ = zhuo_engine_flush_user_dict(e)
-    }
+    SharedKeyboardEngine.shared.deactivateAndFlushIfActive(controllerID: ObjectIdentifier(self))
   }
 
   override func didReceiveMemoryWarning() {
     super.didReceiveMemoryWarning()
-    if let e = enginePtr {
-      _ = zhuo_engine_flush_user_dict(e)
-    }
+    SharedKeyboardEngine.shared.dispatchAsyncWalFlush()
   }
 
   override func viewWillLayoutSubviews() {
     super.viewWillLayoutSubviews()
     updateKeyboardHeight()
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    layoutIdleToolbarIfNeeded()
+    let barH = topBarContainer.bounds.height
+    if barH > 0 {
+      candidateStrip.updateRowHeightIfNeeded(barH)
+    }
+    if didBuildT9, !t9RootView.isHidden {
+      layoutRailContent(
+        scroll: t9LeftScroll,
+        content: t9LeftContentView,
+        buttons: t9RailButtons,
+        dividers: t9RailDividers,
+        activeCount: lastT9RailLabels.count
+      )
+    }
+    if didBuildHandwriting, !handwritingRootView.isHidden {
+      layoutRailContent(
+        scroll: hwLeftScroll,
+        content: hwLeftContent,
+        buttons: hwRailButtons,
+        dividers: hwRailDividers,
+        activeCount: Self.idlePuncts.count
+      )
+      hwCanvasContainer.updateShadowPathIfNeeded()
+    }
+    if didBuildNumeric, !numericRootView.isHidden {
+      layoutRailContent(
+        scroll: numericRailScroll,
+        content: numericRailContent,
+        buttons: numericRailButtons,
+        dividers: numericRailDividers,
+        activeCount: Self.numericRailSymbols.count
+      )
+    }
+    if didBuildSymbols, !symbolsRootView.isHidden,
+       abs(symbolGridScroll.bounds.width - lastSymbolGridWidth) > 0.5 {
+      updateSymbolVisibleCells()
+    }
+    if didBuildEmoji, !emojiRootView.isHidden,
+       abs(emojiGridScroll.bounds.width - lastEmojiGridWidth) > 0.5 {
+      updateEmojiVisibleCells()
+    }
+    if didBuildExpanded, !expandedRootView.isHidden,
+       abs(expandedScroll.bounds.width - lastExpandedWidth) > 0.5 {
+      layoutExpandedFilterButtons()
+      updateExpandedVisibleCells()
+    }
   }
 
   override func viewWillTransition(
@@ -1191,6 +1840,7 @@ final class KeyboardViewController: UIInputViewController {
     super.viewWillTransition(to: size, with: coordinator)
     coordinator.animate(alongsideTransition: { [weak self] _ in
       self?.updateKeyboardHeight(forWidth: size.width, height: size.height)
+      self?.view.layoutIfNeeded()
     })
   }
 
@@ -1207,10 +1857,25 @@ final class KeyboardViewController: UIInputViewController {
     applyTheme()
   }
 
+  // MARK: - UIScrollViewDelegate
+
+  func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    if scrollView === candidateScroll {
+      candidateStrip.handleScroll(session: sessionPtr)
+    } else if scrollView === expandedScroll {
+      updateExpandedVisibleCells()
+    } else if scrollView === symbolGridScroll {
+      updateSymbolVisibleCells()
+    } else if scrollView === emojiGridScroll {
+      updateEmojiVisibleCells()
+    }
+  }
+
   // MARK: - UI Setup
 
   private func setupUI() {
-    let hc = view.heightAnchor.constraint(equalToConstant: Self.idleHeight)
+    let initialHeight = resolvedKeyboardHeight()
+    let hc = view.heightAnchor.constraint(equalToConstant: initialHeight)
     hc.priority = UILayoutPriority(999)
     hc.isActive = true
     heightConstraint = hc
@@ -1227,102 +1892,30 @@ final class KeyboardViewController: UIInputViewController {
       root.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4),
     ])
 
-    // Header: compact preedit strip (hidden when idle) + 42pt toolbar/candidate strip
+    // Fixed-height header (62pt portrait/iPad, 52pt landscape) preventing XPC resize and thumb bounce.
+    headerContainer.translatesAutoresizingMaskIntoConstraints = false
+    let headerH = headerContainer.heightAnchor.constraint(equalToConstant: resolvedHeaderHeight())
+    headerH.isActive = true
+    headerHeightConstraint = headerH
+
     headerContainer.preeditContainer = preeditContainer
     headerContainer.topBarContainer = topBarContainer
     headerContainer.isComposingProvider = { [weak self] in
       self?.isComposing ?? false
     }
 
-    let headerStack = UIStackView()
-    headerStack.axis = .vertical
-    headerStack.spacing = 0
-    headerStack.translatesAutoresizingMaskIntoConstraints = false
-    headerContainer.addSubview(headerStack)
-    NSLayoutConstraint.activate([
-      headerStack.topAnchor.constraint(equalTo: headerContainer.topAnchor),
-      headerStack.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
-      headerStack.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
-      headerStack.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor),
-    ])
-
-    preeditContainer.translatesAutoresizingMaskIntoConstraints = false
-    preeditContainer.heightAnchor.constraint(equalToConstant: 20).isActive = true
-    preeditContainer.setContentHuggingPriority(.required, for: .vertical)
-    preeditContainer.isHidden = true
-    let preeditPan = UIPanGestureRecognizer(target: self, action: #selector(handlePreeditPan(_:)))
-    preeditContainer.addGestureRecognizer(preeditPan)
-    let preeditTap = UITapGestureRecognizer(target: self, action: #selector(handlePreeditTap(_:)))
-    preeditContainer.addGestureRecognizer(preeditTap)
-
-    preeditLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
-    preeditLabel.lineBreakMode = .byTruncatingHead
-    preeditLabel.translatesAutoresizingMaskIntoConstraints = false
-    preeditContainer.addSubview(preeditLabel)
-
-    preeditSeparator.translatesAutoresizingMaskIntoConstraints = false
-    preeditContainer.addSubview(preeditSeparator)
-
-    NSLayoutConstraint.activate([
-      preeditLabel.leadingAnchor.constraint(equalTo: preeditContainer.leadingAnchor, constant: 14),
-      preeditLabel.trailingAnchor.constraint(equalTo: preeditContainer.trailingAnchor, constant: -12),
-      preeditLabel.centerYAnchor.constraint(equalTo: preeditContainer.centerYAnchor),
-      preeditSeparator.leadingAnchor.constraint(equalTo: preeditContainer.leadingAnchor),
-      preeditSeparator.trailingAnchor.constraint(equalTo: preeditContainer.trailingAnchor),
-      preeditSeparator.bottomAnchor.constraint(equalTo: preeditContainer.bottomAnchor),
-      preeditSeparator.heightAnchor.constraint(equalToConstant: 0.5),
-    ])
-    headerStack.addArrangedSubview(preeditContainer)
-
-    topBarContainer.translatesAutoresizingMaskIntoConstraints = false
-    topBarContainer.heightAnchor.constraint(equalToConstant: 42).isActive = true
-    topBarContainer.setContentHuggingPriority(.required, for: .vertical)
-
-    candidateScroll.showsHorizontalScrollIndicator = false
-    candidateScroll.alwaysBounceHorizontal = false
-    candidateScroll.snapStack = candidateStack
-    candidateScroll.snapLeadingEdge = true
-    candidateScroll.translatesAutoresizingMaskIntoConstraints = false
-    topBarContainer.addSubview(candidateScroll)
-
-    candidateStack.axis = .horizontal
-    candidateStack.spacing = 4
-    candidateStack.alignment = .center
-    candidateStack.translatesAutoresizingMaskIntoConstraints = false
-    candidateScroll.addSubview(candidateStack)
-
-    rightBarButton.translatesAutoresizingMaskIntoConstraints = false
-    rightBarButton.addAction(UIAction { [weak self] _ in
-      self?.handleRightBarButtonTap()
-    }, for: .touchUpInside)
-    topBarContainer.addSubview(rightBarButton)
+    setupIdleToolbar()
+    setupComposingHeader()
 
     headerBottomSeparator.translatesAutoresizingMaskIntoConstraints = false
-    topBarContainer.addSubview(headerBottomSeparator)
-
+    headerContainer.addSubview(headerBottomSeparator)
     NSLayoutConstraint.activate([
-      candidateScroll.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
-      candidateScroll.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
-      candidateScroll.leadingAnchor.constraint(equalTo: topBarContainer.leadingAnchor),
-      candidateScroll.trailingAnchor.constraint(equalTo: rightBarButton.leadingAnchor),
-
-      candidateStack.topAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.topAnchor),
-      candidateStack.bottomAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.bottomAnchor),
-      candidateStack.leadingAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.leadingAnchor, constant: 14),
-      candidateStack.trailingAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.trailingAnchor, constant: -8),
-      candidateStack.heightAnchor.constraint(equalTo: candidateScroll.frameLayoutGuide.heightAnchor),
-
-      rightBarButton.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
-      rightBarButton.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
-      rightBarButton.trailingAnchor.constraint(equalTo: topBarContainer.trailingAnchor),
-      rightBarButton.widthAnchor.constraint(equalToConstant: 42),
-
-      headerBottomSeparator.leadingAnchor.constraint(equalTo: topBarContainer.leadingAnchor),
-      headerBottomSeparator.trailingAnchor.constraint(equalTo: topBarContainer.trailingAnchor),
-      headerBottomSeparator.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+      headerBottomSeparator.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
+      headerBottomSeparator.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
+      headerBottomSeparator.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor),
       headerBottomSeparator.heightAnchor.constraint(equalToConstant: 0.5),
     ])
-    headerStack.addArrangedSubview(topBarContainer)
+
     root.addArrangedSubview(headerContainer)
 
     // Key deck wrapper with horizontal 4pt padding
@@ -1339,24 +1932,8 @@ final class KeyboardViewController: UIInputViewController {
     ])
     root.addArrangedSubview(deckWrapper)
 
-    buildQwertyDeck()
-    buildT9Deck()
-    buildHandwritingDeck()
-    buildSymbolsDeck()
-    buildNumericDeck()
-    buildEmojiDeck()
-    buildExpandedDeck()
-
-    for sub in [qwertyStack, t9RootView, handwritingRootView, symbolsRootView, numericRootView, emojiRootView, expandedScroll] {
-      sub.translatesAutoresizingMaskIntoConstraints = false
-      deckContainer.addSubview(sub)
-      NSLayoutConstraint.activate([
-        sub.topAnchor.constraint(equalTo: deckContainer.topAnchor),
-        sub.leadingAnchor.constraint(equalTo: deckContainer.leadingAnchor),
-        sub.trailingAnchor.constraint(equalTo: deckContainer.trailingAnchor),
-        sub.bottomAnchor.constraint(equalTo: deckContainer.bottomAnchor),
-      ])
-    }
+    // Lazy Deck Construction: build ONLY the active primary layout at startup.
+    ensurePrimaryDeckBuilt(primaryLayout)
 
     // Floating 26-key press popup preview
     keyPopupView.layer.cornerRadius = 10
@@ -1376,6 +1953,274 @@ final class KeyboardViewController: UIInputViewController {
       keyPopupLabel.trailingAnchor.constraint(equalTo: keyPopupView.trailingAnchor),
     ])
     view.addSubview(keyPopupView)
+  }
+
+  private func setupIdleToolbar() {
+    idleToolbarContainer.backgroundColor = kHitSurfaceTint
+    idleToolbarContainer.translatesAutoresizingMaskIntoConstraints = false
+    headerContainer.addSubview(idleToolbarContainer)
+
+    idleToolbarScroll.showsHorizontalScrollIndicator = false
+    idleToolbarScroll.alwaysBounceHorizontal = false
+    idleToolbarScroll.backgroundColor = kHitSurfaceTint
+    idleToolbarScroll.translatesAutoresizingMaskIntoConstraints = false
+    idleToolbarContainer.addSubview(idleToolbarScroll)
+
+    idleToolbarContent.backgroundColor = kHitSurfaceTint
+    idleToolbarScroll.addSubview(idleToolbarContent)
+
+    idleDismissButton.backgroundColor = kHitSurfaceTint
+    idleDismissButton.translatesAutoresizingMaskIntoConstraints = false
+    let dismissCfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+    idleDismissButton.setImage(UIImage(systemName: "keyboard.chevron.compact.down", withConfiguration: dismissCfg), for: .normal)
+    idleDismissButton.addAction(UIAction { [weak self] _ in
+      self?.dismissKeyboard()
+    }, for: .touchUpInside)
+    idleToolbarContainer.addSubview(idleDismissButton)
+
+    NSLayoutConstraint.activate([
+      idleToolbarContainer.topAnchor.constraint(equalTo: headerContainer.topAnchor),
+      idleToolbarContainer.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor),
+      idleToolbarContainer.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
+      idleToolbarContainer.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
+
+      idleDismissButton.topAnchor.constraint(equalTo: idleToolbarContainer.topAnchor),
+      idleDismissButton.bottomAnchor.constraint(equalTo: idleToolbarContainer.bottomAnchor),
+      idleDismissButton.trailingAnchor.constraint(equalTo: idleToolbarContainer.trailingAnchor),
+      idleDismissButton.widthAnchor.constraint(equalToConstant: 42),
+
+      idleToolbarScroll.topAnchor.constraint(equalTo: idleToolbarContainer.topAnchor),
+      idleToolbarScroll.bottomAnchor.constraint(equalTo: idleToolbarContainer.bottomAnchor),
+      idleToolbarScroll.leadingAnchor.constraint(equalTo: idleToolbarContainer.leadingAnchor),
+      idleToolbarScroll.trailingAnchor.constraint(equalTo: idleDismissButton.leadingAnchor),
+    ])
+
+    idlePillT9 = makeLightweightIdlePill(title: "9键") { [weak self] in
+      self?.setPrimaryLayout(.t9)
+    }
+    idlePillQwerty = makeLightweightIdlePill(title: "26键") { [weak self] in
+      self?.setPrimaryLayout(.qwerty)
+    }
+    idlePillHandwriting = makeLightweightIdlePill(title: "手写") { [weak self] in
+      self?.setPrimaryLayout(.handwriting)
+    }
+    idlePillLang = makeLightweightIdlePill(title: "中") { [weak self] in
+      self?.toggleInputMode()
+    }
+    idlePillCharset = makeLightweightIdlePill(title: "简") { [weak self] in
+      self?.toggleCharset()
+    }
+    idlePillSymbols = makeLightweightIdlePill(title: "符号") { [weak self] in
+      guard let self else { return }
+      self.openDeckOverlay(self.deckOverlay == .symbols ? .none : .symbols)
+    }
+    idlePillEmoji = makeLightweightIdlePill(symbolName: "face.smiling") { [weak self] in
+      guard let self else { return }
+      self.openDeckOverlay(self.deckOverlay == .emoji ? .none : .emoji)
+    }
+
+    for btn in [idlePillT9, idlePillQwerty, idlePillHandwriting, idlePillLang, idlePillCharset, idlePillSymbols, idlePillEmoji] {
+      idleToolbarContent.addSubview(btn)
+    }
+  }
+
+  private func makeLightweightIdlePill(
+    title: String? = nil,
+    symbolName: String? = nil,
+    action: @escaping () -> Void
+  ) -> UIButton {
+    let btn = UIButton(type: .system)
+    btn.layer.cornerRadius = 6
+    if let title {
+      btn.setTitle(title, for: .normal)
+      btn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+    } else if let symbolName {
+      let symCfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+      btn.setImage(UIImage(systemName: symbolName, withConfiguration: symCfg), for: .normal)
+    }
+    btn.addAction(UIAction { [weak self] _ in
+      self?.triggerKeyHaptic()
+      action()
+    }, for: .touchUpInside)
+    return btn
+  }
+
+  private func setupComposingHeader() {
+    preeditContainer.translatesAutoresizingMaskIntoConstraints = false
+    let preH = preeditContainer.heightAnchor.constraint(equalToConstant: 20)
+    preH.isActive = true
+    preeditHeightConstraint = preH
+    preeditContainer.isHidden = true
+    let preeditPan = UIPanGestureRecognizer(target: self, action: #selector(handlePreeditPan(_:)))
+    preeditContainer.addGestureRecognizer(preeditPan)
+    let preeditTap = UITapGestureRecognizer(target: self, action: #selector(handlePreeditTap(_:)))
+    preeditContainer.addGestureRecognizer(preeditTap)
+    headerContainer.addSubview(preeditContainer)
+
+    preeditLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+    preeditLabel.lineBreakMode = .byTruncatingHead
+    preeditLabel.translatesAutoresizingMaskIntoConstraints = false
+    preeditContainer.addSubview(preeditLabel)
+
+    preeditSeparator.translatesAutoresizingMaskIntoConstraints = false
+    preeditContainer.addSubview(preeditSeparator)
+
+    topBarContainer.translatesAutoresizingMaskIntoConstraints = false
+    topBarContainer.isHidden = true
+    headerContainer.addSubview(topBarContainer)
+
+    candidateScroll.delegate = self
+    candidateScroll.translatesAutoresizingMaskIntoConstraints = false
+    candidateStrip.onSelectCandidate = { [weak self] idx, isDirectPage in
+      guard let self, let sess = self.sessionPtr else { return }
+      self.triggerKeyHaptic()
+      if isDirectPage {
+        var next = ZhuoKeyResult()
+        if zhuo_session_select_candidate(sess, UInt32(idx), &next) {
+          self.applyResult(next)
+        }
+        return
+      }
+      if self.isHandwritingCandidatesActive || self.isAssociativeCandidatesActive {
+        self.commitHandwritingCandidate(at: UInt32(idx))
+        return
+      }
+      var next = ZhuoKeyResult()
+      if zhuo_session_select_candidate_at(sess, UInt32(idx), &next) {
+        self.applyResult(next)
+      }
+    }
+    candidateStrip.onLongPressCandidate = { [weak self] idx, btn in
+      self?.suppressCandidate(at: idx, barButton: btn, expandedButton: nil)
+    }
+    topBarContainer.addSubview(candidateScroll)
+
+    rightBarButton.translatesAutoresizingMaskIntoConstraints = false
+    rightBarButton.addAction(UIAction { [weak self] _ in
+      self?.handleRightBarButtonTap()
+    }, for: .touchUpInside)
+    topBarContainer.addSubview(rightBarButton)
+
+    NSLayoutConstraint.activate([
+      preeditContainer.topAnchor.constraint(equalTo: headerContainer.topAnchor),
+      preeditContainer.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
+      preeditContainer.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
+
+      preeditLabel.leadingAnchor.constraint(equalTo: preeditContainer.leadingAnchor, constant: 14),
+      preeditLabel.trailingAnchor.constraint(equalTo: preeditContainer.trailingAnchor, constant: -12),
+      preeditLabel.centerYAnchor.constraint(equalTo: preeditContainer.centerYAnchor),
+
+      preeditSeparator.leadingAnchor.constraint(equalTo: preeditContainer.leadingAnchor),
+      preeditSeparator.trailingAnchor.constraint(equalTo: preeditContainer.trailingAnchor),
+      preeditSeparator.bottomAnchor.constraint(equalTo: preeditContainer.bottomAnchor),
+      preeditSeparator.heightAnchor.constraint(equalToConstant: 0.5),
+
+      topBarContainer.topAnchor.constraint(equalTo: preeditContainer.bottomAnchor),
+      topBarContainer.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
+      topBarContainer.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
+      topBarContainer.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor),
+
+      candidateScroll.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
+      candidateScroll.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+      candidateScroll.leadingAnchor.constraint(equalTo: topBarContainer.leadingAnchor),
+      candidateScroll.trailingAnchor.constraint(equalTo: rightBarButton.leadingAnchor),
+
+      rightBarButton.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
+      rightBarButton.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+      rightBarButton.trailingAnchor.constraint(equalTo: topBarContainer.trailingAnchor),
+      rightBarButton.widthAnchor.constraint(equalToConstant: 42),
+    ])
+  }
+
+  private func pinDeckSubview(_ sub: UIView) {
+    sub.translatesAutoresizingMaskIntoConstraints = false
+    deckContainer.addSubview(sub)
+    NSLayoutConstraint.activate([
+      sub.topAnchor.constraint(equalTo: deckContainer.topAnchor),
+      sub.leadingAnchor.constraint(equalTo: deckContainer.leadingAnchor),
+      sub.trailingAnchor.constraint(equalTo: deckContainer.trailingAnchor),
+      sub.bottomAnchor.constraint(equalTo: deckContainer.bottomAnchor),
+    ])
+  }
+
+  private func ensurePrimaryDeckBuilt(_ layout: PrimaryKeyboardLayout) {
+    switch layout {
+    case .qwerty:
+      ensureQwertyDeckBuilt()
+    case .t9:
+      ensureT9DeckBuilt()
+    case .handwriting:
+      ensureHandwritingDeckBuilt()
+    }
+  }
+
+  private func ensureQwertyDeckBuilt() {
+    guard !didBuildQwerty else { return }
+    didBuildQwerty = true
+    pinDeckSubview(qwertyStack)
+    buildQwertyDeck()
+    if shiftState != .off {
+      let upper = true
+      for b in letterButtons {
+        let current = b.title(for: .normal) ?? ""
+        b.setTitle(upper ? current.uppercased() : current.lowercased(), for: .normal)
+      }
+      updateShiftButtonAppearance()
+    }
+    syncDynamicKeyLabels()
+  }
+
+  private func ensureT9DeckBuilt() {
+    guard !didBuildT9 else { return }
+    didBuildT9 = true
+    pinDeckSubview(t9RootView)
+    buildT9Deck()
+    t9RailContainer.backgroundColor = palette.railBackground
+    renderT9LeftRail()
+    syncDynamicKeyLabels()
+  }
+
+  private func ensureHandwritingDeckBuilt() {
+    guard !didBuildHandwriting else { return }
+    didBuildHandwriting = true
+    pinDeckSubview(handwritingRootView)
+    buildHandwritingDeck()
+    applyHandwritingThemeProperties()
+    renderHandwritingLeftRail()
+    syncDynamicKeyLabels()
+  }
+
+  private func ensureSymbolsDeckBuilt() {
+    guard !didBuildSymbols else { return }
+    didBuildSymbols = true
+    pinDeckSubview(symbolsRootView)
+    buildSymbolsDeck()
+    applySymbolsThemeProperties()
+  }
+
+  private func ensureNumericDeckBuilt() {
+    guard !didBuildNumeric else { return }
+    didBuildNumeric = true
+    pinDeckSubview(numericRootView)
+    buildNumericDeck()
+    numericRailContainer.backgroundColor = palette.railBackground
+    renderNumericLeftRail()
+    syncDynamicKeyLabels()
+  }
+
+  private func ensureEmojiDeckBuilt() {
+    guard !didBuildEmoji else { return }
+    didBuildEmoji = true
+    pinDeckSubview(emojiRootView)
+    buildEmojiDeck()
+    applyEmojiThemeProperties()
+  }
+
+  private func ensureExpandedDeckBuilt() {
+    guard !didBuildExpanded else { return }
+    didBuildExpanded = true
+    pinDeckSubview(expandedRootView)
+    buildExpandedDeck()
   }
 
   // MARK: - 26-Key QWERTY Deck
@@ -1506,7 +2351,6 @@ final class KeyboardViewController: UIInputViewController {
   private func buildT9Deck() {
     let gap: CGFloat = 6
 
-    // Center 4 equal rows
     let centerStack = UIStackView()
     centerStack.axis = .vertical
     centerStack.spacing = gap
@@ -1541,7 +2385,6 @@ final class KeyboardViewController: UIInputViewController {
       rowViews.append(line)
     }
 
-    // Center Row 4: 123 | (🌐) | 空格 | 中/英
     let centerRow4 = UIStackView()
     centerRow4.axis = .horizontal
     centerRow4.spacing = gap
@@ -1578,41 +2421,31 @@ final class KeyboardViewController: UIInputViewController {
     centerStack.addArrangedSubview(centerRow4)
     rowViews.append(centerRow4)
 
-    // Left Column: unified rounded scrollable rail spanning Rows 1..3 + "符" button aligned to Row 4
     t9RailContainer.layer.cornerRadius = 7
     t9RailContainer.clipsToBounds = true
     t9RailContainer.translatesAutoresizingMaskIntoConstraints = false
 
     t9LeftScroll.showsVerticalScrollIndicator = true
     t9LeftScroll.alwaysBounceVertical = true
-    t9LeftScroll.snapStack = t9LeftStack
+    t9LeftScroll.snapContainer = t9LeftContentView
     t9LeftScroll.snapLeadingEdge = true
     t9LeftScroll.translatesAutoresizingMaskIntoConstraints = false
     t9RailContainer.addSubview(t9LeftScroll)
 
-    t9LeftStack.axis = .vertical
-    t9LeftStack.spacing = 0
-    t9LeftStack.translatesAutoresizingMaskIntoConstraints = false
-    t9LeftScroll.addSubview(t9LeftStack)
+    t9LeftContentView.backgroundColor = kHitSurfaceTint
+    t9LeftScroll.addSubview(t9LeftContentView)
 
     NSLayoutConstraint.activate([
       t9LeftScroll.topAnchor.constraint(equalTo: t9RailContainer.topAnchor),
       t9LeftScroll.bottomAnchor.constraint(equalTo: t9RailContainer.bottomAnchor),
       t9LeftScroll.leadingAnchor.constraint(equalTo: t9RailContainer.leadingAnchor),
       t9LeftScroll.trailingAnchor.constraint(equalTo: t9RailContainer.trailingAnchor),
-
-      t9LeftStack.topAnchor.constraint(equalTo: t9LeftScroll.contentLayoutGuide.topAnchor),
-      t9LeftStack.bottomAnchor.constraint(equalTo: t9LeftScroll.contentLayoutGuide.bottomAnchor),
-      t9LeftStack.leadingAnchor.constraint(equalTo: t9LeftScroll.contentLayoutGuide.leadingAnchor),
-      t9LeftStack.trailingAnchor.constraint(equalTo: t9LeftScroll.contentLayoutGuide.trailingAnchor),
-      t9LeftStack.widthAnchor.constraint(equalTo: t9LeftScroll.frameLayoutGuide.widthAnchor),
     ])
 
     let symLeftBtn = registerKey(title: "符", fontSize: 16, fontWeight: .medium, style: .action) { [weak self] in
       self?.openDeckOverlay(.symbols)
     }
 
-    // Right Column: 4 equal rows aligned cleanly with Rows 1..4
     let rightStack = UIStackView()
     rightStack.axis = .vertical
     rightStack.spacing = gap
@@ -1685,23 +2518,20 @@ final class KeyboardViewController: UIInputViewController {
     symbolCategoryScroll.translatesAutoresizingMaskIntoConstraints = false
     bodyView.addSubview(symbolCategoryScroll)
 
-    symbolCategoryStack.axis = .vertical
-    symbolCategoryStack.spacing = 0
-    symbolCategoryStack.translatesAutoresizingMaskIntoConstraints = false
-    symbolCategoryScroll.addSubview(symbolCategoryStack)
+    symbolCategoryContent.backgroundColor = kHitSurfaceTint
+    symbolCategoryScroll.addSubview(symbolCategoryContent)
 
     symbolVerticalDivider.translatesAutoresizingMaskIntoConstraints = false
     bodyView.addSubview(symbolVerticalDivider)
 
     symbolGridScroll.showsVerticalScrollIndicator = false
     symbolGridScroll.alwaysBounceVertical = true
+    symbolGridScroll.delegate = self
     symbolGridScroll.translatesAutoresizingMaskIntoConstraints = false
     bodyView.addSubview(symbolGridScroll)
 
-    symbolGridStack.axis = .vertical
-    symbolGridStack.spacing = 0
-    symbolGridStack.translatesAutoresizingMaskIntoConstraints = false
-    symbolGridScroll.addSubview(symbolGridStack)
+    symbolGridContent.backgroundColor = kHitSurfaceTint
+    symbolGridScroll.addSubview(symbolGridContent)
 
     // Bottom bar: 返回 | 🔒(lock) | ⌫
     symbolBottomDivider.translatesAutoresizingMaskIntoConstraints = false
@@ -1745,12 +2575,6 @@ final class KeyboardViewController: UIInputViewController {
       symbolCategoryScroll.leadingAnchor.constraint(equalTo: bodyView.leadingAnchor),
       symbolCategoryScroll.widthAnchor.constraint(equalToConstant: 72),
 
-      symbolCategoryStack.topAnchor.constraint(equalTo: symbolCategoryScroll.contentLayoutGuide.topAnchor),
-      symbolCategoryStack.bottomAnchor.constraint(equalTo: symbolCategoryScroll.contentLayoutGuide.bottomAnchor),
-      symbolCategoryStack.leadingAnchor.constraint(equalTo: symbolCategoryScroll.contentLayoutGuide.leadingAnchor),
-      symbolCategoryStack.trailingAnchor.constraint(equalTo: symbolCategoryScroll.contentLayoutGuide.trailingAnchor),
-      symbolCategoryStack.widthAnchor.constraint(equalTo: symbolCategoryScroll.frameLayoutGuide.widthAnchor),
-
       symbolVerticalDivider.topAnchor.constraint(equalTo: bodyView.topAnchor),
       symbolVerticalDivider.bottomAnchor.constraint(equalTo: bodyView.bottomAnchor),
       symbolVerticalDivider.leadingAnchor.constraint(equalTo: symbolCategoryScroll.trailingAnchor),
@@ -1760,12 +2584,6 @@ final class KeyboardViewController: UIInputViewController {
       symbolGridScroll.bottomAnchor.constraint(equalTo: bodyView.bottomAnchor),
       symbolGridScroll.leadingAnchor.constraint(equalTo: symbolVerticalDivider.trailingAnchor),
       symbolGridScroll.trailingAnchor.constraint(equalTo: bodyView.trailingAnchor),
-
-      symbolGridStack.topAnchor.constraint(equalTo: symbolGridScroll.contentLayoutGuide.topAnchor),
-      symbolGridStack.bottomAnchor.constraint(equalTo: symbolGridScroll.contentLayoutGuide.bottomAnchor),
-      symbolGridStack.leadingAnchor.constraint(equalTo: symbolGridScroll.contentLayoutGuide.leadingAnchor),
-      symbolGridStack.trailingAnchor.constraint(equalTo: symbolGridScroll.contentLayoutGuide.trailingAnchor),
-      symbolGridStack.widthAnchor.constraint(equalTo: symbolGridScroll.frameLayoutGuide.widthAnchor),
 
       symbolBottomDivider.leadingAnchor.constraint(equalTo: symbolsRootView.leadingAnchor),
       symbolBottomDivider.trailingAnchor.constraint(equalTo: symbolsRootView.trailingAnchor),
@@ -1793,23 +2611,40 @@ final class KeyboardViewController: UIInputViewController {
       symbolBackspaceButton.widthAnchor.constraint(equalToConstant: 64),
     ])
 
-    // Build category sidebar buttons
     symbolCategoryButtons.removeAll()
+    let catHeight: CGFloat = 43
     for (idx, cat) in SymbolCatalog.categories.enumerated() {
       let btn = UIButton(type: .system)
       btn.setTitle(cat.title, for: .normal)
       btn.titleLabel?.font = .systemFont(ofSize: 15, weight: .regular)
-      btn.translatesAutoresizingMaskIntoConstraints = false
-      btn.heightAnchor.constraint(equalToConstant: 43).isActive = true
+      btn.frame = CGRect(x: 0, y: CGFloat(idx) * catHeight, width: 72, height: catHeight)
       btn.addAction(UIAction { [weak self] _ in
         self?.selectSymbolCategory(idx)
       }, for: .touchUpInside)
-      symbolCategoryStack.addArrangedSubview(btn)
+      symbolCategoryContent.addSubview(btn)
       symbolCategoryButtons.append(btn)
+    }
+    let catTotalH = CGFloat(SymbolCatalog.categories.count) * catHeight
+    symbolCategoryContent.frame = CGRect(x: 0, y: 0, width: 72, height: catTotalH)
+    symbolCategoryScroll.contentSize = CGSize(width: 72, height: catTotalH)
+
+    // Pre-allocate pooled symbol grid cells (0 UIStackViews)
+    symbolGridPool.reserveCapacity(32)
+    for _ in 0..<28 {
+      let cell = createPooledSymbolCell()
+      cell.isHidden = true
+      symbolGridPool.append(cell)
+      symbolGridContent.addSubview(cell)
     }
 
     renderSymbolGrid()
     updateSymbolLockAppearance()
+  }
+
+  private func createPooledSymbolCell() -> SymbolGridCellButton {
+    SymbolGridCellButton { [weak self] sym in
+      self?.handleSymbolGridTap(sym)
+    }
   }
 
   private func selectSymbolCategory(_ index: Int) {
@@ -1821,7 +2656,6 @@ final class KeyboardViewController: UIInputViewController {
 
   private func itemsForSelectedSymbolCategory() -> [SymbolItem] {
     if selectedSymbolCategoryIndex == 0 {
-      // Frequent: prepend recently used symbols without duplicating curated entries
       var seen = Set<String>()
       var combined: [SymbolItem] = []
       for raw in recentSymbols {
@@ -1841,40 +2675,65 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func renderSymbolGrid() {
-    symbolGridStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-    symbolGridCells.removeAll()
+    guard didBuildSymbols else { return }
+    symbolCategoryItems = itemsForSelectedSymbolCategory()
     symbolGridScroll.setContentOffset(.zero, animated: false)
+    updateSymbolVisibleCells()
+  }
 
-    let items = itemsForSelectedSymbolCategory()
+  private func updateSymbolVisibleCells() {
+    guard didBuildSymbols else { return }
+    let items = symbolCategoryItems
     let cols = 4
-    let rowCount = (items.count + cols - 1) / cols
-    for r in 0..<rowCount {
-      let row = UIStackView()
-      row.axis = .horizontal
-      row.spacing = 0
-      row.distribution = .fillEqually
-      for c in 0..<cols {
-        let idx = r * cols + c
-        if idx < items.count {
-          let item = items[idx]
-          let cell = SymbolGridCellButton(item: item, showRightBorder: c < cols - 1) { [weak self] in
-            self?.handleSymbolGridTap(item.text)
-          }
-          cell.apply(palette: palette)
-          symbolGridCells.append(cell)
-          row.addArrangedSubview(cell)
-        } else {
-          let spacer = UIView()
-          spacer.translatesAutoresizingMaskIntoConstraints = false
-          spacer.heightAnchor.constraint(equalToConstant: 43).isActive = true
-          row.addArrangedSubview(spacer)
-        }
-      }
-      symbolGridStack.addArrangedSubview(row)
+    let rowH: CGFloat = 43
+    let totalRows = (items.count + cols - 1) / cols
+    let gridW = symbolGridScroll.bounds.width > 0 ? symbolGridScroll.bounds.width : 290
+    lastSymbolGridWidth = gridW
+    let contentH = CGFloat(totalRows) * rowH
+    symbolGridContent.frame = CGRect(x: 0, y: 0, width: gridW, height: contentH)
+    symbolGridScroll.contentSize = CGSize(width: gridW, height: contentH)
+
+    guard !items.isEmpty else {
+      for cell in symbolGridPool { cell.isHidden = true }
+      return
+    }
+
+    let viewportH = symbolGridScroll.bounds.height > 0 ? symbolGridScroll.bounds.height : 220
+    let offsetY = symbolGridScroll.contentOffset.y
+    let firstRow = max(0, Int(floor(offsetY / rowH)) - 1)
+    let lastRow = min(totalRows - 1, Int(ceil((offsetY + viewportH) / rowH)) + 1)
+    guard firstRow <= lastRow else {
+      for cell in symbolGridPool { cell.isHidden = true }
+      return
+    }
+
+    let startIdx = firstRow * cols
+    let endIdx = min(items.count - 1, lastRow * cols + (cols - 1))
+    let needed = endIdx - startIdx + 1
+    while symbolGridPool.count < needed {
+      let cell = createPooledSymbolCell()
+      symbolGridPool.append(cell)
+      symbolGridContent.addSubview(cell)
+    }
+
+    let cellW = gridW / CGFloat(cols)
+    let isDark = lastAppliedDark ?? isDarkAppearance()
+    for slot in 0..<needed {
+      let idx = startIdx + slot
+      let r = idx / cols
+      let c = idx % cols
+      let cell = symbolGridPool[slot]
+      cell.configure(item: items[idx], showRightBorder: c < cols - 1, palette: palette, isDark: isDark)
+      cell.frame = CGRect(x: CGFloat(c) * cellW, y: CGFloat(r) * rowH, width: cellW, height: rowH)
+      cell.isHidden = false
+    }
+    for slot in needed..<symbolGridPool.count {
+      symbolGridPool[slot].isHidden = true
     }
   }
 
   private func updateSymbolCategoryAppearance() {
+    guard didBuildSymbols else { return }
     for (idx, btn) in symbolCategoryButtons.enumerated() {
       let active = idx == selectedSymbolCategoryIndex
       btn.titleLabel?.font = .systemFont(ofSize: 15, weight: active ? .semibold : .regular)
@@ -1889,9 +2748,13 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func updateSymbolLockAppearance() {
+    guard didBuildSymbols else { return }
     let icon = isSymbolLocked ? "lock.fill" : "lock.open"
-    let cfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
-    symbolLockButton.setImage(UIImage(systemName: icon, withConfiguration: cfg), for: .normal)
+    if lastSymbolLockIconName != icon {
+      lastSymbolLockIconName = icon
+      let cfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+      symbolLockButton.setImage(UIImage(systemName: icon, withConfiguration: cfg), for: .normal)
+    }
     symbolLockButton.tintColor = isSymbolLocked ? palette.candidateHighlight : palette.textSecondary
   }
 
@@ -1900,8 +2763,6 @@ final class KeyboardViewController: UIInputViewController {
     recordRecentSymbol(sym)
     if !isSymbolLocked {
       openDeckOverlay(.none)
-    } else if selectedSymbolCategoryIndex == 0 {
-      // Keep layout stable while locked in Frequent; next open reflects updated order
     }
   }
 
@@ -1953,7 +2814,6 @@ final class KeyboardViewController: UIInputViewController {
       rowViews.append(line)
     }
 
-    // Center Row 4: 返回 | 0 | .
     let row4 = UIStackView()
     row4.axis = .horizontal
     row4.spacing = gap
@@ -1979,41 +2839,31 @@ final class KeyboardViewController: UIInputViewController {
     centerStack.addArrangedSubview(row4)
     rowViews.append(row4)
 
-    // Left rail: math/numeric symbols spanning Rows 1..3 + "符" aligned to Row 4
     numericRailContainer.layer.cornerRadius = 7
     numericRailContainer.clipsToBounds = true
     numericRailContainer.translatesAutoresizingMaskIntoConstraints = false
 
     numericRailScroll.showsVerticalScrollIndicator = true
     numericRailScroll.alwaysBounceVertical = true
-    numericRailScroll.snapStack = numericRailStack
+    numericRailScroll.snapContainer = numericRailContent
     numericRailScroll.snapLeadingEdge = true
     numericRailScroll.translatesAutoresizingMaskIntoConstraints = false
     numericRailContainer.addSubview(numericRailScroll)
 
-    numericRailStack.axis = .vertical
-    numericRailStack.spacing = 0
-    numericRailStack.translatesAutoresizingMaskIntoConstraints = false
-    numericRailScroll.addSubview(numericRailStack)
+    numericRailContent.backgroundColor = kHitSurfaceTint
+    numericRailScroll.addSubview(numericRailContent)
 
     NSLayoutConstraint.activate([
       numericRailScroll.topAnchor.constraint(equalTo: numericRailContainer.topAnchor),
       numericRailScroll.bottomAnchor.constraint(equalTo: numericRailContainer.bottomAnchor),
       numericRailScroll.leadingAnchor.constraint(equalTo: numericRailContainer.leadingAnchor),
       numericRailScroll.trailingAnchor.constraint(equalTo: numericRailContainer.trailingAnchor),
-
-      numericRailStack.topAnchor.constraint(equalTo: numericRailScroll.contentLayoutGuide.topAnchor),
-      numericRailStack.bottomAnchor.constraint(equalTo: numericRailScroll.contentLayoutGuide.bottomAnchor),
-      numericRailStack.leadingAnchor.constraint(equalTo: numericRailScroll.contentLayoutGuide.leadingAnchor),
-      numericRailStack.trailingAnchor.constraint(equalTo: numericRailScroll.contentLayoutGuide.trailingAnchor),
-      numericRailStack.widthAnchor.constraint(equalTo: numericRailScroll.frameLayoutGuide.widthAnchor),
     ])
 
     let toSymBtn = registerKey(title: "符", fontSize: 16, fontWeight: .medium, style: .action) { [weak self] in
       self?.openDeckOverlay(.symbols)
     }
 
-    // Right rail: ⌫ | 空格 | : | 换行
     let rightStack = UIStackView()
     rightStack.axis = .vertical
     rightStack.spacing = gap
@@ -2084,27 +2934,19 @@ final class KeyboardViewController: UIInputViewController {
 
     hwLeftScroll.showsVerticalScrollIndicator = true
     hwLeftScroll.alwaysBounceVertical = true
-    hwLeftScroll.snapStack = hwLeftStack
+    hwLeftScroll.snapContainer = hwLeftContent
     hwLeftScroll.snapLeadingEdge = true
     hwLeftScroll.translatesAutoresizingMaskIntoConstraints = false
     hwRailContainer.addSubview(hwLeftScroll)
 
-    hwLeftStack.axis = .vertical
-    hwLeftStack.spacing = 0
-    hwLeftStack.translatesAutoresizingMaskIntoConstraints = false
-    hwLeftScroll.addSubview(hwLeftStack)
+    hwLeftContent.backgroundColor = kHitSurfaceTint
+    hwLeftScroll.addSubview(hwLeftContent)
 
     NSLayoutConstraint.activate([
       hwLeftScroll.topAnchor.constraint(equalTo: hwRailContainer.topAnchor),
       hwLeftScroll.bottomAnchor.constraint(equalTo: hwRailContainer.bottomAnchor),
       hwLeftScroll.leadingAnchor.constraint(equalTo: hwRailContainer.leadingAnchor),
       hwLeftScroll.trailingAnchor.constraint(equalTo: hwRailContainer.trailingAnchor),
-
-      hwLeftStack.topAnchor.constraint(equalTo: hwLeftScroll.contentLayoutGuide.topAnchor),
-      hwLeftStack.bottomAnchor.constraint(equalTo: hwLeftScroll.contentLayoutGuide.bottomAnchor),
-      hwLeftStack.leadingAnchor.constraint(equalTo: hwLeftScroll.contentLayoutGuide.leadingAnchor),
-      hwLeftStack.trailingAnchor.constraint(equalTo: hwLeftScroll.contentLayoutGuide.trailingAnchor),
-      hwLeftStack.widthAnchor.constraint(equalTo: hwLeftScroll.frameLayoutGuide.widthAnchor),
     ])
 
     let symLeftBtn = registerKey(title: "符", fontSize: 16, fontWeight: .medium, style: .action) { [weak self] in
@@ -2224,38 +3066,101 @@ final class KeyboardViewController: UIInputViewController {
     ])
   }
 
-  private func renderHandwritingLeftRail() {
-    hwLeftStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-    hwLeftScroll.setContentOffset(.zero, animated: false)
-    hwLeftScroll.alwaysBounceVertical = true
-    for (idx, punct) in Self.idlePuncts.enumerated() {
-      if idx > 0 {
-        let line = UIView()
-        line.backgroundColor = palette.railDivider
-        line.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
-        hwLeftStack.addArrangedSubview(line)
+  private func populateStaticRail(
+    items: [String],
+    fontSize: CGFloat,
+    scroll: KeyboardScrollView,
+    content: UIView,
+    buttons: inout [ScrollSafeButton],
+    dividers: inout [UIView]
+  ) {
+    if buttons.isEmpty {
+      for _ in items {
+        let btn = ScrollSafeButton(onTapPayload: { [weak self] sym in
+          self?.triggerKeyHaptic()
+          self?.handleDirectSymbol(sym)
+        })
+        btn.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .regular)
+        btn.backgroundColor = kHitSurfaceTint
+        buttons.append(btn)
+        content.addSubview(btn)
       }
-      let btn = makeRailItem(punct, active: false, fontSize: 16) { [weak self] in
-        self?.handleDirectSymbol(punct)
+      for _ in 0..<max(0, items.count - 1) {
+        let div = UIView()
+        dividers.append(div)
+        content.addSubview(div)
       }
-      hwLeftStack.addArrangedSubview(btn)
     }
+
+    for (idx, item) in items.enumerated() {
+      let btn = buttons[idx]
+      btn.payload = item
+      if btn.title(for: .normal) != item {
+        btn.setTitle(item, for: .normal)
+      }
+      btn.setTitleColor(palette.textPrimary, for: .normal)
+      btn.isHidden = false
+    }
+    for div in dividers {
+      div.backgroundColor = palette.railDivider
+      div.isHidden = false
+    }
+    scroll.alwaysBounceVertical = items.count > 4
+    layoutRailContent(scroll: scroll, content: content, buttons: buttons, dividers: dividers, activeCount: items.count)
+  }
+
+  private func layoutRailContent(
+    scroll: KeyboardScrollView,
+    content: UIView,
+    buttons: [ScrollSafeButton],
+    dividers: [UIView],
+    activeCount: Int
+  ) {
+    guard activeCount > 0 else {
+      content.frame = .zero
+      scroll.contentSize = .zero
+      return
+    }
+    let width = scroll.bounds.width > 0 ? scroll.bounds.width : 56
+    let rowH: CGFloat = 36
+    let divH: CGFloat = 0.5
+    var y: CGFloat = 0
+    for i in 0..<activeCount {
+      if i > 0, (i - 1) < dividers.count {
+        dividers[i - 1].frame = CGRect(x: 0, y: y, width: width, height: divH)
+        y += divH
+      }
+      if i < buttons.count {
+        buttons[i].frame = CGRect(x: 0, y: y, width: width, height: rowH)
+        y += rowH
+      }
+    }
+    content.frame = CGRect(x: 0, y: 0, width: width, height: y)
+    scroll.contentSize = CGSize(width: width, height: y)
+  }
+
+  private func renderHandwritingLeftRail() {
+    guard didBuildHandwriting else { return }
+    populateStaticRail(
+      items: Self.idlePuncts,
+      fontSize: 16,
+      scroll: hwLeftScroll,
+      content: hwLeftContent,
+      buttons: &hwRailButtons,
+      dividers: &hwRailDividers
+    )
   }
 
   private func renderNumericLeftRail() {
-    numericRailStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-    for (idx, sym) in Self.numericRailSymbols.enumerated() {
-      if idx > 0 {
-        let line = UIView()
-        line.backgroundColor = palette.railDivider
-        line.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
-        numericRailStack.addArrangedSubview(line)
-      }
-      let btn = makeRailItem(sym, active: false, fontSize: 17) { [weak self] in
-        self?.handleDirectSymbol(sym)
-      }
-      numericRailStack.addArrangedSubview(btn)
-    }
+    guard didBuildNumeric else { return }
+    populateStaticRail(
+      items: Self.numericRailSymbols,
+      fontSize: 17,
+      scroll: numericRailScroll,
+      content: numericRailContent,
+      buttons: &numericRailButtons,
+      dividers: &numericRailDividers
+    )
   }
 
   // MARK: - Categorized Emoji Panel
@@ -2263,13 +3168,12 @@ final class KeyboardViewController: UIInputViewController {
   private func buildEmojiDeck() {
     emojiGridScroll.showsVerticalScrollIndicator = false
     emojiGridScroll.alwaysBounceVertical = true
+    emojiGridScroll.delegate = self
     emojiGridScroll.translatesAutoresizingMaskIntoConstraints = false
     emojiRootView.addSubview(emojiGridScroll)
 
-    emojiGridStack.axis = .vertical
-    emojiGridStack.spacing = 2
-    emojiGridStack.translatesAutoresizingMaskIntoConstraints = false
-    emojiGridScroll.addSubview(emojiGridStack)
+    emojiGridContent.backgroundColor = kHitSurfaceTint
+    emojiGridScroll.addSubview(emojiGridContent)
 
     emojiBottomDivider.translatesAutoresizingMaskIntoConstraints = false
     emojiRootView.addSubview(emojiBottomDivider)
@@ -2290,11 +3194,8 @@ final class KeyboardViewController: UIInputViewController {
     emojiTabScroll.translatesAutoresizingMaskIntoConstraints = false
     bottomBar.addSubview(emojiTabScroll)
 
-    emojiTabStack.axis = .horizontal
-    emojiTabStack.spacing = 4
-    emojiTabStack.alignment = .center
-    emojiTabStack.translatesAutoresizingMaskIntoConstraints = false
-    emojiTabScroll.addSubview(emojiTabStack)
+    emojiTabContent.backgroundColor = kHitSurfaceTint
+    emojiTabScroll.addSubview(emojiTabContent)
 
     let bsCfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
     emojiBackspaceButton.setImage(UIImage(systemName: "delete.left", withConfiguration: bsCfg), for: .normal)
@@ -2310,12 +3211,6 @@ final class KeyboardViewController: UIInputViewController {
       emojiGridScroll.leadingAnchor.constraint(equalTo: emojiRootView.leadingAnchor),
       emojiGridScroll.trailingAnchor.constraint(equalTo: emojiRootView.trailingAnchor),
       emojiGridScroll.bottomAnchor.constraint(equalTo: emojiBottomDivider.topAnchor, constant: -2),
-
-      emojiGridStack.topAnchor.constraint(equalTo: emojiGridScroll.contentLayoutGuide.topAnchor),
-      emojiGridStack.bottomAnchor.constraint(equalTo: emojiGridScroll.contentLayoutGuide.bottomAnchor),
-      emojiGridStack.leadingAnchor.constraint(equalTo: emojiGridScroll.contentLayoutGuide.leadingAnchor),
-      emojiGridStack.trailingAnchor.constraint(equalTo: emojiGridScroll.contentLayoutGuide.trailingAnchor),
-      emojiGridStack.widthAnchor.constraint(equalTo: emojiGridScroll.frameLayoutGuide.widthAnchor),
 
       emojiBottomDivider.leadingAnchor.constraint(equalTo: emojiRootView.leadingAnchor),
       emojiBottomDivider.trailingAnchor.constraint(equalTo: emojiRootView.trailingAnchor),
@@ -2337,12 +3232,6 @@ final class KeyboardViewController: UIInputViewController {
       emojiTabScroll.leadingAnchor.constraint(equalTo: emojiReturnButton.trailingAnchor, constant: 4),
       emojiTabScroll.trailingAnchor.constraint(equalTo: emojiBackspaceButton.leadingAnchor, constant: -4),
 
-      emojiTabStack.topAnchor.constraint(equalTo: emojiTabScroll.contentLayoutGuide.topAnchor),
-      emojiTabStack.bottomAnchor.constraint(equalTo: emojiTabScroll.contentLayoutGuide.bottomAnchor),
-      emojiTabStack.leadingAnchor.constraint(equalTo: emojiTabScroll.contentLayoutGuide.leadingAnchor),
-      emojiTabStack.trailingAnchor.constraint(equalTo: emojiTabScroll.contentLayoutGuide.trailingAnchor),
-      emojiTabStack.heightAnchor.constraint(equalTo: emojiTabScroll.frameLayoutGuide.heightAnchor),
-
       emojiBackspaceButton.topAnchor.constraint(equalTo: bottomBar.topAnchor),
       emojiBackspaceButton.bottomAnchor.constraint(equalTo: bottomBar.bottomAnchor),
       emojiBackspaceButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
@@ -2350,21 +3239,43 @@ final class KeyboardViewController: UIInputViewController {
     ])
 
     emojiTabButtons.removeAll()
+    var tabX: CGFloat = 0
     for (idx, cat) in EmojiCatalog.categories.enumerated() {
       let btn = UIButton(type: .system)
       btn.setTitle(cat.icon, for: .normal)
       btn.titleLabel?.font = .systemFont(ofSize: 18)
       btn.layer.cornerRadius = 6
-      btn.translatesAutoresizingMaskIntoConstraints = false
-      btn.widthAnchor.constraint(equalToConstant: 36).isActive = true
-      btn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+      btn.frame = CGRect(x: tabX, y: 4, width: 36, height: 32)
+      tabX += 40
       btn.addAction(UIAction { [weak self] _ in
         self?.selectEmojiCategory(idx)
       }, for: .touchUpInside)
-      emojiTabStack.addArrangedSubview(btn)
+      emojiTabContent.addSubview(btn)
       emojiTabButtons.append(btn)
     }
+    let tabTotalW = max(0, tabX - 4)
+    emojiTabContent.frame = CGRect(x: 0, y: 0, width: tabTotalW, height: 40)
+    emojiTabScroll.contentSize = CGSize(width: tabTotalW, height: 40)
+
+    // Pre-allocate pooled emoji grid buttons (0 UIStackViews)
+    emojiGridPool.reserveCapacity(49)
+    for _ in 0..<42 {
+      let btn = createPooledEmojiButton()
+      btn.isHidden = true
+      emojiGridPool.append(btn)
+      emojiGridContent.addSubview(btn)
+    }
+
     renderEmojiGrid()
+  }
+
+  private func createPooledEmojiButton() -> ScrollSafeButton {
+    let btn = ScrollSafeButton(onTapPayload: { [weak self] emoji in
+      self?.handleEmojiTap(emoji)
+    })
+    btn.titleLabel?.font = .systemFont(ofSize: 26)
+    btn.backgroundColor = kHitSurfaceTint
+    return btn
   }
 
   private func selectEmojiCategory(_ index: Int) {
@@ -2387,40 +3298,75 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func renderEmojiGrid() {
-    emojiGridStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    guard didBuildEmoji else { return }
+    emojiItems = emojisForSelectedCategory()
     emojiGridScroll.setContentOffset(.zero, animated: false)
+    updateEmojiVisibleCells()
+  }
 
-    let items = emojisForSelectedCategory()
+  private func updateEmojiVisibleCells() {
+    guard didBuildEmoji else { return }
+    let items = emojiItems
     let cols = 7
+    let rowH: CGFloat = 40
+    let spacing: CGFloat = 2
+    let stepY = rowH + spacing
     let rows = (items.count + cols - 1) / cols
-    for r in 0..<rows {
-      let row = UIStackView()
-      row.axis = .horizontal
-      row.spacing = 2
-      row.distribution = .fillEqually
-      for c in 0..<cols {
-        let idx = r * cols + c
-        if idx < items.count {
-          let emoji = items[idx]
-          let btn = ScrollSafeButton { [weak self] in
-            self?.handleEmojiTap(emoji)
-          }
-          btn.setTitle(emoji, for: .normal)
-          btn.titleLabel?.font = .systemFont(ofSize: 26)
-          btn.backgroundColor = kHitSurfaceTint
-          btn.heightAnchor.constraint(equalToConstant: 40).isActive = true
-          row.addArrangedSubview(btn)
-        } else {
-          let spacer = UIView()
-          spacer.heightAnchor.constraint(equalToConstant: 40).isActive = true
-          row.addArrangedSubview(spacer)
-        }
+    let gridW = emojiGridScroll.bounds.width > 0 ? emojiGridScroll.bounds.width : 360
+    lastEmojiGridWidth = gridW
+    let contentH = rows > 0 ? CGFloat(rows) * rowH + CGFloat(rows - 1) * spacing : 0
+    emojiGridContent.frame = CGRect(x: 0, y: 0, width: gridW, height: contentH)
+    emojiGridScroll.contentSize = CGSize(width: gridW, height: contentH)
+
+    guard !items.isEmpty else {
+      for btn in emojiGridPool { btn.isHidden = true }
+      return
+    }
+
+    let viewportH = emojiGridScroll.bounds.height > 0 ? emojiGridScroll.bounds.height : 175
+    let offsetY = emojiGridScroll.contentOffset.y
+    let firstRow = max(0, Int(floor(offsetY / stepY)) - 1)
+    let lastRow = min(rows - 1, Int(ceil((offsetY + viewportH) / stepY)) + 1)
+    guard firstRow <= lastRow else {
+      for btn in emojiGridPool { btn.isHidden = true }
+      return
+    }
+
+    let startIdx = firstRow * cols
+    let endIdx = min(items.count - 1, lastRow * cols + (cols - 1))
+    let needed = endIdx - startIdx + 1
+    while emojiGridPool.count < needed {
+      let btn = createPooledEmojiButton()
+      emojiGridPool.append(btn)
+      emojiGridContent.addSubview(btn)
+    }
+
+    let cellW = (gridW - CGFloat(cols - 1) * spacing) / CGFloat(cols)
+    for slot in 0..<needed {
+      let idx = startIdx + slot
+      let r = idx / cols
+      let c = idx % cols
+      let emoji = items[idx]
+      let btn = emojiGridPool[slot]
+      if btn.payload != emoji {
+        btn.payload = emoji
+        btn.setTitle(emoji, for: .normal)
       }
-      emojiGridStack.addArrangedSubview(row)
+      btn.frame = CGRect(
+        x: CGFloat(c) * (cellW + spacing),
+        y: CGFloat(r) * stepY,
+        width: cellW,
+        height: rowH
+      )
+      btn.isHidden = false
+    }
+    for slot in needed..<emojiGridPool.count {
+      emojiGridPool[slot].isHidden = true
     }
   }
 
   private func updateEmojiTabAppearance() {
+    guard didBuildEmoji else { return }
     for (idx, btn) in emojiTabButtons.enumerated() {
       let active = idx == selectedEmojiCategoryIndex
       btn.backgroundColor = active ? palette.actionKeyHighlighted : .clear
@@ -2444,21 +3390,113 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
+  // MARK: - Virtualized Expanded Candidate Grid
+
   private func buildExpandedDeck() {
+    expandedRootView.backgroundColor = kHitSurfaceTint
+
+    expandedFilterBar.backgroundColor = kHitSurfaceTint
+    expandedFilterBar.translatesAutoresizingMaskIntoConstraints = false
+    let filterH = expandedFilterBar.heightAnchor.constraint(equalToConstant: 36)
+    filterH.isActive = true
+    expandedFilterHeightConstraint = filterH
+    expandedRootView.addSubview(expandedFilterBar)
+
+    expandedFilterBar.addSubview(expandedAllFilterButton)
+    expandedFilterBar.addSubview(expandedSingleFilterButton)
+
     expandedScroll.showsVerticalScrollIndicator = true
     expandedScroll.alwaysBounceVertical = true
     expandedScroll.backgroundColor = kHitSurfaceTint
-    expandedStack.axis = .vertical
-    expandedStack.spacing = 6
-    expandedStack.translatesAutoresizingMaskIntoConstraints = false
-    expandedScroll.addSubview(expandedStack)
+    expandedScroll.delegate = self
+    expandedScroll.translatesAutoresizingMaskIntoConstraints = false
+    expandedRootView.addSubview(expandedScroll)
+
+    expandedContentView.backgroundColor = kHitSurfaceTint
+    expandedScroll.addSubview(expandedContentView)
+
     NSLayoutConstraint.activate([
-      expandedStack.topAnchor.constraint(equalTo: expandedScroll.contentLayoutGuide.topAnchor, constant: 4),
-      expandedStack.bottomAnchor.constraint(equalTo: expandedScroll.contentLayoutGuide.bottomAnchor, constant: -4),
-      expandedStack.leadingAnchor.constraint(equalTo: expandedScroll.contentLayoutGuide.leadingAnchor, constant: 2),
-      expandedStack.trailingAnchor.constraint(equalTo: expandedScroll.contentLayoutGuide.trailingAnchor, constant: -2),
-      expandedStack.widthAnchor.constraint(equalTo: expandedScroll.frameLayoutGuide.widthAnchor, constant: -4),
+      expandedFilterBar.topAnchor.constraint(equalTo: expandedRootView.topAnchor),
+      expandedFilterBar.leadingAnchor.constraint(equalTo: expandedRootView.leadingAnchor),
+      expandedFilterBar.trailingAnchor.constraint(equalTo: expandedRootView.trailingAnchor),
+
+      expandedScroll.topAnchor.constraint(equalTo: expandedFilterBar.bottomAnchor),
+      expandedScroll.leadingAnchor.constraint(equalTo: expandedRootView.leadingAnchor),
+      expandedScroll.trailingAnchor.constraint(equalTo: expandedRootView.trailingAnchor),
+      expandedScroll.bottomAnchor.constraint(equalTo: expandedRootView.bottomAnchor),
     ])
+
+    // Pre-allocate ~35 pooled cell buttons
+    expandedPool.reserveCapacity(35)
+    for _ in 0..<35 {
+      let btn = createPooledExpandedButton()
+      btn.isHidden = true
+      expandedPool.append(btn)
+      expandedContentView.addSubview(btn)
+    }
+  }
+
+  private func createPooledExpandedButton() -> ThemedKeyButton {
+    var btnRef: ThemedKeyButton?
+    let btn = ThemedKeyButton(
+      title: "",
+      fontSize: 16,
+      fontWeight: .regular,
+      style: .primary,
+      translatesAutoresizing: true
+    ) { [weak self] in
+      guard let self, let sess = self.sessionPtr, let b = btnRef else { return }
+      let globalIdx = b.candidateGlobalIndex
+      self.triggerKeyHaptic()
+      if self.isHandwritingCandidatesActive || self.isAssociativeCandidatesActive {
+        self.deckOverlay = .none
+        self.expandedSingleCharOnly = false
+        self.commitHandwritingCandidate(at: UInt32(globalIdx))
+        return
+      }
+      var res = ZhuoKeyResult()
+      if zhuo_session_select_candidate_at(sess, UInt32(globalIdx), &res) {
+        self.deckOverlay = .none
+        self.expandedSingleCharOnly = false
+        self.applyResult(res)
+      }
+    }
+    btnRef = btn
+    btn.maxTapDrift = 10
+    btn.apply(palette: palette)
+    let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleCandidateLongPress(_:)))
+    lp.minimumPressDuration = 0.45
+    btn.addGestureRecognizer(lp)
+    return btn
+  }
+
+  private func layoutExpandedFilterButtons() {
+    guard didBuildExpanded, !expandedFilterBar.isHidden else { return }
+    let w = expandedFilterBar.bounds.width > 0 ? expandedFilterBar.bounds.width : (expandedRootView.bounds.width > 0 ? expandedRootView.bounds.width : 360)
+    let pad: CGFloat = 2
+    let gap: CGFloat = 6
+    let btnW = max(60, (w - pad * 2 - gap) * 0.5)
+    expandedAllFilterButton.frame = CGRect(x: pad, y: 2, width: btnW, height: 32)
+    expandedSingleFilterButton.frame = CGRect(x: pad + btnW + gap, y: 2, width: btnW, height: 32)
+  }
+
+  private func applyExpandedFilterSelection() {
+    expandedDisplayItems = (expandedSingleCharOnly && !expandedSingleItems.isEmpty) ? expandedSingleItems : expandedAllItems
+    expandedCols = (expandedSingleCharOnly || expandedAllItems.allSatisfy { $0.text.count == 1 }) ? 5 : 4
+    expandedScroll.setContentOffset(.zero, animated: false)
+    updateExpandedFilterButtonsAppearance()
+    updateExpandedVisibleCells(forceReconfigure: true)
+  }
+
+  private func updateExpandedFilterButtonsAppearance() {
+    let allActive = !expandedSingleCharOnly
+    expandedAllFilterButton.keyStyle = allActive ? .accent : .action
+    expandedAllFilterButton.apply(palette: palette)
+    expandedAllFilterButton.titleLabel?.font = .systemFont(ofSize: 13, weight: allActive ? .semibold : .regular)
+
+    expandedSingleFilterButton.keyStyle = allActive ? .action : .accent
+    expandedSingleFilterButton.apply(palette: palette)
+    expandedSingleFilterButton.titleLabel?.font = .systemFont(ofSize: 13, weight: allActive ? .regular : .semibold)
   }
 
   // MARK: - Theme
@@ -2490,18 +3528,54 @@ final class KeyboardViewController: UIInputViewController {
     // pixel in the out-of-process keyboard extension receives touches (not just opaque glyphs).
     view.backgroundColor = kHitSurfaceTint
     headerContainer.backgroundColor = kHitSurfaceTint
+    idleToolbarContainer.backgroundColor = kHitSurfaceTint
+    idleDismissButton.tintColor = palette.textSecondary
     preeditContainer.backgroundColor = kHitSurfaceTint
     topBarContainer.backgroundColor = kHitSurfaceTint
-    candidateScroll.backgroundColor = kHitSurfaceTint
     rightBarButton.backgroundColor = kHitSurfaceTint
-    symbolGridScroll.backgroundColor = kHitSurfaceTint
-    emojiGridScroll.backgroundColor = kHitSurfaceTint
-    emojiTabScroll.backgroundColor = kHitSurfaceTint
     preeditLabel.textColor = palette.textPrimary
     preeditSeparator.backgroundColor = palette.separator
     headerBottomSeparator.backgroundColor = palette.separator
     rightBarButton.tintColor = palette.textSecondary
-    t9RailContainer.backgroundColor = palette.railBackground
+    keyPopupView.backgroundColor = palette.keyHighlighted
+    keyPopupView.layer.shadowColor = palette.shadowColor.cgColor
+    keyPopupLabel.textColor = palette.textPrimary
+
+    for key in themedKeys {
+      key.apply(palette: palette)
+    }
+
+    if didBuildT9 {
+      t9RailContainer.backgroundColor = palette.railBackground
+      renderT9LeftRail()
+    }
+    if didBuildHandwriting {
+      applyHandwritingThemeProperties()
+      renderHandwritingLeftRail()
+    }
+    if didBuildNumeric {
+      numericRailContainer.backgroundColor = palette.railBackground
+      renderNumericLeftRail()
+    }
+    if didBuildSymbols {
+      applySymbolsThemeProperties()
+    }
+    if didBuildEmoji {
+      applyEmojiThemeProperties()
+    }
+    if didBuildExpanded {
+      updateExpandedFilterButtonsAppearance()
+      updateExpandedVisibleCells(forceReconfigure: true)
+    }
+
+    updateShiftButtonAppearance()
+    updateRightBarButtonIcon()
+    candidateStrip.setTheme(palette: palette, isDark: dark)
+    idleLayoutDirty = true
+    refreshHeaderIdle()
+  }
+
+  private func applyHandwritingThemeProperties() {
     hwRailContainer.backgroundColor = palette.railBackground
     hwCanvasContainer.backgroundColor = palette.keyBackground
     hwCanvasContainer.layer.shadowColor = palette.shadowColor.cgColor
@@ -2510,42 +3584,27 @@ final class KeyboardViewController: UIInputViewController {
     hwCanvasView.guideColor = palette.textSecondary.withAlphaComponent(0.20)
     hwCanvasView.placeholderColor = palette.textSecondary
     hwCanvasView.placeholderText = hasHandwritingModel ? "手写区 · 支持连笔/叠写" : "未加载手写字库"
-    numericRailContainer.backgroundColor = palette.railBackground
+  }
+
+  private func applySymbolsThemeProperties() {
+    symbolGridScroll.backgroundColor = kHitSurfaceTint
     symbolCategoryScroll.backgroundColor = palette.railBackground
     symbolVerticalDivider.backgroundColor = palette.separator
     symbolBottomDivider.backgroundColor = palette.separator
     symbolReturnButton.setTitleColor(palette.textPrimary, for: .normal)
     symbolBackspaceButton.tintColor = palette.textPrimary
+    updateSymbolCategoryAppearance()
+    updateSymbolLockAppearance()
+    updateSymbolVisibleCells()
+  }
+
+  private func applyEmojiThemeProperties() {
+    emojiGridScroll.backgroundColor = kHitSurfaceTint
+    emojiTabScroll.backgroundColor = kHitSurfaceTint
     emojiBottomDivider.backgroundColor = palette.separator
     emojiReturnButton.setTitleColor(palette.textPrimary, for: .normal)
     emojiBackspaceButton.tintColor = palette.textPrimary
-    keyPopupView.backgroundColor = palette.keyHighlighted
-    keyPopupView.layer.shadowColor = palette.shadowColor.cgColor
-    keyPopupLabel.textColor = palette.textPrimary
-
-    for key in themedKeys {
-      key.apply(palette: palette)
-    }
-    for cell in symbolGridCells {
-      cell.apply(palette: palette)
-    }
-    updateSymbolCategoryAppearance()
-    updateSymbolLockAppearance()
     updateEmojiTabAppearance()
-    updateShiftButtonAppearance()
-    updateRightBarButtonIcon()
-    if !isComposing && !isHandwritingCandidatesActive && !isAssociativeCandidatesActive {
-      refreshHeaderIdle()
-    } else {
-      for (idx, sub) in candidateStack.arrangedSubviews.enumerated() {
-        if let btn = sub as? CandidateBarButton {
-          btn.applyStyle(highlighted: idx == 0, palette: palette)
-        }
-      }
-    }
-    renderT9LeftRail()
-    renderHandwritingLeftRail()
-    renderNumericLeftRail()
   }
 
   private func registerKey(
@@ -2580,12 +3639,17 @@ final class KeyboardViewController: UIInputViewController {
     deckOverlay = overlay
     hideKeyPopup()
     if overlay == .symbols {
+      ensureSymbolsDeckBuilt()
       updateSymbolCategoryAppearance()
       renderSymbolGrid()
+    } else if overlay == .numeric {
+      ensureNumericDeckBuilt()
     } else if overlay == .emoji {
+      ensureEmojiDeckBuilt()
       updateEmojiTabAppearance()
       renderEmojiGrid()
     } else if overlay == .expanded {
+      ensureExpandedDeckBuilt()
       expandedSingleCharOnly = false
       renderExpandedCandidates()
     } else {
@@ -2599,13 +3663,27 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func syncDeckVisibility() {
-    qwertyStack.isHidden = deckOverlay != .none || primaryLayout != .qwerty
-    t9RootView.isHidden = deckOverlay != .none || primaryLayout != .t9
-    handwritingRootView.isHidden = deckOverlay != .none || primaryLayout != .handwriting
-    symbolsRootView.isHidden = deckOverlay != .symbols
-    numericRootView.isHidden = deckOverlay != .numeric
-    emojiRootView.isHidden = deckOverlay != .emoji
-    expandedScroll.isHidden = deckOverlay != .expanded
+    if didBuildQwerty {
+      qwertyStack.isHidden = deckOverlay != .none || primaryLayout != .qwerty
+    }
+    if didBuildT9 {
+      t9RootView.isHidden = deckOverlay != .none || primaryLayout != .t9
+    }
+    if didBuildHandwriting {
+      handwritingRootView.isHidden = deckOverlay != .none || primaryLayout != .handwriting
+    }
+    if didBuildSymbols {
+      symbolsRootView.isHidden = deckOverlay != .symbols
+    }
+    if didBuildNumeric {
+      numericRootView.isHidden = deckOverlay != .numeric
+    }
+    if didBuildEmoji {
+      emojiRootView.isHidden = deckOverlay != .emoji
+    }
+    if didBuildExpanded {
+      expandedRootView.isHidden = deckOverlay != .expanded
+    }
   }
 
   private func resolvedReturnKeyTitle() -> String {
@@ -2631,21 +3709,35 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
+  private func setButtonTitleIfNeeded(_ button: UIButton?, _ title: String) {
+    guard let button else { return }
+    if button.title(for: .normal) != title {
+      button.setTitle(title, for: .normal)
+    }
+  }
+
   private func syncDynamicKeyLabels() {
     let retTitle = resolvedReturnKeyTitle()
     let hasHwPending = isHandwritingCandidatesActive
     let hasHwStrokes = hwCanvasView.hasVisibleStrokes
-    t9ConfirmButton?.setTitle(isComposing ? "确定" : retTitle, for: .normal)
-    qwertyConfirmButton?.setTitle(isComposing ? "确定" : retTitle, for: .normal)
-    numericConfirmButton?.setTitle(retTitle, for: .normal)
-    hwConfirmButton?.setTitle(hasHwPending ? "确定" : retTitle, for: .normal)
-    hwSpaceButton?.setTitle(hasHwPending ? "确认" : "空格", for: .normal)
-    hwClearOrPunctButton?.setTitle((hasHwStrokes || hasHwPending) ? "重写" : "。", for: .normal)
-    t9ClearOrPunctButton?.setTitle(isComposing ? "重输" : "。", for: .normal)
-    t9SpaceButton?.setTitle(isComposing ? "选词" : "空格", for: .normal)
-    let langTitle = isChineseMode ? "中/英" : "英/中"
-    t9LangButton?.setTitle(langTitle, for: .normal)
-    qwertyLangButton?.setTitle(langTitle, for: .normal)
+    if didBuildT9 {
+      setButtonTitleIfNeeded(t9ConfirmButton, isComposing ? "确定" : retTitle)
+      setButtonTitleIfNeeded(t9ClearOrPunctButton, isComposing ? "重输" : "。")
+      setButtonTitleIfNeeded(t9SpaceButton, isComposing ? "选词" : "空格")
+      setButtonTitleIfNeeded(t9LangButton, isChineseMode ? "中/英" : "英/中")
+    }
+    if didBuildQwerty {
+      setButtonTitleIfNeeded(qwertyConfirmButton, isComposing ? "确定" : retTitle)
+      setButtonTitleIfNeeded(qwertyLangButton, isChineseMode ? "中/英" : "英/中")
+    }
+    if didBuildNumeric {
+      setButtonTitleIfNeeded(numericConfirmButton, retTitle)
+    }
+    if didBuildHandwriting {
+      setButtonTitleIfNeeded(hwConfirmButton, hasHwPending ? "确定" : retTitle)
+      setButtonTitleIfNeeded(hwSpaceButton, hasHwPending ? "确认" : "空格")
+      setButtonTitleIfNeeded(hwClearOrPunctButton, (hasHwStrokes || hasHwPending) ? "重写" : "。")
+    }
     updateRightBarButtonIcon()
   }
 
@@ -2656,8 +3748,11 @@ final class KeyboardViewController: UIInputViewController {
     } else {
       iconName = "keyboard.chevron.compact.down"
     }
-    let cfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
-    rightBarButton.setImage(UIImage(systemName: iconName, withConfiguration: cfg), for: .normal)
+    if lastRightBarIconName != iconName {
+      lastRightBarIconName = iconName
+      let cfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+      rightBarButton.setImage(UIImage(systemName: iconName, withConfiguration: cfg), for: .normal)
+    }
     rightBarButton.tintColor = palette.textSecondary
   }
 
@@ -2670,160 +3765,102 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func refreshHeaderIdle() {
-    candidateStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-    candidateStack.alignment = .center
-    candidateStack.spacing = 8
-    candidateScroll.setContentOffset(.zero, animated: false)
+    idleToolbarContainer.isHidden = false
+    preeditContainer.isHidden = true
+    topBarContainer.isHidden = true
 
-    if primaryLayout != .t9 {
-      candidateStack.addArrangedSubview(
-        makeToolbarPill("9键", highlighted: false) { [weak self] in
-          self?.setPrimaryLayout(.t9)
-        }
-      )
+    idlePillT9.isHidden = (primaryLayout == .t9)
+    idlePillQwerty.isHidden = (primaryLayout == .qwerty)
+    idlePillHandwriting.isHidden = (primaryLayout == .handwriting)
+
+    let langTitle = isChineseMode ? "中" : "英"
+    if idlePillLang.title(for: .normal) != langTitle {
+      idlePillLang.setTitle(langTitle, for: .normal)
     }
-    if primaryLayout != .qwerty {
-      candidateStack.addArrangedSubview(
-        makeToolbarPill("26键", highlighted: false) { [weak self] in
-          self?.setPrimaryLayout(.qwerty)
-        }
-      )
+    let charsetTitle = isTraditional ? "繁" : "简"
+    if idlePillCharset.title(for: .normal) != charsetTitle {
+      idlePillCharset.setTitle(charsetTitle, for: .normal)
     }
-    if primaryLayout != .handwriting {
-      candidateStack.addArrangedSubview(
-        makeToolbarPill("手写", highlighted: false) { [weak self] in
-          self?.setPrimaryLayout(.handwriting)
-        }
-      )
-    }
-    candidateStack.addArrangedSubview(
-      makeToolbarPill(isChineseMode ? "中" : "英", highlighted: isChineseMode) { [weak self] in
-        self?.toggleInputMode()
-      }
-    )
-    candidateStack.addArrangedSubview(
-      makeToolbarPill(isTraditional ? "繁" : "简", highlighted: isTraditional) { [weak self] in
-        self?.toggleCharset()
-      }
-    )
-    candidateStack.addArrangedSubview(
-      makeToolbarPill("符号", highlighted: deckOverlay == .symbols) { [weak self] in
-        guard let self else { return }
-        self.openDeckOverlay(self.deckOverlay == .symbols ? .none : .symbols)
-      }
-    )
-    candidateStack.addArrangedSubview(
-      makeToolbarIconPill("face.smiling", highlighted: deckOverlay == .emoji) { [weak self] in
-        guard let self else { return }
-        self.openDeckOverlay(self.deckOverlay == .emoji ? .none : .emoji)
-      }
-    )
+
+    styleIdlePill(idlePillT9, highlighted: false)
+    styleIdlePill(idlePillQwerty, highlighted: false)
+    styleIdlePill(idlePillHandwriting, highlighted: false)
+    styleIdlePill(idlePillLang, highlighted: isChineseMode)
+    styleIdlePill(idlePillCharset, highlighted: isTraditional)
+    styleIdlePill(idlePillSymbols, highlighted: deckOverlay == .symbols)
+    styleIdlePill(idlePillEmoji, highlighted: deckOverlay == .emoji)
+
+    idleLayoutDirty = true
+    layoutIdleToolbarIfNeeded()
   }
 
-  private func makeToolbarPill(_ title: String, highlighted: Bool, action: @escaping () -> Void) -> UIButton {
-    var cfg = UIButton.Configuration.plain()
-    cfg.title = title
-    cfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
-    cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-      var out = incoming
-      out.font = .systemFont(ofSize: 13, weight: highlighted ? .semibold : .medium)
-      return out
-    }
-    let btn = UIButton(configuration: cfg)
-    btn.tintColor = highlighted ? palette.candidateHighlight : palette.textPrimary
+  private func styleIdlePill(_ btn: UIButton, highlighted: Bool) {
+    let fg = highlighted ? palette.candidateHighlight : palette.textPrimary
+    btn.tintColor = fg
+    btn.setTitleColor(fg, for: .normal)
     btn.backgroundColor = palette.actionKeyBackground
-    btn.layer.cornerRadius = 6
-    btn.addAction(UIAction { [weak self] _ in
-      self?.triggerKeyHaptic()
-      action()
-    }, for: .touchUpInside)
-    return btn
+    if let lbl = btn.titleLabel {
+      let targetWeight: UIFont.Weight = highlighted ? .semibold : .medium
+      lbl.font = .systemFont(ofSize: 13, weight: targetWeight)
+    }
   }
 
-  private func makeToolbarIconPill(_ symbolName: String, highlighted: Bool, action: @escaping () -> Void) -> UIButton {
-    var cfg = UIButton.Configuration.plain()
-    let symCfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-    cfg.image = UIImage(systemName: symbolName, withConfiguration: symCfg)
-    cfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 9, bottom: 5, trailing: 9)
-    let btn = UIButton(configuration: cfg)
-    btn.tintColor = highlighted ? palette.candidateHighlight : palette.textPrimary
-    btn.backgroundColor = palette.actionKeyBackground
-    btn.layer.cornerRadius = 6
-    btn.addAction(UIAction { [weak self] _ in
-      self?.triggerKeyHaptic()
-      action()
-    }, for: .touchUpInside)
-    return btn
+  private func layoutIdleToolbarIfNeeded() {
+    let scrollW = idleToolbarScroll.bounds.width
+    let scrollH = idleToolbarScroll.bounds.height
+    guard scrollW > 0, scrollH > 0 else { return }
+    guard idleLayoutDirty || abs(idleToolbarContent.bounds.height - scrollH) > 0.5 else { return }
+    idleLayoutDirty = false
+
+    let pills = [
+      idlePillT9,
+      idlePillQwerty,
+      idlePillHandwriting,
+      idlePillLang,
+      idlePillCharset,
+      idlePillSymbols,
+      idlePillEmoji,
+    ]
+    let pillH: CGFloat = min(32, max(26, scrollH - 10))
+    let y = floor((scrollH - pillH) * 0.5)
+    var x: CGFloat = 14
+    for btn in pills where !btn.isHidden {
+      let w: CGFloat
+      if btn === idlePillEmoji {
+        w = 36
+      } else {
+        let title = btn.title(for: .normal) ?? ""
+        let textW = (title as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 13, weight: .semibold)]).width
+        w = max(32, ceil(textW) + 20)
+      }
+      btn.frame = CGRect(x: x, y: y, width: w, height: pillH)
+      x += w + 8
+    }
+    let totalW = max(scrollW, x)
+    idleToolbarContent.frame = CGRect(x: 0, y: 0, width: totalW, height: scrollH)
+    idleToolbarScroll.contentSize = CGSize(width: totalW, height: scrollH)
   }
 
   private func renderCandidates(_ res: ZhuoKeyResult) {
-    candidateStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-    candidateStack.alignment = .fill
-    candidateStack.spacing = 2
-    candidateScroll.setContentOffset(.zero, animated: false)
-
-    guard let s = sessionPtr else { return }
-    // Fetch up to 64 candidates so users can swipe horizontally across multiple pages smoothly.
-    var peekCount: UInt32 = 0
-    if let ptr = zhuo_session_peek_candidates(s, 0, 64, &peekCount), peekCount > 0 {
-      for i in 0..<Int(peekCount) {
-        let item = ptr[i]
-        let title = item.text != nil ? String(cString: item.text) : ""
-        let comment = item.comment != nil ? String(cString: item.comment) : ""
-        let highlighted = i == Int(res.highlighted_index)
-        let btn = CandidateBarButton(title: title, comment: comment, highlighted: highlighted, isFirst: i == 0, palette: palette)
-        btn.tag = i
-        btn.addAction(UIAction { [weak btn] _ in
-          btn?.didTriggerLongPress = false
-        }, for: .touchDown)
-        btn.addAction(UIAction { [weak self, weak btn] _ in
-          guard let self, let sess = self.sessionPtr else { return }
-          if btn?.didTriggerLongPress == true {
-            btn?.didTriggerLongPress = false
-            return
-          }
-          self.triggerKeyHaptic()
-          if self.isHandwritingCandidatesActive || self.isAssociativeCandidatesActive {
-            self.commitHandwritingCandidate(at: UInt32(i))
-            return
-          }
-          var next = ZhuoKeyResult()
-          if zhuo_session_select_candidate_at(sess, UInt32(i), &next) {
-            self.applyResult(next)
-          }
-        }, for: .touchUpInside)
-        let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleCandidateLongPress(_:)))
-        lp.minimumPressDuration = 0.45
-        btn.addGestureRecognizer(lp)
-        candidateStack.addArrangedSubview(btn)
-      }
-      return
-    }
-
-    let count = Int(res.candidate_count)
-    guard count > 0, let ptr = res.candidates else { return }
-    for i in 0..<count {
-      let item = ptr[i]
-      let title = item.text != nil ? String(cString: item.text) : ""
-      let highlighted = i == Int(res.highlighted_index)
-      let btn = CandidateBarButton(title: title, highlighted: highlighted, isFirst: i == 0, palette: palette)
-      btn.addAction(UIAction { [weak self] _ in
-        guard let self, let sess = self.sessionPtr else { return }
-        self.triggerKeyHaptic()
-        var next = ZhuoKeyResult()
-        if zhuo_session_select_candidate(sess, UInt32(i), &next) {
-          self.applyResult(next)
-        }
-      }, for: .touchUpInside)
-      candidateStack.addArrangedSubview(btn)
-    }
+    idleToolbarContainer.isHidden = true
+    topBarContainer.isHidden = false
+    let dark = lastAppliedDark ?? isDarkAppearance()
+    candidateStrip.reload(session: sessionPtr, result: res, palette: palette, isDark: dark)
   }
 
   @objc private func handleCandidateLongPress(_ gesture: UILongPressGestureRecognizer) {
-    guard gesture.state == .began,
-          let idx = gesture.view?.tag,
-          let s = sessionPtr else { return }
-    (gesture.view as? CandidateBarButton)?.didTriggerLongPress = true
+    guard gesture.state == .began else { return }
+    if let barBtn = gesture.view as? CandidateBarButton {
+      suppressCandidate(at: barBtn.candidateIndex, barButton: barBtn, expandedButton: nil)
+    } else if let keyBtn = gesture.view as? ThemedKeyButton {
+      suppressCandidate(at: keyBtn.candidateGlobalIndex, barButton: nil, expandedButton: keyBtn)
+    }
+  }
+
+  private func suppressCandidate(at idx: Int, barButton: CandidateBarButton?, expandedButton: ThemedKeyButton?) {
+    guard let s = sessionPtr else { return }
+    barButton?.didTriggerLongPress = true
+    expandedButton?.didTriggerLongPress = true
     if enableHaptics { impactMedium.impactOccurred() }
     var next = ZhuoKeyResult()
     if zhuo_session_suppress_candidate_at(s, UInt32(idx), &next) {
@@ -2835,182 +3872,201 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func renderExpandedCandidates() {
-    expandedStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    guard didBuildExpanded else { return }
     expandedScroll.setContentOffset(.zero, animated: false)
     guard let s = sessionPtr else { return }
     var count: UInt32 = 0
-    guard let ptr = zhuo_session_peek_candidates(s, 0, 256, &count), count > 0 else { return }
-
-    var allItems: [(globalIndex: Int, text: String)] = []
-    allItems.reserveCapacity(Int(count))
-    for i in 0..<Int(count) {
-      let title = ptr[i].text != nil ? String(cString: ptr[i].text) : ""
-      allItems.append((i, title))
+    guard let ptr = zhuo_session_peek_candidates(s, 0, 256, &count), count > 0 else {
+      expandedAllItems.removeAll(keepingCapacity: true)
+      expandedSingleItems.removeAll(keepingCapacity: true)
+      expandedDisplayItems.removeAll(keepingCapacity: true)
+      updateExpandedVisibleCells(forceReconfigure: true)
+      return
     }
 
-    let singleItems = allItems.filter { $0.text.count == 1 }
-    let showFilterRow = !singleItems.isEmpty && singleItems.count < allItems.count
+    expandedAllItems.removeAll(keepingCapacity: true)
+    expandedSingleItems.removeAll(keepingCapacity: true)
+    expandedAllItems.reserveCapacity(Int(count))
+    for i in 0..<Int(count) {
+      let title = ptr[i].text != nil ? String(cString: ptr[i].text) : ""
+      let entry = (i, title)
+      expandedAllItems.append(entry)
+      if title.count == 1 {
+        expandedSingleItems.append(entry)
+      }
+    }
+
+    let showFilterRow = !expandedSingleItems.isEmpty && expandedSingleItems.count < expandedAllItems.count
     if !showFilterRow {
       expandedSingleCharOnly = false
     }
-
+    expandedFilterBar.isHidden = !showFilterRow
+    expandedFilterHeightConstraint?.constant = showFilterRow ? 36 : 0
     if showFilterRow {
-      let filterRow = UIStackView()
-      filterRow.axis = .horizontal
-      filterRow.spacing = 6
-      filterRow.distribution = .fillEqually
+      expandedAllFilterButton.setTitle("全部 (\(expandedAllItems.count))", for: .normal)
+      expandedSingleFilterButton.setTitle("单字 (\(expandedSingleItems.count))", for: .normal)
+      layoutExpandedFilterButtons()
+    }
+    applyExpandedFilterSelection()
+  }
 
-      let allBtn = ThemedKeyButton(
-        title: "全部 (\(allItems.count))",
-        fontSize: 13,
-        fontWeight: expandedSingleCharOnly ? .regular : .semibold,
-        style: expandedSingleCharOnly ? .action : .accent
-      ) { [weak self] in
-        guard let self, self.expandedSingleCharOnly else { return }
-        self.triggerKeyHaptic()
-        self.expandedSingleCharOnly = false
-        self.renderExpandedCandidates()
-      }
-      allBtn.apply(palette: palette)
-      allBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+  private func updateExpandedVisibleCells(forceReconfigure: Bool = false) {
+    guard didBuildExpanded else { return }
+    let items = expandedDisplayItems
+    let cols = expandedCols
+    let rowH: CGFloat = 40
+    let spacing: CGFloat = 6
+    let stepY = rowH + spacing
+    let totalRows = (items.count + cols - 1) / cols
+    let viewW = expandedScroll.bounds.width > 0 ? expandedScroll.bounds.width : (expandedRootView.bounds.width > 0 ? expandedRootView.bounds.width : 360)
+    lastExpandedWidth = viewW
+    let contentH = totalRows > 0 ? 8 + CGFloat(totalRows) * rowH + CGFloat(totalRows - 1) * spacing : 0
+    expandedContentView.frame = CGRect(x: 0, y: 0, width: viewW, height: contentH)
+    expandedScroll.contentSize = CGSize(width: viewW, height: contentH)
 
-      let singleBtn = ThemedKeyButton(
-        title: "单字 (\(singleItems.count))",
-        fontSize: 13,
-        fontWeight: expandedSingleCharOnly ? .semibold : .regular,
-        style: expandedSingleCharOnly ? .accent : .action
-      ) { [weak self] in
-        guard let self, !self.expandedSingleCharOnly else { return }
-        self.triggerKeyHaptic()
-        self.expandedSingleCharOnly = true
-        self.renderExpandedCandidates()
-      }
-      singleBtn.apply(palette: palette)
-      singleBtn.heightAnchor.constraint(equalToConstant: 32).isActive = true
-
-      filterRow.addArrangedSubview(allBtn)
-      filterRow.addArrangedSubview(singleBtn)
-      expandedStack.addArrangedSubview(filterRow)
+    guard !items.isEmpty else {
+      for btn in expandedPool { btn.isHidden = true }
+      return
     }
 
-    let displayItems = (expandedSingleCharOnly && !singleItems.isEmpty) ? singleItems : allItems
-    let cols = (expandedSingleCharOnly || allItems.allSatisfy { $0.text.count == 1 }) ? 5 : 4
+    let viewportH = expandedScroll.bounds.height > 0 ? expandedScroll.bounds.height : 180
+    let offsetY = expandedScroll.contentOffset.y
+    let firstRow = max(0, Int(floor((offsetY - 4) / stepY)) - 1)
+    let lastRow = min(totalRows - 1, Int(ceil((offsetY + viewportH) / stepY)) + 1)
+    guard firstRow <= lastRow else {
+      for btn in expandedPool { btn.isHidden = true }
+      return
+    }
 
-    var rowStack: UIStackView?
-    for (displayIdx, item) in displayItems.enumerated() {
-      if displayIdx % cols == 0 {
-        let row = UIStackView()
-        row.axis = .horizontal
-        row.spacing = 6
-        row.distribution = .fillEqually
-        expandedStack.addArrangedSubview(row)
-        rowStack = row
-      }
-      let globalIdx = item.globalIndex
-      let btn = ThemedKeyButton(
+    let startIdx = firstRow * cols
+    let endIdx = min(items.count - 1, lastRow * cols + (cols - 1))
+    let needed = endIdx - startIdx + 1
+    while expandedPool.count < needed {
+      let btn = createPooledExpandedButton()
+      expandedPool.append(btn)
+      expandedContentView.addSubview(btn)
+    }
+
+    let cellW = (viewW - 4 - CGFloat(cols - 1) * spacing) / CGFloat(cols)
+    let fontSize: CGFloat = (cols == 5) ? 18 : 16
+    let isDark = lastAppliedDark ?? isDarkAppearance()
+    for slot in 0..<needed {
+      let idx = startIdx + slot
+      let r = idx / cols
+      let c = idx % cols
+      let item = items[idx]
+      let btn = expandedPool[slot]
+      btn.configureExpandedCell(
+        globalIndex: item.globalIndex,
         title: item.text,
-        fontSize: cols == 5 ? 18 : 16,
-        fontWeight: .regular,
-        style: .primary
-      ) { [weak self] in
-        guard let self, let sess = self.sessionPtr else { return }
-        self.triggerKeyHaptic()
-        if self.isHandwritingCandidatesActive || self.isAssociativeCandidatesActive {
-          self.deckOverlay = .none
-          self.expandedSingleCharOnly = false
-          self.commitHandwritingCandidate(at: UInt32(globalIdx))
-          return
-        }
-        var res = ZhuoKeyResult()
-        if zhuo_session_select_candidate_at(sess, UInt32(globalIdx), &res) {
-          self.deckOverlay = .none
-          self.expandedSingleCharOnly = false
-          self.applyResult(res)
-        }
+        fontSize: fontSize,
+        palette: palette,
+        isDark: isDark
+      )
+      if forceReconfigure {
+        btn.apply(palette: palette)
       }
-      btn.maxTapDrift = 10
-      btn.apply(palette: palette)
-      btn.tag = globalIdx
-      btn.heightAnchor.constraint(equalToConstant: 40).isActive = true
-      let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleCandidateLongPress(_:)))
-      lp.minimumPressDuration = 0.45
-      btn.addGestureRecognizer(lp)
-      rowStack?.addArrangedSubview(btn)
+      btn.frame = CGRect(
+        x: 2 + CGFloat(c) * (cellW + spacing),
+        y: 4 + CGFloat(r) * stepY,
+        width: cellW,
+        height: rowH
+      )
+      btn.isHidden = false
     }
-
-    // Pad trailing partial row so equal-width cells stay aligned.
-    if let lastRow = rowStack {
-      let remainder = displayItems.count % cols
-      if remainder > 0 {
-        for _ in 0..<(cols - remainder) {
-          let spacer = UIView()
-          spacer.isUserInteractionEnabled = false
-          lastRow.addArrangedSubview(spacer)
-        }
-      }
+    for slot in needed..<expandedPool.count {
+      expandedPool[slot].isHidden = true
     }
   }
 
   private func renderT9LeftRail() {
-    t9LeftStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-    t9LeftScroll.setContentOffset(.zero, animated: false)
-    guard isT9Mode else { return }
+    guard didBuildT9, isT9Mode else { return }
 
-    if isComposing, let s = sessionPtr,
-       let jsonPtr = zhuo_session_get_t9_syllables_json(s) {
-      defer { zhuo_string_free(jsonPtr) }
-      let raw = String(cString: jsonPtr)
-      if let data = raw.data(using: .utf8),
-         let arr = try? JSONSerialization.jsonObject(with: data) as? [String],
-         !arr.isEmpty {
-        t9LeftScroll.alwaysBounceVertical = arr.count > 4
-        for (idx, syl) in arr.enumerated() {
-          if idx > 0 { addRailDivider() }
-          let selected = syl == activeT9Syllable
-          let btn = makeRailItem(syl, active: selected, fontSize: 15) { [weak self] in
-            guard let self, let sess = self.sessionPtr else { return }
-            self.activeT9Syllable = (self.activeT9Syllable == syl) ? nil : syl
-            var res = ZhuoKeyResult()
-            syl.withCString { cSyl in
-              _ = zhuo_session_filter_t9_syllable(sess, cSyl, &res)
-            }
-            self.applyResult(res)
+    var items: [String] = []
+    var showingSyllables = false
+    if isComposing, let s = sessionPtr {
+      var count: UInt32 = 0
+      if let ptr = zhuo_session_peek_t9_syllables(s, &count), count > 0 {
+        showingSyllables = true
+        items.reserveCapacity(Int(count))
+        for i in 0..<Int(count) {
+          if let cStr = ptr[i] {
+            items.append(String(cString: cStr))
           }
-          t9LeftStack.addArrangedSubview(btn)
         }
-        return
       }
     }
 
-    // Idle state: 16 high-frequency punctuation symbols (scrollable rail with 5th-item peek)
-    t9LeftScroll.alwaysBounceVertical = true
-    for (idx, punct) in Self.idlePuncts.enumerated() {
-      if idx > 0 { addRailDivider() }
-      let btn = makeRailItem(punct, active: false, fontSize: 16) { [weak self] in
-        self?.handleDirectSymbol(punct)
+    if !showingSyllables {
+      items = Self.idlePuncts
+    }
+
+    let listChanged = (items != lastT9RailLabels)
+    lastT9RailLabels = items
+    if listChanged {
+      t9LeftScroll.setContentOffset(.zero, animated: false)
+    }
+
+    t9LeftScroll.alwaysBounceVertical = showingSyllables ? (items.count > 4) : true
+
+    while t9RailButtons.count < items.count {
+      let btn = ScrollSafeButton(onTapPayload: { [weak self] payload in
+        guard let self else { return }
+        self.triggerKeyHaptic()
+        if self.isComposing, let sess = self.sessionPtr {
+          self.activeT9Syllable = (self.activeT9Syllable == payload) ? nil : payload
+          var res = ZhuoKeyResult()
+          payload.withCString { cSyl in
+            _ = zhuo_session_filter_t9_syllable(sess, cSyl, &res)
+          }
+          self.applyResult(res)
+        } else {
+          self.handleDirectSymbol(payload)
+        }
+      })
+      btn.backgroundColor = kHitSurfaceTint
+      t9RailButtons.append(btn)
+      t9LeftContentView.addSubview(btn)
+    }
+    let neededDividers = max(0, items.count - 1)
+    while t9RailDividers.count < neededDividers {
+      let div = UIView()
+      t9RailDividers.append(div)
+      t9LeftContentView.addSubview(div)
+    }
+
+    let fontSize: CGFloat = showingSyllables ? 15 : 16
+    for (idx, item) in items.enumerated() {
+      let btn = t9RailButtons[idx]
+      let selected = showingSyllables && (item == activeT9Syllable)
+      btn.payload = item
+      if btn.title(for: .normal) != item {
+        btn.setTitle(item, for: .normal)
       }
-      t9LeftStack.addArrangedSubview(btn)
+      btn.titleLabel?.font = .systemFont(ofSize: fontSize, weight: selected ? .semibold : .regular)
+      btn.setTitleColor(selected ? .white : palette.textPrimary, for: .normal)
+      btn.backgroundColor = selected ? palette.accent : kHitSurfaceTint
+      btn.isHidden = false
     }
-  }
-
-  private func makeRailItem(_ title: String, active: Bool, fontSize: CGFloat, action: @escaping () -> Void) -> UIButton {
-    let btn = ScrollSafeButton { [weak self] in
-      self?.triggerKeyHaptic()
-      action()
+    for idx in items.count..<t9RailButtons.count {
+      t9RailButtons[idx].isHidden = true
     }
-    btn.setTitle(title, for: .normal)
-    btn.titleLabel?.font = .systemFont(ofSize: fontSize, weight: active ? .semibold : .regular)
-    btn.setTitleColor(active ? .white : palette.textPrimary, for: .normal)
-    btn.backgroundColor = active ? palette.accent : kHitSurfaceTint
-    btn.heightAnchor.constraint(equalToConstant: 36).isActive = true
-    return btn
-  }
 
-  private func addRailDivider() {
-    let line = UIView()
-    line.backgroundColor = palette.railDivider
-    line.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
-    t9LeftStack.addArrangedSubview(line)
+    for idx in 0..<neededDividers {
+      t9RailDividers[idx].backgroundColor = palette.railDivider
+      t9RailDividers[idx].isHidden = false
+    }
+    for idx in neededDividers..<t9RailDividers.count {
+      t9RailDividers[idx].isHidden = true
+    }
+
+    layoutRailContent(
+      scroll: t9LeftScroll,
+      content: t9LeftContentView,
+      buttons: t9RailButtons,
+      dividers: t9RailDividers,
+      activeCount: items.count
+    )
   }
 
   // MARK: - Actions & Input Routing
@@ -3045,28 +4101,42 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
-  private func resolvedKeyboardHeight(forWidth width: CGFloat? = nil, height: CGFloat? = nil) -> CGFloat {
+  private func isLandscapeLayout(forWidth width: CGFloat? = nil, height: CGFloat? = nil) -> Bool {
+    if traitCollection.userInterfaceIdiom == .pad {
+      return false
+    }
     let w = width ?? view.bounds.width
     let h = height ?? view.bounds.height
-    if traitCollection.userInterfaceIdiom == .pad {
-      return isComposing ? 334 : 310
-    }
-    let isLandscape: Bool
     if w > 0 && h > 0 {
-      isLandscape = w > h && w > 500
-    } else {
-      isLandscape = traitCollection.verticalSizeClass == .compact
+      return w > h && w > 500
     }
-    if isLandscape {
-      return isComposing ? 216 : 196
+    return traitCollection.verticalSizeClass == .compact
+  }
+
+  private func resolvedKeyboardHeight(forWidth width: CGFloat? = nil, height: CGFloat? = nil) -> CGFloat {
+    if traitCollection.userInterfaceIdiom == .pad {
+      return Self.ipadHeight
     }
-    return isComposing ? Self.composingHeight : Self.idleHeight
+    return isLandscapeLayout(forWidth: width, height: height) ? Self.landscapeHeight : Self.portraitHeight
+  }
+
+  private func resolvedHeaderHeight(forWidth width: CGFloat? = nil, height: CGFloat? = nil) -> CGFloat {
+    isLandscapeLayout(forWidth: width, height: height) ? Self.landscapeHeaderHeight : Self.portraitHeaderHeight
   }
 
   private func updateKeyboardHeight(forWidth width: CGFloat? = nil, height: CGFloat? = nil) {
     let target = resolvedKeyboardHeight(forWidth: width, height: height)
     if heightConstraint?.constant != target {
       heightConstraint?.constant = target
+    }
+    let targetHeader = resolvedHeaderHeight(forWidth: width, height: height)
+    if headerHeightConstraint?.constant != targetHeader {
+      headerHeightConstraint?.constant = targetHeader
+      idleLayoutDirty = true
+    }
+    let targetPreedit: CGFloat = isLandscapeLayout(forWidth: width, height: height) ? 18 : 20
+    if preeditHeightConstraint?.constant != targetPreedit {
+      preeditHeightConstraint?.constant = targetPreedit
     }
   }
 
@@ -3107,13 +4177,17 @@ final class KeyboardViewController: UIInputViewController {
         primaryLayout = preferredChineseLayout
         zhuo_session_set_t9(s, isT9Mode)
       }
+      ensurePrimaryDeckBuilt(primaryLayout)
+      if isHandwritingMode {
+        _ = SharedKeyboardEngine.shared.ensureHandwritingModelLoaded()
+        if didBuildHandwriting { applyHandwritingThemeProperties() }
+      }
       if deckOverlay == .numeric {
         deckOverlay = .none
       }
       syncDeckVisibility()
       refreshHeaderIdle()
       renderT9LeftRail()
-      renderHandwritingLeftRail()
       syncDynamicKeyLabels()
     } else if deckOverlay == .numeric && force {
       deckOverlay = .none
@@ -3139,6 +4213,7 @@ final class KeyboardViewController: UIInputViewController {
       primaryLayout = .qwerty
       zhuo_session_set_t9(s, false)
     }
+    ensurePrimaryDeckBuilt(.qwerty)
     syncDeckVisibility()
     refreshHeaderIdle()
     syncDynamicKeyLabels()
@@ -3180,6 +4255,13 @@ final class KeyboardViewController: UIInputViewController {
     primaryLayout = next
     preferredChineseLayout = next
     UserDefaults.standard.set(next.rawValue, forKey: Self.layoutPrefKey)
+    ensurePrimaryDeckBuilt(next)
+    if next == .handwriting {
+      _ = SharedKeyboardEngine.shared.ensureHandwritingModelLoaded()
+      if didBuildHandwriting {
+        applyHandwritingThemeProperties()
+      }
+    }
     if (next == .t9 || next == .handwriting) && !isChineseMode {
       var res = ZhuoKeyResult()
       if zhuo_session_toggle_input_mode(s, &res) {
@@ -3193,7 +4275,6 @@ final class KeyboardViewController: UIInputViewController {
     syncDeckVisibility()
     refreshHeaderIdle()
     renderT9LeftRail()
-    renderHandwritingLeftRail()
     syncDynamicKeyLabels()
   }
 
@@ -3212,9 +4293,15 @@ final class KeyboardViewController: UIInputViewController {
         preferredChineseLayout = primaryLayout
         primaryLayout = .qwerty
         zhuo_session_set_t9(s, false)
+        ensurePrimaryDeckBuilt(.qwerty)
       } else if nextChinese && preferredChineseLayout != .qwerty {
         primaryLayout = preferredChineseLayout
         zhuo_session_set_t9(s, isT9Mode)
+        ensurePrimaryDeckBuilt(primaryLayout)
+        if primaryLayout == .handwriting {
+          _ = SharedKeyboardEngine.shared.ensureHandwritingModelLoaded()
+          if didBuildHandwriting { applyHandwritingThemeProperties() }
+        }
       }
       if !nextChinese {
         applyAutoCapitalizationIfNeeded()
@@ -3255,14 +4342,19 @@ final class KeyboardViewController: UIInputViewController {
   private func setShiftState(_ next: ShiftState) {
     shiftState = next
     updateShiftButtonAppearance()
+    guard didBuildQwerty else { return }
     let upper = next != .off
     for b in letterButtons {
       let current = b.title(for: .normal) ?? ""
-      b.setTitle(upper ? current.uppercased() : current.lowercased(), for: .normal)
+      let target = upper ? current.uppercased() : current.lowercased()
+      if current != target {
+        b.setTitle(target, for: .normal)
+      }
     }
   }
 
   private func updateShiftButtonAppearance() {
+    guard didBuildQwerty else { return }
     let icon: String
     switch shiftState {
     case .off:
@@ -3272,8 +4364,11 @@ final class KeyboardViewController: UIInputViewController {
     case .locked:
       icon = "capslock.fill"
     }
-    let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
-    qwertyShiftButton?.setImage(UIImage(systemName: icon, withConfiguration: cfg), for: .normal)
+    if lastShiftIconName != icon {
+      lastShiftIconName = icon
+      let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+      qwertyShiftButton?.setImage(UIImage(systemName: icon, withConfiguration: cfg), for: .normal)
+    }
     qwertyShiftButton?.tintColor = (shiftState == .locked) ? palette.candidateHighlight : palette.textPrimary
   }
 
@@ -3370,6 +4465,7 @@ final class KeyboardViewController: UIInputViewController {
   private func triggerKeyHaptic() {
     guard enableHaptics else { return }
     impactLight.impactOccurred(intensity: 0.65)
+    impactLight.prepare()
   }
 
   private func attachKeyPopup(to button: ThemedKeyButton) {
@@ -3390,6 +4486,7 @@ final class KeyboardViewController: UIInputViewController {
     let y = max(2, rect.minY - popupH - 4)
     keyPopupLabel.text = text
     keyPopupView.frame = CGRect(x: x, y: y, width: popupW, height: popupH)
+    keyPopupView.updateShadowPathIfNeeded()
     keyPopupView.isHidden = false
     view.bringSubviewToFront(keyPopupView)
   }
@@ -3420,7 +4517,6 @@ final class KeyboardViewController: UIInputViewController {
 
   private func handleConfirmKey() {
     if isComposing {
-      // Confirm commits the highlighted candidate (never raw T9 digits like "6" / "64426")
       handleMobileKey(6)
     } else {
       textDocumentProxy.insertText("\n")
@@ -3605,7 +4701,6 @@ final class KeyboardViewController: UIInputViewController {
       isAssociativeCandidatesActive = false
     }
     if isComposing, let s = sessionPtr {
-      // Commit highlighted candidate first, then append symbol
       var res = ZhuoKeyResult()
       if zhuo_session_select_candidate(s, 0, &res) {
         applyResult(res)
@@ -3626,7 +4721,7 @@ final class KeyboardViewController: UIInputViewController {
       unicode: scalar.value,
       modifiers: 0,
       timestamp_ms: UInt64(Date().timeIntervalSince1970 * 1000),
-      tz_offset_minutes: Int16(TimeZone.current.secondsFromGMT() / 60)
+      tz_offset_minutes: cachedTzOffsetMinutes
     )
     var res = ZhuoKeyResult()
     if zhuo_session_process_key(s, &ev, &res), res.consumed {
@@ -3654,7 +4749,7 @@ final class KeyboardViewController: UIInputViewController {
       unicode: 0,
       modifiers: 0,
       timestamp_ms: UInt64(Date().timeIntervalSince1970 * 1000),
-      tz_offset_minutes: Int16(TimeZone.current.secondsFromGMT() / 60)
+      tz_offset_minutes: cachedTzOffsetMinutes
     )
     var res = ZhuoKeyResult()
     if zhuo_session_process_key(s, &ev, &res), res.consumed {
@@ -3710,7 +4805,6 @@ final class KeyboardViewController: UIInputViewController {
       refreshHeaderIdle()
     }
 
-    updateKeyboardHeight()
     renderT9LeftRail()
     syncDynamicKeyLabels()
     syncDeckVisibility()
@@ -3746,98 +4840,89 @@ final class KeyboardViewController: UIInputViewController {
   // MARK: - Engine & Config Sync
 
   private func initEngineIfNeeded() {
-    if enginePtr != nil && sessionPtr != nil { return }
-    let userDir = ZhuoSharedPaths.sharedUserDir()
-    let sysDict = ZhuoSharedPaths.sharedSystemDictURL()
-    let containingSys = ZhuoSharedPaths.containingAppDictURL(named: "system")
-    let bundledSeed = Bundle.main.url(forResource: "seed", withExtension: "zdict")
-    let dictURL: URL?
-    if ZhuoSharedPaths.isValidDict(at: sysDict) {
-      dictURL = sysDict
-    } else if let appSys = containingSys {
-      dictURL = appSys
-    } else if let seed = bundledSeed, ZhuoSharedPaths.isValidDict(at: seed) {
-      dictURL = seed
-    } else {
-      dictURL = nil
+    SharedKeyboardEngine.shared.ensureEngine(isT9Mode: isT9Mode)
+    syncConfigAndPhrasesIfNeeded()
+  }
+
+  private func applyCachedSharedConfigToViewController() {
+    let shared = SharedKeyboardEngine.shared
+    enableHaptics = shared.enableHaptics
+    enableKeyPopup = shared.enableKeyPopup
+    handwritingStrokeWidth = shared.handwritingStrokeWidth
+    handwritingAutoCommitMs = shared.handwritingAutoCommitMs
+    handwritingInkColorName = shared.handwritingInkColorName
+    if didBuildHandwriting {
+      hwCanvasView.baseStrokeWidth = handwritingStrokeWidth
+      hwCanvasView.inkColor = resolvedHandwritingInkColor()
     }
-    guard let chosenDict = dictURL else { return }
-    enginePtr = chosenDict.path.withCString { cDict in
-      userDir.path.withCString { cDir in
-        zhuo_engine_new(cDict, cDir)
-      }
-    }
-    if let eng = enginePtr {
-      sessionPtr = zhuo_session_new(eng)
-      if let s = sessionPtr {
-        zhuo_session_set_t9(s, isT9Mode)
-      }
-      let hwCandidates: [URL?] = [
-        ZhuoSharedPaths.sharedHandwritingModelURL(),
-        ZhuoSharedPaths.containingAppHandwritingURL(),
-        Bundle.main.url(forResource: "handwriting", withExtension: "zhand"),
-      ]
-      for cand in hwCandidates {
-        if let url = cand, ZhuoSharedPaths.isValidHandwritingModel(at: url) {
-          let loaded = url.path.withCString { cPath in
-            zhuo_engine_load_handwriting_model(eng, cPath)
-          }
-          if loaded {
-            hasHandwritingModel = true
-            break
-          }
-        }
-      }
-      syncConfigAndPhrases()
+    if !userToggledLayout, let parsed = shared.defaultLayout {
+      applyDefaultLayoutFromConfig(parsed)
     }
   }
 
-  private func syncConfigAndPhrases() {
-    guard let eng = enginePtr else { return }
+  private func applyDefaultLayoutFromConfig(_ parsed: PrimaryKeyboardLayout) {
+    guard primaryLayout != parsed else { return }
+    primaryLayout = parsed
+    preferredChineseLayout = parsed
+    UserDefaults.standard.set(parsed.rawValue, forKey: Self.layoutPrefKey)
+    if let s = sessionPtr {
+      zhuo_session_set_t9(s, isT9Mode)
+    }
+    ensurePrimaryDeckBuilt(parsed)
+    if parsed == .handwriting {
+      _ = SharedKeyboardEngine.shared.ensureHandwritingModelLoaded()
+      if didBuildHandwriting { applyHandwritingThemeProperties() }
+    }
+    syncDeckVisibility()
+    refreshHeaderIdle()
+    renderT9LeftRail()
+    syncDynamicKeyLabels()
+  }
+
+  private func syncConfigAndPhrasesIfNeeded() {
+    let shared = SharedKeyboardEngine.shared
+    guard let eng = shared.enginePtr else { return }
+    guard shared.configDirty else {
+      applyCachedSharedConfigToViewController()
+      return
+    }
+    shared.configDirty = false
+
     let userDir = ZhuoSharedPaths.sharedUserDir()
     let cfgURL = userDir.appendingPathComponent("config.json")
-    if let raw = try? String(contentsOf: cfgURL, encoding: .utf8), raw != lastConfigRaw {
-      lastConfigRaw = raw
+    if let raw = try? String(contentsOf: cfgURL, encoding: .utf8), raw != shared.lastConfigRaw {
+      shared.lastConfigRaw = raw
       raw.withCString { cJson in
         _ = zhuo_engine_set_config_json(eng, cJson)
       }
       if let data = raw.data(using: .utf8),
          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
         if let haptics = obj["enable_haptics"] as? Bool {
-          enableHaptics = haptics
+          shared.enableHaptics = haptics
         }
         if let popup = obj["enable_key_popup"] as? Bool {
-          enableKeyPopup = popup
+          shared.enableKeyPopup = popup
         }
         if let sw = obj["handwriting_stroke_width"] as? Double {
-          handwritingStrokeWidth = CGFloat(min(max(sw, 3.0), 9.0))
-          hwCanvasView.baseStrokeWidth = handwritingStrokeWidth
+          shared.handwritingStrokeWidth = CGFloat(min(max(sw, 3.0), 9.0))
         }
         if let autoMs = obj["handwriting_auto_commit_ms"] as? Int {
-          handwritingAutoCommitMs = max(0, min(autoMs, 2000))
+          shared.handwritingAutoCommitMs = max(0, min(autoMs, 2000))
         }
         if let ink = obj["handwriting_ink_color"] as? String {
-          handwritingInkColorName = ink
-          hwCanvasView.inkColor = resolvedHandwritingInkColor()
+          shared.handwritingInkColorName = ink
         }
-        if !userToggledLayout, let layoutStr = obj["default_layout"] as? String,
+        if let layoutStr = obj["default_layout"] as? String,
            let parsed = PrimaryKeyboardLayout(rawValue: layoutStr) {
-          primaryLayout = parsed
-          preferredChineseLayout = parsed
-          UserDefaults.standard.set(parsed.rawValue, forKey: Self.layoutPrefKey)
-          if let s = sessionPtr {
-            zhuo_session_set_t9(s, isT9Mode)
-          }
-          syncDeckVisibility()
-          refreshHeaderIdle()
-          renderT9LeftRail()
-          renderHandwritingLeftRail()
-          syncDynamicKeyLabels()
+          shared.defaultLayout = parsed
         }
       }
     }
+    applyCachedSharedConfigToViewController()
+
     let cpURL = userDir.appendingPathComponent("custom_phrases.tsv")
-    if let tsv = try? String(contentsOf: cpURL, encoding: .utf8) {
+    if let tsv = try? String(contentsOf: cpURL, encoding: .utf8), tsv != shared.lastCustomPhrasesRaw {
+      shared.lastCustomPhrasesRaw = tsv
       tsv.withCString { cTsv in
         _ = zhuo_engine_reload_custom_phrases(eng, cTsv)
       }
@@ -3845,9 +4930,18 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   fileprivate func handleDarwinConfigNotification() {
+    let shared = SharedKeyboardEngine.shared
+    shared.configDirty = true
     userToggledLayout = false
-    lastConfigRaw = nil
-    syncConfigAndPhrases()
+    shared.lastConfigRaw = nil
+    shared.lastCustomPhrasesRaw = nil
+    if shared.hotUpgradeSystemDictIfAvailable(isT9Mode: isT9Mode) && isHandwritingMode {
+      _ = shared.ensureHandwritingModelLoaded()
+      if didBuildHandwriting { applyHandwritingThemeProperties() }
+    }
+    if view.window != nil {
+      syncConfigAndPhrasesIfNeeded()
+    }
   }
 
   private func registerDarwinObserver() {

@@ -8,7 +8,10 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use zhuo_core::{CandidateSource, EngineConfig, LatticeDecoder};
+use zhuo_core::{
+    from_mobile_keycode, CandidateSource, EngineConfig, KeyEvent, KeyEventKind, LatticeDecoder,
+    Modifiers, ZhuoEngineCore,
+};
 use zhuo_dict::{
     hash_str, parse_bigrams, parse_rime_yaml, parse_s2t_chars, parse_s2t_phrases,
     parse_scel_bytes, parse_sogou_userdict_words, parse_tsv_entries, DictBuilder, RawWordEntry,
@@ -16,8 +19,8 @@ use zhuo_dict::{
 };
 use zhuo_handwriting::{
     generate_ascii_and_punct_templates, parse_animcjk_jsonl, parse_makemeahanzi_jsonl,
-    HandwritingBuilder, HandwritingEngine, RecognizeOptions, Stroke, FLAG_SIMPLIFIED,
-    FLAG_TRADITIONAL,
+    HandwritingBuilder, HandwritingEngine, HandwritingModel, RecognizeOptions, Stroke,
+    FLAG_SIMPLIFIED, FLAG_TRADITIONAL,
 };
 use zhuo_pinyin::{export_shuangpin_layouts, lookup_syllable, SyllableId};
 
@@ -38,6 +41,7 @@ fn main() {
         "export-shuangpin-json" => cmd_export_shuangpin_json(&args[1..]),
         "query" => cmd_query(&args[1..]),
         "eval" => cmd_eval(&args[1..]),
+        "bench-ios" => cmd_bench_ios(&args[1..]),
         _ => {
             print_usage();
             std::process::exit(1);
@@ -56,6 +60,7 @@ fn print_usage() {
     eprintln!("  zhuo-cli export-shuangpin-json [--out <out.json>]");
     eprintln!("  zhuo-cli query --dict <system.zdict> [--user-lexicon <dir>] <pinyin>");
     eprintln!("  zhuo-cli eval --dict <system.zdict> [--corpus <file> ...] [--json <out.json>] [--max-misses <n>] [--quiet-misses]");
+    eprintln!("  zhuo-cli bench-ios [--dict <system.zdict>] [--handwriting <handwriting.zhand>]");
 }
 
 fn parse_corpus_unigrams(text: &str) -> Vec<(String, f64)> {
@@ -2711,4 +2716,219 @@ fn cmd_eval_handwriting(args: &[String]) {
     let p50 = latencies_us[latencies_us.len() / 2] as f64 / 1000.0;
     let p99 = latencies_us[(latencies_us.len() * 99) / 100] as f64 / 1000.0;
     println!("[eval-handwriting] latency: P50={p50:.3} ms  P99={p99:.3} ms (samples={})", latencies_us.len());
+}
+
+fn percentile_f64(sorted: &[f64], pct: usize) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted.len() - 1) * pct) / 100;
+    sorted[idx]
+}
+
+fn cmd_bench_ios(args: &[String]) {
+    let mut dict_path = PathBuf::from("data/compiled/system.zdict");
+    let mut hw_path = PathBuf::from("data/compiled/handwriting.zhand");
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dict" if i + 1 < args.len() => {
+                dict_path = PathBuf::from(&args[i + 1]);
+                i += 2;
+            }
+            "--handwriting" if i + 1 < args.len() => {
+                hw_path = PathBuf::from(&args[i + 1]);
+                i += 2;
+            }
+            other => {
+                eprintln!("Unknown argument for bench-ios: {other}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    println!("=== ZhuoInput iOS Hot-Path Benchmark ===");
+
+    // 1. Mmap open benchmarks (zero-fault vs verified)
+    let t0 = Instant::now();
+    let sys_mmap = SystemDict::open_mmap(&dict_path).expect("open system dict");
+    let dict_open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let t0 = Instant::now();
+    let _sys_verified = SystemDict::open_mmap_verified(&dict_path).expect("open verified dict");
+    let dict_verified_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "SystemDict open_mmap       : {:.3} ms (verified CRC32: {:.3} ms, entries={})",
+        dict_open_ms,
+        dict_verified_ms,
+        sys_mmap.entry_count()
+    );
+
+    let t0 = Instant::now();
+    let _hw_mmap = HandwritingModel::open_mmap(&hw_path).expect("open handwriting model");
+    let hw_open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let t0 = Instant::now();
+    let _hw_verified =
+        HandwritingModel::open_mmap_verified(&hw_path).expect("open verified handwriting model");
+    let hw_verified_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "HandwritingModel open_mmap : {:.3} ms (verified CRC32: {:.3} ms, templates={})",
+        hw_open_ms,
+        hw_verified_ms,
+        _hw_mmap.template_count()
+    );
+
+    // 2. Engine startup + typing + WAL flush benchmarks
+    let tmp_dir = std::env::temp_dir().join(format!("zhuo_bench_ios_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).unwrap();
+
+    let t0 = Instant::now();
+    let core = std::sync::Arc::new(
+        ZhuoEngineCore::open_from_paths(&dict_path, &tmp_dir).expect("open engine core"),
+    );
+    core.load_handwriting_model(&hw_path)
+        .expect("load handwriting model");
+    let core_open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let t0 = Instant::now();
+    core.load_handwriting_model(&hw_path)
+        .expect("cached reload handwriting model");
+    let hw_reload_us = t0.elapsed().as_nanos() as f64 / 1000.0;
+    println!(
+        "EngineCore open_from_paths : {:.3} ms (cached hw reload: {:.2} us)",
+        core_open_ms, hw_reload_us
+    );
+
+    let mut sess = core.create_session();
+    let mut key_us = Vec::with_capacity(512);
+    let mut flush_us = Vec::with_capacity(64);
+    let sentences = [
+        "nihaoshijie",
+        "jintiantianqizhenhao",
+        "zhuoshurufa",
+        "womendouzaixuepinyin",
+        "renwuyijingwancheng",
+    ];
+    for round in 0..10u64 {
+        for s in &sentences {
+            for ch in s.bytes() {
+                let t = Instant::now();
+                let _ = sess.process_key(KeyEvent {
+                    kind: KeyEventKind::KeyDown,
+                    key: from_mobile_keycode(0, ch as u32),
+                    unicode: Some(ch as char),
+                    modifiers: Modifiers::empty(),
+                    timestamp_ms: 1_764_050_000_000 + round * 1000,
+                    tz_offset_minutes: 480,
+                });
+                key_us.push(t.elapsed().as_nanos() as f64 / 1000.0);
+            }
+            let _ = sess.select_candidate_in_page(0);
+            let tf = Instant::now();
+            core.flush_wal().expect("flush wal");
+            flush_us.push(tf.elapsed().as_nanos() as f64 / 1000.0);
+        }
+    }
+    key_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    flush_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!(
+        "26-key process_key (n={:<3}) : P50={:.1} us  P95={:.1} us  P99={:.1} us",
+        key_us.len(),
+        percentile_f64(&key_us, 50),
+        percentile_f64(&key_us, 95),
+        percentile_f64(&key_us, 99),
+    );
+    println!(
+        "Engine flush_wal   (n={:<3}) : P50={:.1} us  P99={:.1} us",
+        flush_us.len(),
+        percentile_f64(&flush_us, 50),
+        percentile_f64(&flush_us, 99),
+    );
+
+    // 3. T9 typing + t9_syllables + peek
+    sess.set_t9_mode(true);
+    let mut t9_us = Vec::with_capacity(128);
+    let mut t9_syl_us = Vec::with_capacity(128);
+    for _ in 0..15 {
+        sess.reset_composition();
+        for ch in b"64426744543" {
+            let t = Instant::now();
+            let _ = sess.process_key(KeyEvent {
+                kind: KeyEventKind::KeyDown,
+                key: from_mobile_keycode(0, *ch as u32),
+                unicode: Some(*ch as char),
+                modifiers: Modifiers::empty(),
+                timestamp_ms: 1_764_050_010_000,
+                tz_offset_minutes: 480,
+            });
+            t9_us.push(t.elapsed().as_nanos() as f64 / 1000.0);
+            let ts = Instant::now();
+            let _ = sess.t9_syllables();
+            t9_syl_us.push(ts.elapsed().as_nanos() as f64 / 1000.0);
+        }
+    }
+    t9_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    t9_syl_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!(
+        "T9 process_key     (n={:<3}) : P50={:.1} us  P99={:.1} us",
+        t9_us.len(),
+        percentile_f64(&t9_us, 50),
+        percentile_f64(&t9_us, 99),
+    );
+    println!(
+        "T9 t9_syllables    (n={:<3}) : P50={:.1} us  P99={:.1} us",
+        t9_syl_us.len(),
+        percentile_f64(&t9_syl_us, 50),
+        percentile_f64(&t9_syl_us, 99),
+    );
+
+    // 4. Handwriting cold + steady-state
+    let hw_engine = HandwritingEngine::open_mmap(&hw_path).expect("open hw engine");
+    let m = hw_engine.model();
+    let mut hw_samples: Vec<Vec<Stroke>> = Vec::with_capacity(200);
+    for idx in 0..m.template_count() {
+        let rec = m.get_record(idx).unwrap();
+        if (4..=14).contains(&rec.stroke_count) {
+            let mut strokes = Vec::with_capacity(rec.stroke_count as usize);
+            for si in 0..(rec.stroke_count as usize) {
+                let raw = m.get_stroke_bytes(rec.stroke_offset + si as u32);
+                let mut pts = Vec::with_capacity(5);
+                for k in 0..5 {
+                    pts.push((raw[k * 2] as f32, raw[k * 2 + 1] as f32));
+                }
+                strokes.push(pts);
+            }
+            hw_samples.push(strokes);
+            if hw_samples.len() >= 200 {
+                break;
+            }
+        }
+    }
+    let opts = RecognizeOptions::default();
+    let t_cold = Instant::now();
+    let _ = hw_engine.recognize(&hw_samples[0], opts);
+    let hw_cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+
+    let mut hw_us = Vec::with_capacity(hw_samples.len());
+    for s in &hw_samples {
+        let t = Instant::now();
+        let _ = hw_engine.recognize(s, opts);
+        hw_us.push(t.elapsed().as_nanos() as f64 / 1000.0);
+    }
+    hw_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!(
+        "Handwriting first  (cold)  : {:.3} ms",
+        hw_cold_ms
+    );
+    println!(
+        "Handwriting warm   (n={:<3}) : P50={:.3} ms  P99={:.3} ms",
+        hw_us.len(),
+        percentile_f64(&hw_us, 50) / 1000.0,
+        percentile_f64(&hw_us, 99) / 1000.0,
+    );
+
+    drop(sess);
+    let _ = core.shutdown();
+    let _ = fs::remove_dir_all(&tmp_dir);
 }

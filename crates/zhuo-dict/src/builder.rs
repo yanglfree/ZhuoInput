@@ -500,7 +500,7 @@ impl DictBuilder {
             f.sync_all()?;
         }
         std::fs::rename(&tmp, path_ref)?;
-        SystemDict::open_mmap(path_ref)
+        SystemDict::open_mmap_verified(path_ref)
     }
 }
 

@@ -83,9 +83,20 @@ class _KeyCapButtonState extends State<KeyCapButton> {
         ? Color.alphaBlend(widget.palette.accent.withOpacity(0.16), bg)
         : bg;
 
-    final child = AnimatedScale(
-      scale: _pressed ? 0.96 : 1.0,
-      duration: const Duration(milliseconds: 55),
+    final labelText = Text(
+      widget.label,
+      maxLines: 1,
+      overflow: widget.label.length > 2 ? null : TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: widget.fontSize,
+        fontWeight: widget.isAction ? FontWeight.w600 : FontWeight.w500,
+        color: fg,
+        height: 1.05,
+      ),
+    );
+
+    final child = Transform.scale(
+      scale: _pressed ? 0.97 : 1.0,
       child: Stack(
         clipBehavior: Clip.none,
         alignment: Alignment.center,
@@ -113,21 +124,9 @@ class _KeyCapButtonState extends State<KeyCapButton> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Flexible(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            widget.label,
-                            maxLines: 1,
-                            style: TextStyle(
-                              fontSize: widget.fontSize,
-                              fontWeight: widget.isAction
-                                  ? FontWeight.w600
-                                  : FontWeight.w500,
-                              color: fg,
-                              height: 1.05,
-                            ),
-                          ),
-                        ),
+                        child: widget.label.length > 2
+                            ? FittedBox(fit: BoxFit.scaleDown, child: labelText)
+                            : labelText,
                       ),
                       if (widget.subLabel != null &&
                           widget.subLabel!.isNotEmpty)

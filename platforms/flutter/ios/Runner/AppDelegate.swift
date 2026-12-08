@@ -72,16 +72,20 @@ import UniformTypeIdentifiers
     let groupValid = ZhuoSharedPaths.isValidDict(at: groupSys)
     let groupHw = ZhuoSharedPaths.sharedHandwritingModelURL()
     let bundleHw = ZhuoSharedPaths.bundleAssetHandwritingURL()
-    if !ZhuoSharedPaths.isValidHandwritingModel(at: groupHw), let srcHw = bundleHw {
-      let tmpHw = groupHw.appendingPathExtension("tmp")
-      try? FileManager.default.removeItem(at: tmpHw)
-      if (try? FileManager.default.copyItem(at: srcHw, to: tmpHw)) != nil {
-        _ = try? FileManager.default.replaceItemAt(groupHw, withItemAt: tmpHw)
+    let groupHwValid = ZhuoSharedPaths.isValidHandwritingModel(at: groupHw)
+    if !groupHwValid, let srcHw = bundleHw {
+      DispatchQueue.global(qos: .utility).async {
+        let tmpHw = groupHw.appendingPathExtension("tmp")
+        try? FileManager.default.removeItem(at: tmpHw)
+        do {
+          try FileManager.default.copyItem(at: srcHw, to: tmpHw)
+          _ = try? FileManager.default.replaceItemAt(groupHw, withItemAt: tmpHw)
+        } catch {
+          try? FileManager.default.removeItem(at: tmpHw)
+        }
       }
     }
-    let hwPath = ZhuoSharedPaths.isValidHandwritingModel(at: groupHw)
-      ? groupHw.path
-      : (bundleHw?.path ?? "")
+    let hwPath = groupHwValid ? groupHw.path : (bundleHw?.path ?? "")
     let hasGroupContainer = FileManager.default.containerURL(
       forSecurityApplicationGroupIdentifier: ZhuoSharedPaths.appGroupId
     ) != nil

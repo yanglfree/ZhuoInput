@@ -77,6 +77,7 @@ char* zhuo_engine_get_stats_json(const ZhuoEngine* engine);
 char* zhuo_engine_export_user_tsv(const ZhuoEngine* engine);
 bool zhuo_engine_reset_user_dict(ZhuoEngine* engine);
 bool zhuo_engine_flush_user_dict(ZhuoEngine* engine);
+bool zhuo_engine_flush_wal(ZhuoEngine* engine);
 
 void zhuo_string_free(char* ptr);
 
@@ -139,6 +140,10 @@ bool zhuo_session_move_caret(
     ZhuoKeyResult* out_result
 );
 char* zhuo_session_get_t9_syllables_json(const ZhuoSession* session);
+const char* const* zhuo_session_peek_t9_syllables(
+    ZhuoSession* session,
+    uint32_t* out_count
+);
 bool zhuo_session_filter_t9_syllable(
     ZhuoSession* session,
     const char* syllable,

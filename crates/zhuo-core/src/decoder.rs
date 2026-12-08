@@ -212,7 +212,7 @@ impl LatticeDecoder {
             )
         };
 
-        let mut candidates: Vec<Candidate> = Vec::new();
+        let mut candidates: Vec<Candidate> = Vec::with_capacity(256);
         let mut best_boundaries: Vec<(u16, u16)> = Vec::new();
 
         // 2. Custom phrases exact match
@@ -572,7 +572,10 @@ impl LatticeDecoder {
         // 7. Sort, project Simplified/Traditional, deduplicate
         candidates.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.consumed_bytes.cmp(&a.consumed_bytes)));
 
-        let mut seen = FxHashSet::default();
+        let mut seen = FxHashSet::with_capacity_and_hasher(
+            candidates.len().min(MAX_CANDIDATES),
+            Default::default(),
+        );
         let mut deduped = Vec::with_capacity(candidates.len().min(MAX_CANDIDATES));
         for mut c in candidates {
             if user.is_suppressed(&c.text) {
@@ -583,7 +586,8 @@ impl LatticeDecoder {
             {
                 c.text = system.convert_s2t(&c.text);
             }
-            if seen.insert(c.text.clone()) {
+            if !seen.contains(c.text.as_str()) {
+                seen.insert(c.text.clone());
                 deduped.push(c);
                 if deduped.len() >= MAX_CANDIDATES {
                     break;
@@ -1384,7 +1388,7 @@ fn run_beam_viterbi<'a>(
                 let bi_usr = if state.is_bos {
                     0
                 } else {
-                    user.bigram_bonus(state.last_word, we.word.as_ref(), now_ms) as i32
+                    user.bigram_bonus_hashed(state.last_hash, we.word_hash, now_ms) as i32
                 };
                 let new_score = state.score
                     + we.viterbi_score

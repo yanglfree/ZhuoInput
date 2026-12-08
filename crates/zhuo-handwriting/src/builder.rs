@@ -553,7 +553,7 @@ impl HandwritingBuilder {
     pub fn write_to_file(self, path: &Path) -> Result<HandwritingEngine, HandwritingError> {
         let encoded = self.build_encoded();
         write_zhand_file(path, encoded)?;
-        HandwritingEngine::open_mmap(path)
+        HandwritingEngine::open_mmap_verified(path)
     }
 }
 

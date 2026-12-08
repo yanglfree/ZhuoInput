@@ -97,6 +97,7 @@ pub struct ZhuoEngineCore {
     pub config: Arc<RwLock<EngineConfig>>,
     rejected: RwLock<FxHashMap<String, Vec<RejectedCandidate>>>,
     handwriting: RwLock<Option<Arc<HandwritingEngine>>>,
+    handwriting_path: RwLock<Option<std::path::PathBuf>>,
 }
 
 impl ZhuoEngineCore {
@@ -111,6 +112,7 @@ impl ZhuoEngineCore {
             config: Arc::new(RwLock::new(config)),
             rejected: RwLock::new(FxHashMap::default()),
             handwriting: RwLock::new(None),
+            handwriting_path: RwLock::new(None),
         }
     }
 
@@ -145,8 +147,16 @@ impl ZhuoEngineCore {
     }
 
     pub fn load_handwriting_model<P: AsRef<Path>>(&self, path: P) -> Result<(), HandwritingError> {
-        let engine = HandwritingEngine::open_mmap(path)?;
+        let path_ref = path.as_ref();
+        {
+            let cached = read_lock(&self.handwriting_path);
+            if cached.as_deref() == Some(path_ref) && self.has_handwriting_model() {
+                return Ok(());
+            }
+        }
+        let engine = HandwritingEngine::open_mmap(path_ref)?;
         *write_lock(&self.handwriting) = Some(Arc::new(engine));
+        *write_lock(&self.handwriting_path) = Some(path_ref.to_path_buf());
         Ok(())
     }
 
@@ -185,6 +195,11 @@ impl ZhuoEngineCore {
         let phrases = parse_custom_phrases(tsv);
         let mut lex = write_lock(&self.user_lexicon);
         lex.set_custom_phrases(phrases);
+    }
+
+    pub fn flush_wal(&self) -> Result<(), DictError> {
+        let mut lex = write_lock(&self.user_lexicon);
+        lex.flush_wal()
     }
 
     pub fn shutdown(&self) -> Result<(), DictError> {
@@ -4218,5 +4233,44 @@ mod tests {
         assert_eq!(picked.commit_text.as_deref(), Some("所以"));
         let r5 = type_chars_at(&mut s, "suoyi", 31_500);
         assert_eq!(r5.candidates[0].text, "所以");
+    }
+
+    #[test]
+    fn load_handwriting_model_caches_path_and_flush_wal_succeeds() {
+        let dir = std::env::temp_dir().join(format!("zhuo_core_hw_cache_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let dict_path = dir.join("sys.zdict");
+        let mut db = DictBuilder::new();
+        db.add_entries(parse_tsv_entries(include_str!(
+            "../../../data/seed/seed_chars_words.tsv"
+        )));
+        db.write_to_file(&dict_path).unwrap();
+
+        let hw_path = dir.join("hw.zhand");
+        let mut hb = zhuo_handwriting::HandwritingBuilder::new();
+        hb.add_templates(zhuo_handwriting::parse_makemeahanzi_jsonl(include_str!(
+            "../../../data/seed/handwriting_seed.jsonl"
+        )));
+        hb.write_to_file(&hw_path).unwrap();
+
+        let core = Arc::new(ZhuoEngineCore::open_from_paths(&dict_path, &dir).unwrap());
+        assert!(!core.has_handwriting_model());
+        assert!(core.load_handwriting_model(&hw_path).is_ok());
+        assert!(core.has_handwriting_model());
+
+        // Removing the file proves a second call with the same path is an O(1) cached no-op.
+        std::fs::remove_file(&hw_path).unwrap();
+        assert!(core.load_handwriting_model(&hw_path).is_ok());
+
+        let mut sess = core.create_session();
+        let _ = type_chars_at(&mut sess, "nihao", 1_764_050_000_000);
+        let _ = sess.select_candidate_in_page(0);
+        assert!(core.flush_wal().is_ok());
+
+        drop(sess);
+        core.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

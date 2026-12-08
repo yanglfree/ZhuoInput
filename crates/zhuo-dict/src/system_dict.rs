@@ -7,6 +7,7 @@ use crate::format::{
 use memmap2::Mmap;
 use std::fs::File;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use zhuo_pinyin::SyllableId;
 
 #[derive(Debug)]
@@ -60,9 +61,9 @@ impl<'a> DictEntryRef<'a> {
 pub struct SystemDict {
     backing: DictBacking,
     header: ZdictHeader,
-    /// In-memory 16-bit prefix index over sorted `bigram_records` (`prev_hash >> 16`).
-    /// Keeps `.zdict` v1 untouched on disk while narrowing every lookup to ~15 contiguous records.
-    bigram_buckets: Vec<u32>,
+    /// Lazy lock-free 12-bit prefix index over sorted `bigram_records` (`prev_hash >> 20`).
+    /// Slot 0 = 0, slot 4096 = `bigram_count`, unresolved slots = `u32::MAX`.
+    bigram_buckets: Box<[AtomicU32; 4097]>,
 }
 
 impl SystemDict {
@@ -70,46 +71,92 @@ impl SystemDict {
         let file = File::open(path)?;
         // SAFETY: The dictionary file is immutable once compiled and read-only mapped.
         let mmap = unsafe { Mmap::map(&file)? };
-        Self::from_backing(DictBacking::Mmap(mmap))
+        Self::from_backing(DictBacking::Mmap(mmap), false)
+    }
+
+    pub fn open_mmap_verified<P: AsRef<Path>>(path: P) -> Result<Self, DictError> {
+        let file = File::open(path)?;
+        // SAFETY: The dictionary file is immutable once compiled and read-only mapped.
+        let mmap = unsafe { Mmap::map(&file)? };
+        Self::from_backing(DictBacking::Mmap(mmap), true)
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, DictError> {
-        Self::from_backing(DictBacking::Owned(bytes))
+        Self::from_backing(DictBacking::Owned(bytes), true)
     }
 
-    fn from_backing(backing: DictBacking) -> Result<Self, DictError> {
-        let buf = backing.as_bytes();
-        let header = ZdictHeader::read_from(buf).ok_or(DictError::InvalidFormat)?;
-        let expected_end = header.str_pool_offset as usize + header.str_pool_len as usize;
+    pub fn verify_checksum(&self) -> Result<(), DictError> {
+        let buf = self.bytes();
+        let expected_end = (self.header.str_pool_offset as usize)
+            .checked_add(self.header.str_pool_len as usize)
+            .ok_or(DictError::Truncated)?;
         if buf.len() < expected_end || expected_end < ZDICT_HEADER_SIZE {
             return Err(DictError::Truncated);
         }
         let crc = crc32fast::hash(&buf[ZDICT_HEADER_SIZE..expected_end]);
-        if crc != header.payload_crc32 {
+        if crc != self.header.payload_crc32 {
             return Err(DictError::ChecksumMismatch);
         }
-        let total_bigrams = header.bigram_count as usize;
-        let bigrams_end = header.bigrams_offset as usize + total_bigrams * BIGRAM_RECORD_SIZE;
-        if bigrams_end > expected_end {
+        Ok(())
+    }
+
+    fn from_backing(backing: DictBacking, verify_crc: bool) -> Result<Self, DictError> {
+        let buf = backing.as_bytes();
+        let header = ZdictHeader::read_from(buf).ok_or(DictError::InvalidFormat)?;
+        let expected_end = (header.str_pool_offset as usize)
+            .checked_add(header.str_pool_len as usize)
+            .ok_or(DictError::Truncated)?;
+        if buf.len() < expected_end || expected_end < ZDICT_HEADER_SIZE {
             return Err(DictError::Truncated);
         }
-        let mut bigram_buckets = vec![0u32; 65_537];
-        if total_bigrams > 0 {
-            let base = header.bigrams_offset as usize;
-            let mut cur_bucket = 0usize;
-            for idx in 0..total_bigrams {
-                let prev_hash = get_u32(buf, base + idx * BIGRAM_RECORD_SIZE);
-                let b = (prev_hash >> 16) as usize;
-                while cur_bucket < b {
-                    cur_bucket += 1;
-                    bigram_buckets[cur_bucket] = idx as u32;
-                }
-            }
-            while cur_bucket < 65_536 {
-                cur_bucket += 1;
-                bigram_buckets[cur_bucket] = total_bigrams as u32;
+        let section_end = |offset: u32, count: u32, elem_size: usize| -> Result<usize, DictError> {
+            (offset as usize)
+                .checked_add((count as usize).checked_mul(elem_size).ok_or(DictError::Truncated)?)
+                .ok_or(DictError::Truncated)
+        };
+        let total_bigrams = header.bigram_count as usize;
+        let bigrams_end = section_end(header.bigrams_offset, header.bigram_count, BIGRAM_RECORD_SIZE)?;
+        let single_end = section_end(header.single_offset, SINGLE_SYL_SLOTS as u32, 8)?;
+        let multi_end = section_end(header.multi_offset, header.multi_bucket_count, MULTI_RECORD_SIZE)?;
+        let entries_end = section_end(header.entries_offset, header.entry_count, ENTRY_RECORD_SIZE)?;
+        let initials_end = section_end(header.initials_offset, header.initials_count, INITIALS_RECORD_SIZE)?;
+        let s2t_chars_end = section_end(header.s2t_chars_offset, header.s2t_char_count, S2T_CHAR_RECORD_SIZE)?;
+        let s2t_phrases_end = section_end(
+            header.s2t_phrases_offset,
+            header.s2t_phrase_count,
+            S2T_PHRASE_RECORD_SIZE,
+        )?;
+        let syl_pool_end = (header.syl_pool_offset as usize)
+            .checked_add(header.syl_pool_len as usize)
+            .ok_or(DictError::Truncated)?;
+        if bigrams_end > expected_end
+            || single_end > expected_end
+            || multi_end > expected_end
+            || entries_end > expected_end
+            || initials_end > expected_end
+            || s2t_chars_end > expected_end
+            || s2t_phrases_end > expected_end
+            || syl_pool_end > expected_end
+        {
+            return Err(DictError::Truncated);
+        }
+        if verify_crc {
+            let crc = crc32fast::hash(&buf[ZDICT_HEADER_SIZE..expected_end]);
+            if crc != header.payload_crc32 {
+                return Err(DictError::ChecksumMismatch);
             }
         }
+        let empty_slot = if total_bigrams == 0 { 0 } else { u32::MAX };
+        let mut buckets = Vec::with_capacity(4097);
+        buckets.push(AtomicU32::new(0));
+        for _ in 1..4096 {
+            buckets.push(AtomicU32::new(empty_slot));
+        }
+        buckets.push(AtomicU32::new(total_bigrams as u32));
+        let bigram_buckets: Box<[AtomicU32; 4097]> = buckets
+            .into_boxed_slice()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!());
         Ok(Self {
             backing,
             header,
@@ -363,6 +410,34 @@ impl SystemDict {
         self.bigram_bonus_hashed(hash_str(prev), hash_str(curr))
     }
 
+    #[inline]
+    fn resolve_bucket(&self, b: usize) -> usize {
+        if b >= 4096 {
+            return self.header.bigram_count as usize;
+        }
+        let cached = self.bigram_buckets[b].load(Ordering::Relaxed);
+        if cached != u32::MAX {
+            return cached as usize;
+        }
+        let total = self.header.bigram_count as usize;
+        let threshold = (b as u32) << 20;
+        let buf = self.bytes();
+        let base = self.header.bigrams_offset as usize;
+        let mut lo = 0usize;
+        let mut hi = total;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let prev_hash = get_u32(buf, base + mid * BIGRAM_RECORD_SIZE);
+            if prev_hash < threshold {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        self.bigram_buckets[b].store(lo as u32, Ordering::Relaxed);
+        lo
+    }
+
     pub fn bigram_bonus_hashed(&self, prev_hash: u32, curr_hash: u32) -> i16 {
         let total = self.header.bigram_count as usize;
         if total == 0 || prev_hash == 0 || curr_hash == 0 {
@@ -371,9 +446,9 @@ impl SystemDict {
         let target = (prev_hash, curr_hash);
         let buf = self.bytes();
         let base = self.header.bigrams_offset as usize;
-        let bucket = (prev_hash >> 16) as usize;
-        let mut lo = self.bigram_buckets[bucket] as usize;
-        let mut hi = (self.bigram_buckets[bucket + 1] as usize).min(total);
+        let bucket = (prev_hash >> 20) as usize;
+        let mut lo = self.resolve_bucket(bucket);
+        let mut hi = self.resolve_bucket(bucket + 1).min(total);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let off = base + mid * BIGRAM_RECORD_SIZE;
@@ -506,5 +581,96 @@ impl SystemDict {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::{DictBuilder, RawWordEntry};
+    use std::sync::Arc;
+    use zhuo_pinyin::lookup_syllable;
+
+    #[test]
+    fn open_mmap_skips_crc_while_verified_and_verify_checksum_detect_corruption() {
+        let dir = std::env::temp_dir().join(format!("zhuo_sysdict_crc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.zdict");
+
+        let mut b = DictBuilder::new();
+        b.add_entries([RawWordEntry {
+            word: "测试".into(),
+            syllables: vec![lookup_syllable("ce").unwrap(), lookup_syllable("shi").unwrap()],
+            weight: 100.0,
+        }]);
+        b.add_bigrams([("今天".into(), "天气".into(), 500.0)]);
+        let dict = b.write_to_file(&path).unwrap();
+        assert!(dict.verify_checksum().is_ok());
+        drop(dict);
+
+        // Corrupt last payload byte without altering the 96-byte header.
+        let mut raw = std::fs::read(&path).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0x55;
+        std::fs::write(&path, raw).unwrap();
+
+        let fast = SystemDict::open_mmap(&path).expect("open_mmap skips full CRC32");
+        assert!(matches!(
+            fast.verify_checksum(),
+            Err(DictError::ChecksumMismatch)
+        ));
+        assert!(matches!(
+            SystemDict::open_mmap_verified(&path),
+            Err(DictError::ChecksumMismatch)
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lazy_4096_bucket_bigram_index_matches_full_scan_and_is_thread_safe() {
+        let mut b = DictBuilder::new();
+        b.add_entries([RawWordEntry {
+            word: "测试".into(),
+            syllables: vec![lookup_syllable("ce").unwrap(), lookup_syllable("shi").unwrap()],
+            weight: 100.0,
+        }]);
+        let mut pairs = Vec::new();
+        for i in 0..200u32 {
+            pairs.push((format!("词{i}"), format!("后{i}"), 10.0 + (i as f64)));
+        }
+        b.add_bigrams(pairs.clone());
+        let bytes = b.build_bytes().unwrap();
+        let dict = Arc::new(SystemDict::from_bytes(bytes).unwrap());
+
+        // Verify all present entries, missing entries, and bucket boundaries.
+        for (p, c, w) in &pairs {
+            let expected = (*w).round() as i16;
+            assert_eq!(dict.bigram_bonus(p, c), expected);
+        }
+        assert_eq!(dict.bigram_bonus("", "后0"), 0);
+        assert_eq!(dict.bigram_bonus("词0", ""), 0);
+        assert_eq!(dict.bigram_bonus_hashed(0, 123), 0);
+        assert_eq!(dict.bigram_bonus_hashed(1 << 20, 999_999), 0);
+        assert_eq!(dict.bigram_bonus_hashed((1 << 20) - 1, 999_999), 0);
+        assert_eq!(dict.bigram_bonus_hashed(u32::MAX, u32::MAX), 0);
+
+        // Concurrent queries across unresolved buckets.
+        let mut handles = Vec::new();
+        for tid in 0..4 {
+            let d = Arc::clone(&dict);
+            let p_clone = pairs.clone();
+            handles.push(std::thread::spawn(move || {
+                for (idx, (p, c, w)) in p_clone.iter().enumerate() {
+                    if idx % 4 == tid {
+                        assert_eq!(d.bigram_bonus(p, c), (*w).round() as i16);
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
     }
 }

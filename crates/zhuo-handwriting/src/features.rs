@@ -38,13 +38,16 @@ pub fn extract_features(raw_strokes: &[Stroke]) -> Option<ExtractedFeatures> {
             let (x, y) = pts[0];
             pts.push((x + 0.01, y + 0.01));
         } else if pts.len() >= 3 {
-            // Light 3-point smoothing [0.25, 0.5, 0.25] keeping endpoints fixed.
-            let orig = pts.clone();
+            // Light 3-point smoothing [0.25, 0.5, 0.25] keeping endpoints fixed, in-place.
+            let mut prev = pts[0];
             for i in 1..(pts.len() - 1) {
+                let cur = pts[i];
+                let next = pts[i + 1];
                 pts[i] = (
-                    0.25 * orig[i - 1].0 + 0.5 * orig[i].0 + 0.25 * orig[i + 1].0,
-                    0.25 * orig[i - 1].1 + 0.5 * orig[i].1 + 0.25 * orig[i + 1].1,
+                    0.25 * prev.0 + 0.5 * cur.0 + 0.25 * next.0,
+                    0.25 * prev.1 + 0.5 * cur.1 + 0.25 * next.1,
                 );
+                prev = cur;
             }
         }
         cleaned.push(pts);
@@ -98,7 +101,9 @@ pub fn extract_features(raw_strokes: &[Stroke]) -> Option<ExtractedFeatures> {
     for s in &cleaned {
         let mut total_len = 0.0f32;
         for pair in s.windows(2) {
-            total_len += (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1);
+            let dx = pair[1].0 - pair[0].0;
+            let dy = pair[1].1 - pair[0].1;
+            total_len += (dx * dx + dy * dy).sqrt();
         }
         if total_len < 0.03 {
             // Tiny dot: distribute energy evenly across 8 bins at its cell.
@@ -111,7 +116,7 @@ pub fn extract_features(raw_strokes: &[Stroke]) -> Option<ExtractedFeatures> {
         for pair in s.windows(2) {
             let dx = pair[1].0 - pair[0].0;
             let dy = pair[1].1 - pair[0].1;
-            let seg_len = dx.hypot(dy);
+            let seg_len = (dx * dx + dy * dy).sqrt();
             if seg_len < 1e-5 {
                 continue;
             }
@@ -211,12 +216,21 @@ pub fn resample_stroke_5(pts: &[Point]) -> [(f32, f32); POINTS_PER_STROKE] {
     if pts.len() == 1 {
         return [pts[0]; POINTS_PER_STROKE];
     }
-    let mut cum = Vec::with_capacity(pts.len());
-    cum.push(0.0f32);
+    let mut cum_stack = [0.0f32; 128];
+    let mut cum_heap = Vec::new();
+    let cum: &mut [f32] = if pts.len() <= 128 {
+        &mut cum_stack[..pts.len()]
+    } else {
+        cum_heap.resize(pts.len(), 0.0f32);
+        &mut cum_heap
+    };
+
     let mut total = 0.0f32;
-    for pair in pts.windows(2) {
-        total += (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1);
-        cum.push(total);
+    for (i, pair) in pts.windows(2).enumerate() {
+        let dx = pair[1].0 - pair[0].0;
+        let dy = pair[1].1 - pair[0].1;
+        total += (dx * dx + dy * dy).sqrt();
+        cum[i + 1] = total;
     }
     if total < 1e-5 {
         return [pts[0]; POINTS_PER_STROKE];
@@ -226,9 +240,46 @@ pub fn resample_stroke_5(pts: &[Point]) -> [(f32, f32); POINTS_PER_STROKE] {
     out[0] = pts[0];
     out[POINTS_PER_STROKE - 1] = pts[pts.len() - 1];
     let mut seg = 0usize;
+    let last_cum = cum.len() - 1;
     for (k, slot) in out.iter_mut().enumerate().take(POINTS_PER_STROKE - 1).skip(1) {
         let target = total * (k as f32) / ((POINTS_PER_STROKE - 1) as f32);
-        while seg + 1 < cum.len() - 1 && cum[seg + 1] < target {
+        while seg + 1 < last_cum && cum[seg + 1] < target {
+            seg += 1;
+        }
+        let seg_start = cum[seg];
+        let seg_end = cum[seg + 1];
+        let denom = (seg_end - seg_start).max(1e-6);
+        let t = ((target - seg_start) / denom).clamp(0.0, 1.0);
+        *slot = (
+            pts[seg].0 + (pts[seg + 1].0 - pts[seg].0) * t,
+            pts[seg].1 + (pts[seg + 1].1 - pts[seg].1) * t,
+        );
+    }
+    out
+}
+
+/// Zero-allocation fixed-10-point stroke resampler used on the DTW merge/split hot path.
+#[inline]
+pub fn resample_stroke_fixed_10(pts: &[(f32, f32); 10]) -> [(f32, f32); POINTS_PER_STROKE] {
+    let mut cum = [0.0f32; 10];
+    let mut total = 0.0f32;
+    for i in 0..9 {
+        let dx = pts[i + 1].0 - pts[i].0;
+        let dy = pts[i + 1].1 - pts[i].1;
+        total += (dx * dx + dy * dy).sqrt();
+        cum[i + 1] = total;
+    }
+    if total < 1e-5 {
+        return [pts[0]; POINTS_PER_STROKE];
+    }
+
+    let mut out = [(0.0f32, 0.0f32); POINTS_PER_STROKE];
+    out[0] = pts[0];
+    out[POINTS_PER_STROKE - 1] = pts[9];
+    let mut seg = 0usize;
+    for (k, slot) in out.iter_mut().enumerate().take(POINTS_PER_STROKE - 1).skip(1) {
+        let target = total * (k as f32) / ((POINTS_PER_STROKE - 1) as f32);
+        while seg + 1 < 9 && cum[seg + 1] < target {
             seg += 1;
         }
         let seg_start = cum[seg];
