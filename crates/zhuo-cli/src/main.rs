@@ -112,14 +112,56 @@ fn load_wanxiang_dicts(
     let mut summed: FxHashMap<(String, Vec<SyllableId>), f64> = FxHashMap::default();
     let mut unigram_weights: FxHashMap<String, f64> = FxHashMap::default();
 
-    let specs = [
-        ("zi.dict.yaml", 1usize, 1usize, 1.0_f64),
-        ("duoyin.dict.yaml", 1usize, 8usize, 1.0_f64),
-        ("jichu.dict.yaml", 2usize, 2usize, 800.0_f64),
+    // Per-file (min_chars, max_chars, min_wt) rules for Wanxiang supplementary dictionaries:
+    // - `zi`/`duoyin`: single characters and polyphonic phrases
+    // - `jichu`: high-frequency 2/3/4-char modern vocabulary (keeps dictionary size & noise bounded)
+    // - `mingren`/`yiren`: historical/modern public figures, entrepreneurs, authors, athletes,
+    //   entertainers (3-5 char names included down to wt>=10; 2-char names require wt>=500 so rare
+    //   2-char names do not pollute everyday 2-char words)
+    struct WanxiangRule {
+        min_chars: usize,
+        max_chars: usize,
+        min_wt: f64,
+    }
+    struct WanxiangFileSpec {
+        file: &'static str,
+        rules: &'static [WanxiangRule],
+    }
+    const SPECS: &[WanxiangFileSpec] = &[
+        WanxiangFileSpec {
+            file: "zi.dict.yaml",
+            rules: &[WanxiangRule { min_chars: 1, max_chars: 1, min_wt: 1.0 }],
+        },
+        WanxiangFileSpec {
+            file: "duoyin.dict.yaml",
+            rules: &[WanxiangRule { min_chars: 1, max_chars: 8, min_wt: 1.0 }],
+        },
+        WanxiangFileSpec {
+            file: "jichu.dict.yaml",
+            rules: &[
+                WanxiangRule { min_chars: 2, max_chars: 2, min_wt: 800.0 },
+                WanxiangRule { min_chars: 3, max_chars: 3, min_wt: 800.0 },
+                WanxiangRule { min_chars: 4, max_chars: 4, min_wt: 800.0 },
+            ],
+        },
+        WanxiangFileSpec {
+            file: "mingren.dict.yaml",
+            rules: &[
+                WanxiangRule { min_chars: 2, max_chars: 2, min_wt: 500.0 },
+                WanxiangRule { min_chars: 3, max_chars: 5, min_wt: 10.0 },
+            ],
+        },
+        WanxiangFileSpec {
+            file: "yiren.dict.yaml",
+            rules: &[
+                WanxiangRule { min_chars: 2, max_chars: 2, min_wt: 500.0 },
+                WanxiangRule { min_chars: 3, max_chars: 5, min_wt: 10.0 },
+            ],
+        },
     ];
 
-    for (fname, min_chars, max_chars, min_wt) in specs {
-        let p = dir.join(fname);
+    for spec in SPECS {
+        let p = dir.join(spec.file);
         if !p.exists() {
             continue;
         }
@@ -158,13 +200,15 @@ fn load_wanxiang_dicts(
                 .next()
                 .and_then(|s| s.trim().parse::<f64>().ok())
                 .unwrap_or(0.0);
-            if word.is_empty() || py_col.is_empty() || wt < min_wt {
+            if word.is_empty() || py_col.is_empty() {
                 continue;
             }
             let char_count = word.chars().count();
-            if !(min_chars..=max_chars).contains(&char_count)
-                || !word.chars().all(is_cjk_ideograph)
-            {
+            let allowed = spec
+                .rules
+                .iter()
+                .any(|r| (r.min_chars..=r.max_chars).contains(&char_count) && wt >= r.min_wt);
+            if !allowed || !word.chars().all(is_cjk_ideograph) {
                 continue;
             }
             let mut syls = Vec::with_capacity(char_count);
@@ -189,7 +233,7 @@ fn load_wanxiang_dicts(
             *unigram_weights.entry(word.to_string()).or_insert(0.0) += wt;
         }
         println!(
-            "[wanxiang] {} -> {} validated entries (min_wt={min_wt:.0})",
+            "[wanxiang] {} -> {} validated entries",
             p.display(),
             loaded
         );

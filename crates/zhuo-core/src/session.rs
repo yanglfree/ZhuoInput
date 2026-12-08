@@ -1499,9 +1499,11 @@ impl InputSession {
     /// Retyping a code whose candidate the user dismissed or immediately deleted after commit must
     /// not show that candidate first again.
     ///
-    /// Rejected candidates are stably moved behind all unseen non-ASCII candidates so the original
-    /// #2 candidate shifts to #1, #3 to #2, and repeated wrong-pick/delete cycles keep advancing
-    /// cleanly without rejected words lingering in slots #2/#3.
+    /// Rejected candidates are stably anchored at the tail of Page 1 (after the first
+    /// `page_size - 1` unseen candidates, or after the last unseen non-ASCII candidate when fewer
+    /// exist) so the original #2 shifts to #1 and #3 to #2, while the demoted #1 remains immediately
+    /// visible and recoverable on Page 1 instead of being banished behind 100+ single-character
+    /// homophones.
     fn apply_rejection_penalties(&mut self) {
         let code = self.raw_input.to_ascii_lowercase();
         let rejected = self.engine.rejected_texts(&code, self.last_ts_ms);
@@ -1521,7 +1523,9 @@ impl InputSession {
             self.candidates = kept;
             return;
         }
-        // Order demoted candidates oldest-rejected first, most-recently-rejected last.
+        // Order demoted candidates oldest-rejected first, most-recently-rejected last so the
+        // natural #1 candidate stays in the visible Page-1 tail slot even across multi-step
+        // post-commit rotations.
         demoted.sort_by_key(|(rej_order, _)| *rej_order);
         let demoted_cands: Vec<Candidate> = demoted.into_iter().map(|(_, c)| c).collect();
 
@@ -1530,9 +1534,12 @@ impl InputSession {
             .rposition(|c| !matches!(c.source, CandidateSource::RawAscii));
 
         if let Some(last_pos) = last_non_ascii_kept {
-            // Keep unseen candidates (and any trailing RawAscii) in their exact original order,
-            // placing demoted candidates right after the last unseen non-ASCII candidate.
-            let insert_at = last_pos + 1;
+            // Keep up to `page_size - 1` unseen candidates ahead of the demoted list so the first
+            // demoted candidate remains reachable at the tail of Page 1 (and never ahead of all
+            // unseen candidates when fewer than `page_size - 1` unseen non-ASCII candidates exist).
+            let page_size = read_lock(&self.engine.config).page_size.clamp(5, 9);
+            let page1_tail = page_size.saturating_sub(1).max(1);
+            let insert_at = (last_pos + 1).min(page1_tail);
             let tail = kept.split_off(insert_at);
             kept.extend(demoted_cands);
             kept.extend(tail);
@@ -1644,6 +1651,10 @@ impl InputSession {
     }
 
     /// The composition is being dropped without a selection: the head candidate was wrong.
+    ///
+    /// Only triggers from a clean state (no active rejection for this code). Pressing `Esc` or
+    /// discarding preedit when a rejection is already active must neither stack more demotions nor
+    /// extend the existing rejection timer, preventing a death spiral when retyping a common word.
     fn note_rejected_composition(&mut self) {
         if self.raw_input.is_empty() {
             return;
@@ -1655,8 +1666,11 @@ impl InputSession {
         if matches!(top.source, CandidateSource::RawAscii) {
             return;
         }
-        let top = top.text.clone();
         let code = self.raw_input.to_ascii_lowercase();
+        if !self.engine.rejected_texts(&code, self.last_ts_ms).is_empty() {
+            return;
+        }
+        let top = top.text.clone();
         self.engine
             .note_rejected_candidate(&code, &top, self.last_ts_ms);
     }
@@ -4105,5 +4119,104 @@ mod tests {
         assert!(t9_after_shi.preedit_text.starts_with("屎 "));
         let t9_committed = press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 10_400);
         assert_eq!(t9_committed.commit_text.as_deref(), Some("屎香"));
+    }
+
+    #[test]
+    fn demoted_common_word_stays_on_page1_tail_and_esc_does_not_spiral() {
+        let mut b = zhuo_dict::DictBuilder::new();
+        let suo = lookup_syllable("suo").unwrap();
+        let yi = lookup_syllable("yi").unwrap();
+        let mut entries = Vec::new();
+        for (i, w) in [
+            "所以", "索引", "所一", "所已", "所依", "所宜", "蓑衣", "琐议", "缩影", "索赔",
+        ]
+        .iter()
+        .enumerate()
+        {
+            entries.push(zhuo_dict::RawWordEntry {
+                word: (*w).into(),
+                syllables: vec![suo, yi],
+                weight: 500_000.0 - (i as f64) * 20_000.0,
+            });
+        }
+        for (i, ch) in [
+            "所", "索", "锁", "缩", "莎", "唆", "梭", "琐", "嗦", "蓑", "娑", "唢", "羧", "溹",
+            "葰", "嗍",
+        ]
+        .iter()
+        .enumerate()
+        {
+            entries.push(zhuo_dict::RawWordEntry {
+                word: (*ch).into(),
+                syllables: vec![suo],
+                weight: 90_000.0 - (i as f64) * 2_000.0,
+            });
+        }
+        entries.push(zhuo_dict::RawWordEntry {
+            word: "一".into(),
+            syllables: vec![yi],
+            weight: 90_000.0,
+        });
+        b.add_entries(entries);
+        let dict = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let eng = Arc::new(ZhuoEngineCore::new(
+            dict,
+            UserLexicon::in_memory(),
+            EngineConfig::default(), // page_size = 7
+        ));
+        let mut s = eng.create_session();
+
+        // 1) Commit `所以`, delete it with Backspace, and retype `suoyi`.
+        let r0 = type_chars_at(&mut s, "suoyi", 10_000);
+        assert_eq!(r0.candidates[0].text, "所以");
+        assert_eq!(r0.candidates[1].text, "索引");
+        assert_eq!(
+            press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 10_100)
+                .commit_text
+                .as_deref(),
+            Some("所以")
+        );
+        assert!(!press_key_at(&mut s, KeyCode::Backspace, Modifiers::empty(), 10_400).consumed);
+
+        let r1 = type_chars_at(&mut s, "suoyi", 11_000);
+        assert_eq!(r1.candidates[0].text, "索引", "runner-up must promote to #1");
+        assert_eq!(
+            r1.candidates.get(6).map(|c| c.text.as_str()),
+            Some("所以"),
+            "demoted #1 word must stay visible at the tail of Page 1, got {:?}",
+            r1.candidates.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()
+        );
+
+        // 2) Pressing `Esc` while already demoted must NOT spiral (neither add `索引` nor refresh
+        //    `所以`'s expiration timer).
+        let _ = press_key_at(&mut s, KeyCode::Escape, Modifiers::empty(), 16_000);
+        let r2 = type_chars_at(&mut s, "suoyi", 17_000);
+        assert_eq!(
+            r2.candidates[0].text, "索引",
+            "Esc during an active demotion must not stack a second rejection"
+        );
+        assert_eq!(
+            r2.candidates.get(6).map(|c| c.text.as_str()),
+            Some("所以"),
+            "所以 must remain at Page 1 tail after Esc"
+        );
+        let _ = press_key_at(&mut s, KeyCode::Escape, Modifiers::empty(), 18_000);
+
+        // 3) Because Esc at t=16_000 / 18_000 did not refresh the timer from t=10_400, by t=21_000
+        //    (> 10_400 + 10_000) `所以` naturally expires back to #1.
+        let r3 = type_chars_at(&mut s, "suoyi", 21_000);
+        assert_eq!(r3.candidates[0].text, "所以");
+        s.reset_composition();
+
+        // 4) Explicitly picking `所以` from slot #7 clears its demotion immediately.
+        let _ = type_chars_at(&mut s, "suoyi", 30_000);
+        let _ = press_key_at(&mut s, KeyCode::Space, Modifiers::empty(), 30_100);
+        let _ = press_key_at(&mut s, KeyCode::Backspace, Modifiers::empty(), 30_400);
+        let r4 = type_chars_at(&mut s, "suoyi", 31_000);
+        assert_eq!(r4.candidates.get(6).map(|c| c.text.as_str()), Some("所以"));
+        let picked = s.select_candidate_in_page(6);
+        assert_eq!(picked.commit_text.as_deref(), Some("所以"));
+        let r5 = type_chars_at(&mut s, "suoyi", 31_500);
+        assert_eq!(r5.candidates[0].text, "所以");
     }
 }
