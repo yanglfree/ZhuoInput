@@ -596,9 +596,9 @@ run_ios() {
   print -r -- "Installing $app_bundle ..."
   if [[ "$is_sim" == true ]]; then
     xcrun simctl boot "$DEVICE_ID" >/dev/null 2>&1 || true
+    xcrun simctl bootstatus "$DEVICE_ID" -b >/dev/null 2>&1 || true
     xcrun simctl install "$DEVICE_ID" "$app_bundle"
     if [[ "$LAUNCH_APP" == true ]]; then
-      open -a Simulator >/dev/null 2>&1 || true
       xcrun simctl launch "$DEVICE_ID" "$IOS_BUNDLE_ID" || true
     fi
   else
