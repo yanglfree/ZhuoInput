@@ -33,6 +33,13 @@ export const processKey: (
 export const selectCandidate: (indexInPage: number) => NativeKeyResult;
 export const stepPage: (forward: boolean) => NativeKeyResult;
 export const toggleInputMode: () => NativeKeyResult;
+export const toggleCharset: () => NativeKeyResult;
+export const togglePunctuation: () => NativeKeyResult;
+export const peekCandidates: (offset: number, limit: number) => NativeCandidate[];
+export const selectCandidateAt: (globalIndex: number) => NativeKeyResult;
+export const suppressCandidateAt: (globalIndex: number) => NativeKeyResult;
+export const getT9Syllables: () => string[];
+export const filterT9Syllable: (syllable: string) => NativeKeyResult;
 export const setT9Mode: (enabled: boolean) => void;
 export const destroyEngine: () => void;
 export const loadHandwritingModel: (modelPath: string) => boolean;

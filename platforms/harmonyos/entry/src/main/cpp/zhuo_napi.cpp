@@ -161,6 +161,111 @@ napi_value ToggleInputMode(napi_env env, napi_callback_info) {
     return CreateResultObject(env, res);
 }
 
+napi_value ToggleCharset(napi_env env, napi_callback_info) {
+    ZhuoKeyResult res{};
+    if (g_session) {
+        zhuo_session_toggle_charset(g_session, &res);
+    }
+    return CreateResultObject(env, res);
+}
+
+napi_value TogglePunctuation(napi_env env, napi_callback_info) {
+    ZhuoKeyResult res{};
+    if (g_session) {
+        zhuo_session_toggle_punctuation(g_session, &res);
+    }
+    return CreateResultObject(env, res);
+}
+
+napi_value PeekCandidates(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    uint32_t offset = 0;
+    uint32_t limit = 128;
+    if (argc >= 1) {
+        napi_get_value_uint32(env, args[0], &offset);
+    }
+    if (argc >= 2) {
+        napi_get_value_uint32(env, args[1], &limit);
+    }
+    napi_value arr = nullptr;
+    if (g_session) {
+        uint32_t count = 0;
+        const ZhuoCandidateC* cands = zhuo_session_peek_candidates(g_session, offset, limit, &count);
+        napi_create_array_with_length(env, count, &arr);
+        for (uint32_t i = 0; i < count; ++i) {
+            napi_value item = nullptr;
+            napi_create_object(env, &item);
+            napi_value t = nullptr;
+            napi_value c = nullptr;
+            napi_create_string_utf8(env, cands[i].text ? cands[i].text : "", NAPI_AUTO_LENGTH, &t);
+            napi_create_string_utf8(env, cands[i].comment ? cands[i].comment : "", NAPI_AUTO_LENGTH, &c);
+            napi_set_named_property(env, item, "text", t);
+            napi_set_named_property(env, item, "comment", c);
+            napi_set_element(env, arr, i, item);
+        }
+    } else {
+        napi_create_array_with_length(env, 0, &arr);
+    }
+    return arr;
+}
+
+napi_value SelectCandidateAt(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    ZhuoKeyResult res{};
+    if (g_session && argc >= 1) {
+        uint32_t idx = 0;
+        napi_get_value_uint32(env, args[0], &idx);
+        zhuo_session_select_candidate_at(g_session, idx, &res);
+    }
+    return CreateResultObject(env, res);
+}
+
+napi_value SuppressCandidateAt(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    ZhuoKeyResult res{};
+    if (g_session && argc >= 1) {
+        uint32_t idx = 0;
+        napi_get_value_uint32(env, args[0], &idx);
+        zhuo_session_suppress_candidate_at(g_session, idx, &res);
+    }
+    return CreateResultObject(env, res);
+}
+
+napi_value GetT9Syllables(napi_env env, napi_callback_info) {
+    napi_value arr = nullptr;
+    if (g_session) {
+        uint32_t count = 0;
+        const char* const* syls = zhuo_session_peek_t9_syllables(g_session, &count);
+        napi_create_array_with_length(env, count, &arr);
+        for (uint32_t i = 0; i < count; ++i) {
+            napi_value val = nullptr;
+            napi_create_string_utf8(env, syls[i] ? syls[i] : "", NAPI_AUTO_LENGTH, &val);
+            napi_set_element(env, arr, i, val);
+        }
+    } else {
+        napi_create_array_with_length(env, 0, &arr);
+    }
+    return arr;
+}
+
+napi_value FilterT9Syllable(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    ZhuoKeyResult res{};
+    if (g_session && argc >= 1) {
+        std::string syl = GetStringArg(env, args[0]);
+        zhuo_session_filter_t9_syllable(g_session, syl.c_str(), &res);
+    }
+    return CreateResultObject(env, res);
+}
+
 napi_value SetT9Mode(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1] = {nullptr};
@@ -282,6 +387,13 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"selectCandidate", nullptr, SelectCandidate, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"stepPage", nullptr, StepPage, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"toggleInputMode", nullptr, ToggleInputMode, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"toggleCharset", nullptr, ToggleCharset, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"togglePunctuation", nullptr, TogglePunctuation, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"peekCandidates", nullptr, PeekCandidates, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"selectCandidateAt", nullptr, SelectCandidateAt, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"suppressCandidateAt", nullptr, SuppressCandidateAt, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getT9Syllables", nullptr, GetT9Syllables, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filterT9Syllable", nullptr, FilterT9Syllable, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setT9Mode", nullptr, SetT9Mode, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"destroyEngine", nullptr, DestroyEngine, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"loadHandwritingModel", nullptr, LoadHandwritingModel, nullptr, nullptr, nullptr, napi_default, nullptr},

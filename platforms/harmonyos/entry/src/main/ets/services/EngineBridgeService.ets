@@ -39,6 +39,49 @@ export class EngineBridgeService {
     return this.mapOutcome(zhuoNapi.selectCandidate(indexInPage));
   }
 
+  public selectCandidateAt(globalIndex: number): EngineKeyOutcome {
+    if (!this.isInitialized) {
+      return this.emptyOutcome();
+    }
+    return this.mapOutcome(zhuoNapi.selectCandidateAt(globalIndex));
+  }
+
+  public suppressCandidateAt(globalIndex: number): EngineKeyOutcome {
+    if (!this.isInitialized) {
+      return this.emptyOutcome();
+    }
+    return this.mapOutcome(zhuoNapi.suppressCandidateAt(globalIndex));
+  }
+
+  public peekCandidates(offset: number, limit: number): CandidateItemModel[] {
+    if (!this.isInitialized) {
+      return [];
+    }
+    const rawList: NativeCandidate[] = zhuoNapi.peekCandidates(offset, limit);
+    return rawList.map((c: NativeCandidate, idx: number): CandidateItemModel => {
+      const item: CandidateItemModel = {
+        index: offset + idx,
+        text: c.text,
+        comment: c.comment
+      };
+      return item;
+    });
+  }
+
+  public getT9Syllables(): string[] {
+    if (!this.isInitialized) {
+      return [];
+    }
+    return zhuoNapi.getT9Syllables();
+  }
+
+  public filterT9Syllable(syllable: string): EngineKeyOutcome {
+    if (!this.isInitialized) {
+      return this.emptyOutcome();
+    }
+    return this.mapOutcome(zhuoNapi.filterT9Syllable(syllable));
+  }
+
   public stepPage(forward: boolean): EngineKeyOutcome {
     if (!this.isInitialized) {
       return this.emptyOutcome();
@@ -51,6 +94,20 @@ export class EngineBridgeService {
       return this.emptyOutcome();
     }
     return this.mapOutcome(zhuoNapi.toggleInputMode());
+  }
+
+  public toggleCharset(): EngineKeyOutcome {
+    if (!this.isInitialized) {
+      return this.emptyOutcome();
+    }
+    return this.mapOutcome(zhuoNapi.toggleCharset());
+  }
+
+  public togglePunctuation(): EngineKeyOutcome {
+    if (!this.isInitialized) {
+      return this.emptyOutcome();
+    }
+    return this.mapOutcome(zhuoNapi.togglePunctuation());
   }
 
   public setT9Mode(enabled: boolean): void {
@@ -109,14 +166,16 @@ export class EngineBridgeService {
   }
 
   private mapOutcome(raw: NativeKeyResult): EngineKeyOutcome {
-    const candidates: CandidateItemModel[] = raw.candidates.map((c: NativeCandidate, idx: number) => {
-      const item: CandidateItemModel = {
-        index: idx,
-        text: c.text,
-        comment: c.comment
-      };
-      return item;
-    });
+    const candidates: CandidateItemModel[] = raw.candidates.map(
+      (c: NativeCandidate, idx: number): CandidateItemModel => {
+        const item: CandidateItemModel = {
+          index: idx,
+          text: c.text,
+          comment: c.comment
+        };
+        return item;
+      }
+    );
 
     return {
       consumed: raw.consumed,

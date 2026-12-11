@@ -11,14 +11,15 @@ import { KeyboardViewModel } from './viewmodels/KeyboardViewModel';
 export default class ZhuoInputExtensionAbility extends InputMethodExtensionAbility {
   private readonly engineBridge: EngineBridgeService = new EngineBridgeService();
   private readonly controller: KeyboardControllerService = new KeyboardControllerService(this.engineBridge);
+  private viewModel: KeyboardViewModel | undefined = undefined;
   private panel: inputMethodEngine.Panel | undefined = undefined;
   private isDestroyed: boolean = false;
 
   private readonly onInputStart = (
-    _kbController: inputMethodEngine.KeyboardController,
+    kbController: inputMethodEngine.KeyboardController,
     client: inputMethodEngine.InputClient
   ): void => {
-    this.controller.attachClient(client);
+    this.controller.attachClient(client, kbController);
   };
 
   private readonly onInputStop = (): void => {
@@ -47,6 +48,7 @@ export default class ZhuoInputExtensionAbility extends InputMethodExtensionAbili
     this.isDestroyed = false;
 
     const viewModel: KeyboardViewModel = new KeyboardViewModel(this.controller);
+    this.viewModel = viewModel;
     AppStorage.setOrCreate<KeyboardViewModel>(ImeConstants.STORAGE_KEY_VIEW_MODEL, viewModel);
 
     this.registerImeCallbacks();
@@ -66,6 +68,8 @@ export default class ZhuoInputExtensionAbility extends InputMethodExtensionAbili
     delegate.off('keyDown', this.onKeyDown);
     delegate.off('keyUp', this.onKeyUp);
 
+    this.viewModel?.destroy();
+    this.viewModel = undefined;
     this.controller.detachClient();
     this.engineBridge.destroy();
 

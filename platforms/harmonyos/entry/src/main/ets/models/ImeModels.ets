@@ -28,6 +28,22 @@ export enum SoftKeyboardLayout {
   HANDWRITING = 2
 }
 
+export enum KeyboardPanelMode {
+  LETTERS = 0,
+  EXPANDED = 1,
+  QUICK_MENU = 2,
+  EMOJI = 3,
+  LAYOUT_PICKER = 4,
+  VOICE = 5,
+  SYMBOLS = 6
+}
+
+export enum VoiceStatusKind {
+  IDLE = 0,
+  LISTENING = 1,
+  UNAVAILABLE = 2
+}
+
 export interface StrokePoint {
   x: number;
   y: number;
@@ -45,7 +61,18 @@ export interface KeyboardUiState {
   hasPrevPage: boolean;
   hasNextPage: boolean;
   isChineseMode: boolean;
+  isChinesePunct: boolean;
+  isTraditional: boolean;
   isDictReady: boolean;
   layoutMode: SoftKeyboardLayout;
+  panelMode: KeyboardPanelMode;
+  t9Syllables: string[];
+  activeT9Syllable: string;
+  expandedCandidates: CandidateItemModel[];
+  isExpandedSingleCharOnly: boolean;
+  canFilterSingleChar: boolean;
+  isVoiceListening: boolean;
+  voiceStatusKind: VoiceStatusKind;
+  voiceTranscript: string;
   hudBadge: string;
 }
