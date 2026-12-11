@@ -78,6 +78,9 @@ private enum DeckOverlay {
   case numeric
   case emoji
   case expanded
+  case quickMenu
+  case layoutPicker
+  case voice
 }
 
 private enum ShiftState {
@@ -870,6 +873,304 @@ private final class SymbolGridCellButton: UIButton {
   }
 }
 
+/// Circular Sogou-style top toolbar button with subtle light/dark pill backing and active highlight.
+private final class CircleToolbarButton: UIButton {
+  private var currentPalette: KeyboardPalette = .dark
+  private var isActiveState = false
+  private var isBrandStyle = false
+
+  init(
+    title: String? = nil,
+    symbolName: String? = nil,
+    pointSize: CGFloat = 17,
+    isBrand: Bool = false,
+    action: @escaping () -> Void
+  ) {
+    self.isBrandStyle = isBrand
+    super.init(frame: .zero)
+    clipsToBounds = true
+    if let title {
+      setTitle(title, for: .normal)
+      titleLabel?.font = .systemFont(ofSize: pointSize, weight: isBrand ? .heavy : .semibold)
+    } else if let symbolName {
+      let cfg = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
+      setImage(UIImage(systemName: symbolName, withConfiguration: cfg), for: .normal)
+    }
+    addAction(UIAction { _ in
+      action()
+    }, for: .touchUpInside)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
+  }
+
+  override var isHighlighted: Bool {
+    didSet {
+      updateColors()
+    }
+  }
+
+  func apply(palette: KeyboardPalette, active: Bool) {
+    currentPalette = palette
+    isActiveState = active
+    updateColors()
+  }
+
+  private func updateColors() {
+    let fg: UIColor
+    if isActiveState {
+      fg = currentPalette.candidateHighlight
+    } else if isBrandStyle {
+      fg = currentPalette.textPrimary
+    } else {
+      fg = currentPalette.textPrimary
+    }
+    tintColor = fg
+    setTitleColor(fg, for: .normal)
+    setTitleColor(fg, for: .highlighted)
+    if isHighlighted {
+      backgroundColor = currentPalette.keyHighlighted
+    } else if isActiveState {
+      backgroundColor = currentPalette.keyBackground
+    } else {
+      backgroundColor = currentPalette.keyBackground.withAlphaComponent(0.92)
+    }
+  }
+}
+
+/// Flat hairline-bordered candidate cell for the Sogou-style 4-column expanded grid.
+private final class ExpandedCandidateCellButton: UIButton {
+  private var currentPalette: KeyboardPalette = .dark
+  private let rightBorder = UIView()
+  private let bottomBorder = UIView()
+  var candidateGlobalIndex: Int = 0
+  var didTriggerLongPress = false
+  var onSelectCandidate: ((Int) -> Void)?
+  private var touchDownWindowPoint: CGPoint?
+  private var didCancelByDrag = false
+  private var lastTitle: String?
+  private var lastFontSize: CGFloat = 0
+  private var lastAppliedIsDark: Bool?
+
+  init(onSelect: @escaping (Int) -> Void) {
+    self.onSelectCandidate = onSelect
+    super.init(frame: .zero)
+    titleLabel?.adjustsFontSizeToFitWidth = true
+    titleLabel?.minimumScaleFactor = 0.72
+    titleLabel?.lineBreakMode = .byClipping
+
+    rightBorder.isUserInteractionEnabled = false
+    addSubview(rightBorder)
+
+    bottomBorder.isUserInteractionEnabled = false
+    addSubview(bottomBorder)
+
+    addAction(UIAction { [weak self] _ in
+      self?.didTriggerLongPress = false
+    }, for: .touchDown)
+    addAction(UIAction { [weak self] _ in
+      guard let self else { return }
+      if self.didTriggerLongPress {
+        self.didTriggerLongPress = false
+        return
+      }
+      if self.didCancelByDrag {
+        self.didCancelByDrag = false
+        return
+      }
+      var v = self.superview
+      while let cur = v {
+        if let sv = cur as? KeyboardScrollView, sv.shouldSuppressChildTap { return }
+        v = cur.superview
+      }
+      self.onSelectCandidate?(self.candidateGlobalIndex)
+    }, for: .touchUpInside)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let w = bounds.width
+    let h = bounds.height
+    rightBorder.frame = CGRect(x: w - 0.5, y: 0, width: 0.5, height: h)
+    bottomBorder.frame = CGRect(x: 0, y: h - 0.5, width: w, height: 0.5)
+  }
+
+  func configure(
+    globalIndex: Int,
+    title: String,
+    fontSize: CGFloat,
+    showRightBorder: Bool,
+    palette: KeyboardPalette,
+    isDark: Bool
+  ) {
+    candidateGlobalIndex = globalIndex
+    tag = globalIndex
+    if lastTitle != title {
+      lastTitle = title
+      setTitle(title, for: .normal)
+    }
+    if lastFontSize != fontSize {
+      lastFontSize = fontSize
+      titleLabel?.font = .systemFont(ofSize: fontSize, weight: .regular)
+    }
+    rightBorder.isHidden = !showRightBorder
+    if lastAppliedIsDark != isDark {
+      lastAppliedIsDark = isDark
+      apply(palette: palette)
+    }
+  }
+
+  override var isHighlighted: Bool {
+    didSet {
+      backgroundColor = isHighlighted ? currentPalette.keyHighlighted : kHitSurfaceTint
+    }
+  }
+
+  override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    didCancelByDrag = false
+    didTriggerLongPress = false
+    touchDownWindowPoint = touch.location(in: nil)
+    return super.beginTracking(touch, with: event)
+  }
+
+  override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    if let start = touchDownWindowPoint {
+      let cur = touch.location(in: nil)
+      if hypot(cur.x - start.x, cur.y - start.y) > 10 {
+        didCancelByDrag = true
+        isHighlighted = false
+        cancelTracking(with: event)
+        return false
+      }
+    }
+    return super.continueTracking(touch, with: event)
+  }
+
+  override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+    if let start = touchDownWindowPoint, let cur = touch?.location(in: nil) {
+      if hypot(cur.x - start.x, cur.y - start.y) > 10 {
+        didCancelByDrag = true
+      }
+    }
+    touchDownWindowPoint = nil
+    super.endTracking(touch, with: event)
+  }
+
+  func apply(palette: KeyboardPalette) {
+    currentPalette = palette
+    setTitleColor(palette.textPrimary, for: .normal)
+    rightBorder.backgroundColor = palette.separator
+    bottomBorder.backgroundColor = palette.separator
+    backgroundColor = isHighlighted ? palette.keyHighlighted : kHitSurfaceTint
+  }
+}
+
+/// Sogou-style bottom-right diagonal-split `全部 / 单字` toggle button for the expanded candidate panel.
+private final class DiagonalFilterToggleButton: UIButton {
+  private let allLabel = UILabel()
+  private let singleLabel = UILabel()
+  private let topBorder = UIView()
+  private var currentPalette: KeyboardPalette = .dark
+  var isSingleCharOnly = false {
+    didSet {
+      if isSingleCharOnly != oldValue {
+        updateAppearance()
+      }
+    }
+  }
+  var onToggle: (() -> Void)?
+
+  init(onToggle: @escaping () -> Void) {
+    self.onToggle = onToggle
+    super.init(frame: .zero)
+    contentMode = .redraw
+
+    allLabel.text = "全部"
+    allLabel.textAlignment = .left
+    allLabel.isUserInteractionEnabled = false
+    addSubview(allLabel)
+
+    singleLabel.text = "单字"
+    singleLabel.textAlignment = .right
+    singleLabel.isUserInteractionEnabled = false
+    addSubview(singleLabel)
+
+    topBorder.isUserInteractionEnabled = false
+    addSubview(topBorder)
+
+    addAction(UIAction { [weak self] _ in
+      self?.onToggle?()
+    }, for: .touchUpInside)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let w = bounds.width
+    let h = bounds.height
+    topBorder.frame = CGRect(x: 0, y: 0, width: w, height: 0.5)
+    allLabel.frame = CGRect(x: 8, y: max(4, h * 0.14), width: w - 16, height: 18)
+    singleLabel.frame = CGRect(x: 8, y: min(h - 22, h * 0.52), width: w - 16, height: 18)
+  }
+
+  override func draw(_ rect: CGRect) {
+    super.draw(rect)
+    guard let ctx = UIGraphicsGetCurrentContext() else { return }
+    ctx.setStrokeColor(currentPalette.textSecondary.withAlphaComponent(0.35).cgColor)
+    ctx.setLineWidth(1.0)
+    let cx = rect.midX
+    let cy = rect.midY
+    ctx.move(to: CGPoint(x: cx - 7, y: cy + 8))
+    ctx.addLine(to: CGPoint(x: cx + 7, y: cy - 8))
+    ctx.strokePath()
+  }
+
+  override var isHighlighted: Bool {
+    didSet {
+      backgroundColor = isHighlighted ? currentPalette.actionKeyHighlighted : currentPalette.railBackground
+    }
+  }
+
+  func apply(palette: KeyboardPalette) {
+    currentPalette = palette
+    topBorder.backgroundColor = palette.separator
+    updateAppearance()
+    setNeedsDisplay()
+  }
+
+  private func updateAppearance() {
+    backgroundColor = isHighlighted ? currentPalette.actionKeyHighlighted : currentPalette.railBackground
+    let alphaScale: CGFloat = isEnabled ? 1.0 : 0.45
+    if isSingleCharOnly {
+      allLabel.font = .systemFont(ofSize: 11, weight: .regular)
+      allLabel.textColor = currentPalette.textSecondary.withAlphaComponent(0.75 * alphaScale)
+      singleLabel.font = .systemFont(ofSize: 14.5, weight: .semibold)
+      singleLabel.textColor = currentPalette.candidateHighlight.withAlphaComponent(alphaScale)
+    } else {
+      allLabel.font = .systemFont(ofSize: 14.5, weight: .semibold)
+      allLabel.textColor = currentPalette.textPrimary.withAlphaComponent(alphaScale)
+      singleLabel.font = .systemFont(ofSize: 11, weight: .regular)
+      singleLabel.textColor = currentPalette.textSecondary.withAlphaComponent(0.75 * alphaScale)
+    }
+  }
+}
+
 private enum KeyboardScrollAxis {
   case horizontal
   case vertical
@@ -1527,6 +1828,7 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
   private var lastShiftTapTime: TimeInterval = 0
   private var deckOverlay: DeckOverlay = .none
   private var isChineseMode = true
+  private var isChinesePunct = true
   private var isTraditional = false
   private var preferredTraditional = false
   private var isComposing = false
@@ -1543,6 +1845,9 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
   private var didBuildNumeric = false
   private var didBuildEmoji = false
   private var didBuildExpanded = false
+  private var didBuildQuickMenu = false
+  private var didBuildLayoutPicker = false
+  private var didBuildVoice = false
 
   // Haptics
   private let impactLight = UIImpactFeedbackGenerator(style: .light)
@@ -1599,20 +1904,17 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
   private var hwConfirmButton: ThemedKeyButton?
   private var hwLangOrPinyinButton: ThemedKeyButton?
 
-  // Header UI (fixed height 62pt / 52pt landscape)
+  // Header UI (fixed height 62pt / 52pt landscape; collapses to preedit-only 26pt in expanded grid)
   private let headerContainer = CandidateHeaderView()
   private var headerHeightConstraint: NSLayoutConstraint?
   private let idleToolbarContainer = UIView()
-  private let idleToolbarScroll = UIScrollView()
-  private let idleToolbarContent = UIView()
-  private let idleDismissButton = UIButton(type: .system)
-  private var idlePillT9 = UIButton(type: .system)
-  private var idlePillQwerty = UIButton(type: .system)
-  private var idlePillHandwriting = UIButton(type: .system)
-  private var idlePillLang = UIButton(type: .system)
-  private var idlePillCharset = UIButton(type: .system)
-  private var idlePillSymbols = UIButton(type: .system)
-  private var idlePillEmoji = UIButton(type: .system)
+  private var idleBtnQuickMenu: CircleToolbarButton!
+  private var idleBtnEmoji: CircleToolbarButton!
+  private var idleBtnLayoutPicker: CircleToolbarButton!
+  private var idleBtnVoice: CircleToolbarButton!
+  private var idleBtnCharset: CircleToolbarButton!
+  private var idleBtnDismiss: CircleToolbarButton!
+  private var idleToolbarButtons: [CircleToolbarButton] = []
   private var idleLayoutDirty = true
 
   private let preeditContainer = UIView()
@@ -1677,34 +1979,63 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
   private let emojiTabContent = UIView()
   private let emojiBackspaceButton = UIButton(type: .system)
 
-  // Virtualized Expanded Candidate Grid
+  // Quick Settings Menu panel (toggled by top-left `卓` icon)
+  private let quickMenuRootView = UIView()
+  private var quickMenuPunctCard: ThemedKeyButton?
+  private var quickMenuHapticsCard: ThemedKeyButton?
+  private var quickMenuPopupCard: ThemedKeyButton?
+  private let quickMenuBottomDivider = UIView()
+  private let quickMenuReturnButton = UIButton(type: .system)
+
+  // Input Mode Layout Picker panel (toggled by top keyboard icon)
+  private let layoutPickerRootView = UIView()
+  private var layoutCardT9: ThemedKeyButton?
+  private var layoutCardQwerty: ThemedKeyButton?
+  private var layoutCardHandwriting: ThemedKeyButton?
+  private let layoutPickerBottomDivider = UIView()
+  private let layoutPickerReturnButton = UIButton(type: .system)
+
+  // Voice Input panel (toggled by top microphone icon)
+  private let voiceRootView = UIView()
+  private let voiceMicBadge = UIView()
+  private let voiceMicIcon = UIImageView()
+  private let voiceTitleLabel = UILabel()
+  private let voiceHintLabel = UILabel()
+  private var voiceHandwritingButton: ThemedKeyButton?
+  private let voiceBottomDivider = UIView()
+  private let voiceReturnButton = UIButton(type: .system)
+
+  // Virtualized 3-Column Sogou-Style Expanded Candidate Grid
   private let expandedRootView = UIView()
-  private let expandedFilterBar = UIView()
-  private var expandedFilterHeightConstraint: NSLayoutConstraint?
-  private lazy var expandedAllFilterButton: ThemedKeyButton = {
-    let b = ThemedKeyButton(title: "全部", fontSize: 13, fontWeight: .semibold, style: .accent, translatesAutoresizing: true) { [weak self] in
-      guard let self, self.expandedSingleCharOnly else { return }
-      self.triggerKeyHaptic()
-      self.expandedSingleCharOnly = false
-      self.applyExpandedFilterSelection()
-    }
-    return b
-  }()
-  private lazy var expandedSingleFilterButton: ThemedKeyButton = {
-    let b = ThemedKeyButton(title: "单字", fontSize: 13, fontWeight: .regular, style: .action, translatesAutoresizing: true) { [weak self] in
-      guard let self, !self.expandedSingleCharOnly else { return }
-      self.triggerKeyHaptic()
-      self.expandedSingleCharOnly = true
-      self.applyExpandedFilterSelection()
-    }
-    return b
-  }()
+  private let expandedRailContainer = UIView()
+  private var expandedRailWidthConstraint: NSLayoutConstraint?
+  private let expandedRailScroll = KeyboardScrollView(axis: .vertical)
+  private let expandedRailContent = UIView()
+  private var expandedRailButtons: [ScrollSafeButton] = []
+  private var expandedRailDividers: [UIView] = []
+  private let expandedLeftDivider = UIView()
   private let expandedScroll = KeyboardScrollView(axis: .vertical)
   private let expandedContentView = UIView()
+  private let expandedRightDivider = UIView()
+  private let expandedRightColumn = UIView()
+  private let expandedRightStack = UIStackView()
+  private let expandedReturnButton = UIButton(type: .system)
+  private let expandedBackspaceButton = UIButton(type: .system)
+  private let expandedResetButton = UIButton(type: .system)
+  private var expandedRightDividers: [UIView] = []
+  private lazy var expandedFilterToggleButton: DiagonalFilterToggleButton = {
+    DiagonalFilterToggleButton { [weak self] in
+      guard let self else { return }
+      guard !self.expandedSingleItems.isEmpty && self.expandedSingleItems.count < self.expandedAllItems.count else { return }
+      self.triggerKeyHaptic()
+      self.expandedSingleCharOnly.toggle()
+      self.applyExpandedFilterSelection()
+    }
+  }()
   private var expandedAllItems: [(globalIndex: Int, text: String)] = []
   private var expandedSingleItems: [(globalIndex: Int, text: String)] = []
   private var expandedDisplayItems: [(globalIndex: Int, text: String)] = []
-  private var expandedPool: [ThemedKeyButton] = []
+  private var expandedPool: [ExpandedCandidateCellButton] = []
   private var expandedCols: Int = 4
   private var expandedSingleCharOnly: Bool = false
   private var lastExpandedWidth: CGFloat = 0
@@ -1826,10 +2157,19 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
        abs(emojiGridScroll.bounds.width - lastEmojiGridWidth) > 0.5 {
       updateEmojiVisibleCells()
     }
-    if didBuildExpanded, !expandedRootView.isHidden,
-       abs(expandedScroll.bounds.width - lastExpandedWidth) > 0.5 {
-      layoutExpandedFilterButtons()
-      updateExpandedVisibleCells()
+    if didBuildExpanded, !expandedRootView.isHidden {
+      if isT9Mode && isComposing && !lastT9RailLabels.isEmpty {
+        layoutRailContent(
+          scroll: expandedRailScroll,
+          content: expandedRailContent,
+          buttons: expandedRailButtons,
+          dividers: expandedRailDividers,
+          activeCount: lastT9RailLabels.count
+        )
+      }
+      if abs(expandedScroll.bounds.width - lastExpandedWidth) > 0.5 {
+        updateExpandedVisibleCells()
+      }
     }
   }
 
@@ -1960,89 +2300,53 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     idleToolbarContainer.translatesAutoresizingMaskIntoConstraints = false
     headerContainer.addSubview(idleToolbarContainer)
 
-    idleToolbarScroll.showsHorizontalScrollIndicator = false
-    idleToolbarScroll.alwaysBounceHorizontal = false
-    idleToolbarScroll.backgroundColor = kHitSurfaceTint
-    idleToolbarScroll.translatesAutoresizingMaskIntoConstraints = false
-    idleToolbarContainer.addSubview(idleToolbarScroll)
-
-    idleToolbarContent.backgroundColor = kHitSurfaceTint
-    idleToolbarScroll.addSubview(idleToolbarContent)
-
-    idleDismissButton.backgroundColor = kHitSurfaceTint
-    idleDismissButton.translatesAutoresizingMaskIntoConstraints = false
-    let dismissCfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
-    idleDismissButton.setImage(UIImage(systemName: "keyboard.chevron.compact.down", withConfiguration: dismissCfg), for: .normal)
-    idleDismissButton.addAction(UIAction { [weak self] _ in
-      self?.dismissKeyboard()
-    }, for: .touchUpInside)
-    idleToolbarContainer.addSubview(idleDismissButton)
-
     NSLayoutConstraint.activate([
       idleToolbarContainer.topAnchor.constraint(equalTo: headerContainer.topAnchor),
       idleToolbarContainer.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor),
       idleToolbarContainer.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
       idleToolbarContainer.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
-
-      idleDismissButton.topAnchor.constraint(equalTo: idleToolbarContainer.topAnchor),
-      idleDismissButton.bottomAnchor.constraint(equalTo: idleToolbarContainer.bottomAnchor),
-      idleDismissButton.trailingAnchor.constraint(equalTo: idleToolbarContainer.trailingAnchor),
-      idleDismissButton.widthAnchor.constraint(equalToConstant: 42),
-
-      idleToolbarScroll.topAnchor.constraint(equalTo: idleToolbarContainer.topAnchor),
-      idleToolbarScroll.bottomAnchor.constraint(equalTo: idleToolbarContainer.bottomAnchor),
-      idleToolbarScroll.leadingAnchor.constraint(equalTo: idleToolbarContainer.leadingAnchor),
-      idleToolbarScroll.trailingAnchor.constraint(equalTo: idleDismissButton.leadingAnchor),
     ])
 
-    idlePillT9 = makeLightweightIdlePill(title: "9键") { [weak self] in
-      self?.setPrimaryLayout(.t9)
-    }
-    idlePillQwerty = makeLightweightIdlePill(title: "26键") { [weak self] in
-      self?.setPrimaryLayout(.qwerty)
-    }
-    idlePillHandwriting = makeLightweightIdlePill(title: "手写") { [weak self] in
-      self?.setPrimaryLayout(.handwriting)
-    }
-    idlePillLang = makeLightweightIdlePill(title: "中") { [weak self] in
-      self?.toggleInputMode()
-    }
-    idlePillCharset = makeLightweightIdlePill(title: "简") { [weak self] in
-      self?.toggleCharset()
-    }
-    idlePillSymbols = makeLightweightIdlePill(title: "符号") { [weak self] in
+    idleBtnQuickMenu = CircleToolbarButton(title: "卓", pointSize: 17, isBrand: true) { [weak self] in
       guard let self else { return }
-      self.openDeckOverlay(self.deckOverlay == .symbols ? .none : .symbols)
+      self.triggerKeyHaptic()
+      self.openDeckOverlay(self.deckOverlay == .quickMenu ? .none : .quickMenu)
     }
-    idlePillEmoji = makeLightweightIdlePill(symbolName: "face.smiling") { [weak self] in
+    idleBtnEmoji = CircleToolbarButton(symbolName: "face.smiling", pointSize: 18) { [weak self] in
       guard let self else { return }
+      self.triggerKeyHaptic()
       self.openDeckOverlay(self.deckOverlay == .emoji ? .none : .emoji)
     }
-
-    for btn in [idlePillT9, idlePillQwerty, idlePillHandwriting, idlePillLang, idlePillCharset, idlePillSymbols, idlePillEmoji] {
-      idleToolbarContent.addSubview(btn)
+    idleBtnLayoutPicker = CircleToolbarButton(symbolName: "keyboard", pointSize: 16) { [weak self] in
+      guard let self else { return }
+      self.triggerKeyHaptic()
+      self.openDeckOverlay(self.deckOverlay == .layoutPicker ? .none : .layoutPicker)
     }
-  }
-
-  private func makeLightweightIdlePill(
-    title: String? = nil,
-    symbolName: String? = nil,
-    action: @escaping () -> Void
-  ) -> UIButton {
-    let btn = UIButton(type: .system)
-    btn.layer.cornerRadius = 6
-    if let title {
-      btn.setTitle(title, for: .normal)
-      btn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-    } else if let symbolName {
-      let symCfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-      btn.setImage(UIImage(systemName: symbolName, withConfiguration: symCfg), for: .normal)
+    idleBtnVoice = CircleToolbarButton(symbolName: "mic", pointSize: 17) { [weak self] in
+      guard let self else { return }
+      self.triggerKeyHaptic()
+      self.openDeckOverlay(self.deckOverlay == .voice ? .none : .voice)
     }
-    btn.addAction(UIAction { [weak self] _ in
+    idleBtnCharset = CircleToolbarButton(title: "简", pointSize: 15) { [weak self] in
       self?.triggerKeyHaptic()
-      action()
-    }, for: .touchUpInside)
-    return btn
+      self?.toggleCharset()
+    }
+    idleBtnDismiss = CircleToolbarButton(symbolName: "chevron.down", pointSize: 15) { [weak self] in
+      self?.triggerKeyHaptic()
+      self?.dismissKeyboard()
+    }
+
+    idleToolbarButtons = [
+      idleBtnQuickMenu,
+      idleBtnEmoji,
+      idleBtnLayoutPicker,
+      idleBtnVoice,
+      idleBtnCharset,
+      idleBtnDismiss,
+    ]
+    for btn in idleToolbarButtons {
+      idleToolbarContainer.addSubview(btn)
+    }
   }
 
   private func setupComposingHeader() {
@@ -2221,6 +2525,31 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     didBuildExpanded = true
     pinDeckSubview(expandedRootView)
     buildExpandedDeck()
+    applyExpandedThemeProperties()
+  }
+
+  private func ensureQuickMenuDeckBuilt() {
+    guard !didBuildQuickMenu else { return }
+    didBuildQuickMenu = true
+    pinDeckSubview(quickMenuRootView)
+    buildQuickMenuDeck()
+    applyQuickMenuThemeProperties()
+  }
+
+  private func ensureLayoutPickerDeckBuilt() {
+    guard !didBuildLayoutPicker else { return }
+    didBuildLayoutPicker = true
+    pinDeckSubview(layoutPickerRootView)
+    buildLayoutPickerDeck()
+    applyLayoutPickerThemeProperties()
+  }
+
+  private func ensureVoiceDeckBuilt() {
+    guard !didBuildVoice else { return }
+    didBuildVoice = true
+    pinDeckSubview(voiceRootView)
+    buildVoiceDeck()
+    applyVoiceThemeProperties()
   }
 
   // MARK: - 26-Key QWERTY Deck
@@ -3390,21 +3719,305 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     }
   }
 
-  // MARK: - Virtualized Expanded Candidate Grid
+  // MARK: - Quick Settings Menu (`卓` Icon)
+
+  private func buildQuickMenuDeck() {
+    let grid = UIStackView()
+    grid.axis = .vertical
+    grid.spacing = 8
+    grid.distribution = .fillEqually
+    grid.translatesAutoresizingMaskIntoConstraints = false
+    quickMenuRootView.addSubview(grid)
+
+    let row1 = UIStackView()
+    row1.axis = .horizontal
+    row1.spacing = 8
+    row1.distribution = .fillEqually
+
+    let punctCard = registerKey(title: "中文标点", fontSize: 15, fontWeight: .medium, style: .primary) { [weak self] in
+      self?.togglePunctuationMode()
+    }
+    quickMenuPunctCard = punctCard
+    row1.addArrangedSubview(punctCard)
+
+    let hapticsCard = registerKey(title: "按键震动: 开", fontSize: 15, fontWeight: .medium, style: .primary) { [weak self] in
+      guard let self else { return }
+      self.enableHaptics.toggle()
+      SharedKeyboardEngine.shared.enableHaptics = self.enableHaptics
+      self.syncQuickMenuCards()
+    }
+    quickMenuHapticsCard = hapticsCard
+    row1.addArrangedSubview(hapticsCard)
+
+    let popupCard = registerKey(title: "按键气泡: 开", fontSize: 15, fontWeight: .medium, style: .primary) { [weak self] in
+      guard let self else { return }
+      self.enableKeyPopup.toggle()
+      SharedKeyboardEngine.shared.enableKeyPopup = self.enableKeyPopup
+      self.syncQuickMenuCards()
+    }
+    quickMenuPopupCard = popupCard
+    row1.addArrangedSubview(popupCard)
+
+    let row2 = UIStackView()
+    row2.axis = .horizontal
+    row2.spacing = 8
+    row2.distribution = .fillEqually
+
+    row2.addArrangedSubview(
+      registerKey(title: "符号大全", fontSize: 15, fontWeight: .medium, style: .primary) { [weak self] in
+        self?.openDeckOverlay(.symbols)
+      }
+    )
+    row2.addArrangedSubview(
+      registerKey(title: "数字键盘", fontSize: 15, fontWeight: .medium, style: .primary) { [weak self] in
+        self?.openDeckOverlay(.numeric)
+      }
+    )
+    row2.addArrangedSubview(
+      registerKey(title: "手写输入", fontSize: 15, fontWeight: .medium, style: .primary) { [weak self] in
+        self?.setPrimaryLayout(.handwriting)
+      }
+    )
+
+    grid.addArrangedSubview(row1)
+    grid.addArrangedSubview(row2)
+
+    quickMenuBottomDivider.translatesAutoresizingMaskIntoConstraints = false
+    quickMenuRootView.addSubview(quickMenuBottomDivider)
+
+    quickMenuReturnButton.setTitle("返回", for: .normal)
+    quickMenuReturnButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+    quickMenuReturnButton.translatesAutoresizingMaskIntoConstraints = false
+    quickMenuReturnButton.addAction(UIAction { [weak self] _ in
+      self?.triggerKeyHaptic()
+      self?.openDeckOverlay(.none)
+    }, for: .touchUpInside)
+    quickMenuRootView.addSubview(quickMenuReturnButton)
+
+    NSLayoutConstraint.activate([
+      grid.topAnchor.constraint(equalTo: quickMenuRootView.topAnchor, constant: 12),
+      grid.leadingAnchor.constraint(equalTo: quickMenuRootView.leadingAnchor, constant: 6),
+      grid.trailingAnchor.constraint(equalTo: quickMenuRootView.trailingAnchor, constant: -6),
+      grid.bottomAnchor.constraint(equalTo: quickMenuBottomDivider.topAnchor, constant: -12),
+
+      quickMenuBottomDivider.leadingAnchor.constraint(equalTo: quickMenuRootView.leadingAnchor),
+      quickMenuBottomDivider.trailingAnchor.constraint(equalTo: quickMenuRootView.trailingAnchor),
+      quickMenuBottomDivider.bottomAnchor.constraint(equalTo: quickMenuReturnButton.topAnchor),
+      quickMenuBottomDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+      quickMenuReturnButton.leadingAnchor.constraint(equalTo: quickMenuRootView.leadingAnchor),
+      quickMenuReturnButton.trailingAnchor.constraint(equalTo: quickMenuRootView.trailingAnchor),
+      quickMenuReturnButton.bottomAnchor.constraint(equalTo: quickMenuRootView.bottomAnchor),
+      quickMenuReturnButton.heightAnchor.constraint(equalToConstant: 40),
+    ])
+    syncQuickMenuCards()
+  }
+
+  private func syncQuickMenuCards() {
+    guard didBuildQuickMenu else { return }
+    quickMenuPunctCard?.setTitle(isChinesePunct ? "中文标点" : "英文标点", for: .normal)
+    quickMenuPunctCard?.keyStyle = isChinesePunct ? .accent : .primary
+    quickMenuHapticsCard?.setTitle(enableHaptics ? "按键震动: 开" : "按键震动: 关", for: .normal)
+    quickMenuHapticsCard?.keyStyle = enableHaptics ? .primary : .action
+    quickMenuPopupCard?.setTitle(enableKeyPopup ? "按键气泡: 开" : "按键气泡: 关", for: .normal)
+    quickMenuPopupCard?.keyStyle = enableKeyPopup ? .primary : .action
+  }
+
+  private func applyQuickMenuThemeProperties() {
+    quickMenuBottomDivider.backgroundColor = palette.separator
+    quickMenuReturnButton.setTitleColor(palette.textPrimary, for: .normal)
+    quickMenuReturnButton.backgroundColor = kHitSurfaceTint
+    syncQuickMenuCards()
+  }
+
+  // MARK: - Input Mode Layout Picker (`⌨` Icon)
+
+  private func buildLayoutPickerDeck() {
+    let row = UIStackView()
+    row.axis = .horizontal
+    row.spacing = 10
+    row.distribution = .fillEqually
+    row.translatesAutoresizingMaskIntoConstraints = false
+    layoutPickerRootView.addSubview(row)
+
+    let t9Card = registerKey(title: "拼音九键", fontSize: 16, fontWeight: .semibold, style: .primary) { [weak self] in
+      self?.setPrimaryLayout(.t9)
+    }
+    layoutCardT9 = t9Card
+    row.addArrangedSubview(t9Card)
+
+    let qwertyCard = registerKey(title: "拼音全键", fontSize: 16, fontWeight: .semibold, style: .primary) { [weak self] in
+      self?.setPrimaryLayout(.qwerty)
+    }
+    layoutCardQwerty = qwertyCard
+    row.addArrangedSubview(qwertyCard)
+
+    let hwCard = registerKey(title: "手写输入", fontSize: 16, fontWeight: .semibold, style: .primary) { [weak self] in
+      self?.setPrimaryLayout(.handwriting)
+    }
+    layoutCardHandwriting = hwCard
+    row.addArrangedSubview(hwCard)
+
+    layoutPickerBottomDivider.translatesAutoresizingMaskIntoConstraints = false
+    layoutPickerRootView.addSubview(layoutPickerBottomDivider)
+
+    layoutPickerReturnButton.setTitle("返回", for: .normal)
+    layoutPickerReturnButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+    layoutPickerReturnButton.translatesAutoresizingMaskIntoConstraints = false
+    layoutPickerReturnButton.addAction(UIAction { [weak self] _ in
+      self?.triggerKeyHaptic()
+      self?.openDeckOverlay(.none)
+    }, for: .touchUpInside)
+    layoutPickerRootView.addSubview(layoutPickerReturnButton)
+
+    NSLayoutConstraint.activate([
+      row.topAnchor.constraint(equalTo: layoutPickerRootView.topAnchor, constant: 22),
+      row.leadingAnchor.constraint(equalTo: layoutPickerRootView.leadingAnchor, constant: 8),
+      row.trailingAnchor.constraint(equalTo: layoutPickerRootView.trailingAnchor, constant: -8),
+      row.heightAnchor.constraint(equalToConstant: 96),
+
+      layoutPickerBottomDivider.leadingAnchor.constraint(equalTo: layoutPickerRootView.leadingAnchor),
+      layoutPickerBottomDivider.trailingAnchor.constraint(equalTo: layoutPickerRootView.trailingAnchor),
+      layoutPickerBottomDivider.bottomAnchor.constraint(equalTo: layoutPickerReturnButton.topAnchor),
+      layoutPickerBottomDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+      layoutPickerReturnButton.leadingAnchor.constraint(equalTo: layoutPickerRootView.leadingAnchor),
+      layoutPickerReturnButton.trailingAnchor.constraint(equalTo: layoutPickerRootView.trailingAnchor),
+      layoutPickerReturnButton.bottomAnchor.constraint(equalTo: layoutPickerRootView.bottomAnchor),
+      layoutPickerReturnButton.heightAnchor.constraint(equalToConstant: 40),
+    ])
+    syncLayoutPickerCards()
+  }
+
+  private func syncLayoutPickerCards() {
+    guard didBuildLayoutPicker else { return }
+    layoutCardT9?.keyStyle = (primaryLayout == .t9) ? .accent : .primary
+    layoutCardQwerty?.keyStyle = (primaryLayout == .qwerty) ? .accent : .primary
+    layoutCardHandwriting?.keyStyle = (primaryLayout == .handwriting) ? .accent : .primary
+  }
+
+  private func applyLayoutPickerThemeProperties() {
+    layoutPickerBottomDivider.backgroundColor = palette.separator
+    layoutPickerReturnButton.setTitleColor(palette.textPrimary, for: .normal)
+    layoutPickerReturnButton.backgroundColor = kHitSurfaceTint
+    syncLayoutPickerCards()
+  }
+
+  // MARK: - Voice Input Guidance Panel (`🎤` Icon)
+
+  private func buildVoiceDeck() {
+    voiceMicBadge.layer.cornerRadius = 28
+    voiceMicBadge.translatesAutoresizingMaskIntoConstraints = false
+    voiceRootView.addSubview(voiceMicBadge)
+
+    let micCfg = UIImage.SymbolConfiguration(pointSize: 26, weight: .medium)
+    voiceMicIcon.image = UIImage(systemName: "mic.fill", withConfiguration: micCfg)
+    voiceMicIcon.contentMode = .scaleAspectFit
+    voiceMicIcon.translatesAutoresizingMaskIntoConstraints = false
+    voiceMicBadge.addSubview(voiceMicIcon)
+
+    voiceTitleLabel.text = "语音输入 · 零权限隐私模式"
+    voiceTitleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+    voiceTitleLabel.textAlignment = .center
+    voiceTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+    voiceRootView.addSubview(voiceTitleLabel)
+
+    voiceHintLabel.text = "iOS 零权限键盘无法直接调用麦克风，请轻点右下角系统听写麦克风使用离线语音输入"
+    voiceHintLabel.font = .systemFont(ofSize: 12.5, weight: .regular)
+    voiceHintLabel.textAlignment = .center
+    voiceHintLabel.numberOfLines = 2
+    voiceHintLabel.translatesAutoresizingMaskIntoConstraints = false
+    voiceRootView.addSubview(voiceHintLabel)
+
+    let hwBtn = registerKey(title: "改用手写输入", fontSize: 14, fontWeight: .medium, style: .action) { [weak self] in
+      self?.setPrimaryLayout(.handwriting)
+    }
+    voiceHandwritingButton = hwBtn
+    voiceRootView.addSubview(hwBtn)
+
+    voiceBottomDivider.translatesAutoresizingMaskIntoConstraints = false
+    voiceRootView.addSubview(voiceBottomDivider)
+
+    voiceReturnButton.setTitle("返回键盘", for: .normal)
+    voiceReturnButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+    voiceReturnButton.translatesAutoresizingMaskIntoConstraints = false
+    voiceReturnButton.addAction(UIAction { [weak self] _ in
+      self?.triggerKeyHaptic()
+      self?.openDeckOverlay(.none)
+    }, for: .touchUpInside)
+    voiceRootView.addSubview(voiceReturnButton)
+
+    NSLayoutConstraint.activate([
+      voiceMicBadge.topAnchor.constraint(equalTo: voiceRootView.topAnchor, constant: 14),
+      voiceMicBadge.centerXAnchor.constraint(equalTo: voiceRootView.centerXAnchor),
+      voiceMicBadge.widthAnchor.constraint(equalToConstant: 56),
+      voiceMicBadge.heightAnchor.constraint(equalToConstant: 56),
+
+      voiceMicIcon.centerXAnchor.constraint(equalTo: voiceMicBadge.centerXAnchor),
+      voiceMicIcon.centerYAnchor.constraint(equalTo: voiceMicBadge.centerYAnchor),
+
+      voiceTitleLabel.topAnchor.constraint(equalTo: voiceMicBadge.bottomAnchor, constant: 8),
+      voiceTitleLabel.leadingAnchor.constraint(equalTo: voiceRootView.leadingAnchor, constant: 16),
+      voiceTitleLabel.trailingAnchor.constraint(equalTo: voiceRootView.trailingAnchor, constant: -16),
+
+      voiceHintLabel.topAnchor.constraint(equalTo: voiceTitleLabel.bottomAnchor, constant: 4),
+      voiceHintLabel.leadingAnchor.constraint(equalTo: voiceRootView.leadingAnchor, constant: 20),
+      voiceHintLabel.trailingAnchor.constraint(equalTo: voiceRootView.trailingAnchor, constant: -20),
+
+      hwBtn.topAnchor.constraint(equalTo: voiceHintLabel.bottomAnchor, constant: 10),
+      hwBtn.centerXAnchor.constraint(equalTo: voiceRootView.centerXAnchor),
+      hwBtn.widthAnchor.constraint(equalToConstant: 132),
+      hwBtn.heightAnchor.constraint(equalToConstant: 32),
+
+      voiceBottomDivider.leadingAnchor.constraint(equalTo: voiceRootView.leadingAnchor),
+      voiceBottomDivider.trailingAnchor.constraint(equalTo: voiceRootView.trailingAnchor),
+      voiceBottomDivider.bottomAnchor.constraint(equalTo: voiceReturnButton.topAnchor),
+      voiceBottomDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+      voiceReturnButton.leadingAnchor.constraint(equalTo: voiceRootView.leadingAnchor),
+      voiceReturnButton.trailingAnchor.constraint(equalTo: voiceRootView.trailingAnchor),
+      voiceReturnButton.bottomAnchor.constraint(equalTo: voiceRootView.bottomAnchor),
+      voiceReturnButton.heightAnchor.constraint(equalToConstant: 40),
+    ])
+  }
+
+  private func applyVoiceThemeProperties() {
+    voiceMicBadge.backgroundColor = palette.accent.withAlphaComponent(0.16)
+    voiceMicIcon.tintColor = palette.candidateHighlight
+    voiceTitleLabel.textColor = palette.textPrimary
+    voiceHintLabel.textColor = palette.textSecondary
+    voiceBottomDivider.backgroundColor = palette.separator
+    voiceReturnButton.setTitleColor(palette.textPrimary, for: .normal)
+    voiceReturnButton.backgroundColor = kHitSurfaceTint
+  }
+
+  // MARK: - Virtualized 3-Column Sogou-Style Expanded Candidate Grid
 
   private func buildExpandedDeck() {
     expandedRootView.backgroundColor = kHitSurfaceTint
 
-    expandedFilterBar.backgroundColor = kHitSurfaceTint
-    expandedFilterBar.translatesAutoresizingMaskIntoConstraints = false
-    let filterH = expandedFilterBar.heightAnchor.constraint(equalToConstant: 36)
-    filterH.isActive = true
-    expandedFilterHeightConstraint = filterH
-    expandedRootView.addSubview(expandedFilterBar)
+    // Left column: T9 syllable selector rail (shown only when composing in T9 mode)
+    expandedRailContainer.clipsToBounds = true
+    expandedRailContainer.translatesAutoresizingMaskIntoConstraints = false
+    let railW = expandedRailContainer.widthAnchor.constraint(equalToConstant: 0)
+    railW.isActive = true
+    expandedRailWidthConstraint = railW
+    expandedRootView.addSubview(expandedRailContainer)
 
-    expandedFilterBar.addSubview(expandedAllFilterButton)
-    expandedFilterBar.addSubview(expandedSingleFilterButton)
+    expandedRailScroll.showsVerticalScrollIndicator = false
+    expandedRailScroll.alwaysBounceVertical = true
+    expandedRailScroll.snapContainer = expandedRailContent
+    expandedRailScroll.snapLeadingEdge = true
+    expandedRailScroll.translatesAutoresizingMaskIntoConstraints = false
+    expandedRailContainer.addSubview(expandedRailScroll)
 
+    expandedRailContent.backgroundColor = kHitSurfaceTint
+    expandedRailScroll.addSubview(expandedRailContent)
+
+    expandedLeftDivider.translatesAutoresizingMaskIntoConstraints = false
+    expandedRootView.addSubview(expandedLeftDivider)
+
+    // Center column: flat hairline-bordered 4-column candidate grid
     expandedScroll.showsVerticalScrollIndicator = true
     expandedScroll.alwaysBounceVertical = true
     expandedScroll.backgroundColor = kHitSurfaceTint
@@ -3415,20 +4028,123 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     expandedContentView.backgroundColor = kHitSurfaceTint
     expandedScroll.addSubview(expandedContentView)
 
-    NSLayoutConstraint.activate([
-      expandedFilterBar.topAnchor.constraint(equalTo: expandedRootView.topAnchor),
-      expandedFilterBar.leadingAnchor.constraint(equalTo: expandedRootView.leadingAnchor),
-      expandedFilterBar.trailingAnchor.constraint(equalTo: expandedRootView.trailingAnchor),
+    // Right column: 4 stacked action rows (`返回`, `⌫`, `重输`, diagonal `全部/单字`)
+    expandedRightDivider.translatesAutoresizingMaskIntoConstraints = false
+    expandedRootView.addSubview(expandedRightDivider)
 
-      expandedScroll.topAnchor.constraint(equalTo: expandedFilterBar.bottomAnchor),
-      expandedScroll.leadingAnchor.constraint(equalTo: expandedRootView.leadingAnchor),
-      expandedScroll.trailingAnchor.constraint(equalTo: expandedRootView.trailingAnchor),
+    expandedRightColumn.clipsToBounds = true
+    expandedRightColumn.translatesAutoresizingMaskIntoConstraints = false
+    expandedRootView.addSubview(expandedRightColumn)
+
+    expandedRightStack.axis = .vertical
+    expandedRightStack.spacing = 0
+    expandedRightStack.distribution = .fillEqually
+    expandedRightStack.translatesAutoresizingMaskIntoConstraints = false
+    expandedRightColumn.addSubview(expandedRightStack)
+
+    expandedReturnButton.setTitle("返回", for: .normal)
+    expandedReturnButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .regular)
+    expandedReturnButton.addAction(UIAction { [weak self] _ in
+      self?.triggerKeyHaptic()
+      self?.openDeckOverlay(.none)
+    }, for: .touchUpInside)
+
+    let bsCfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
+    expandedBackspaceButton.setImage(UIImage(systemName: "delete.left", withConfiguration: bsCfg), for: .normal)
+    expandedBackspaceButton.addAction(UIAction { [weak self] _ in
+      self?.triggerKeyHaptic()
+      if self?.isHandwritingCandidatesActive == true || self?.isAssociativeCandidatesActive == true {
+        self?.handleHandwritingBackspaceTap()
+      } else {
+        self?.handleMobileKey(1)
+      }
+    }, for: .touchUpInside)
+    attachBackspaceRepeat(to: expandedBackspaceButton)
+
+    expandedResetButton.setTitle("重输", for: .normal)
+    expandedResetButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .regular)
+    expandedResetButton.addAction(UIAction { [weak self] _ in
+      self?.triggerKeyHaptic()
+      if self?.isHandwritingCandidatesActive == true || self?.isAssociativeCandidatesActive == true {
+        self?.handleHandwritingClearOrPunctTap()
+      } else {
+        self?.handleMobileKey(4)
+      }
+    }, for: .touchUpInside)
+
+    expandedRightDividers.removeAll()
+    let rightSlots: [UIView] = [
+      expandedReturnButton,
+      expandedBackspaceButton,
+      expandedResetButton,
+      expandedFilterToggleButton,
+    ]
+    for (idx, slot) in rightSlots.enumerated() {
+      let wrapper = UIView()
+      wrapper.translatesAutoresizingMaskIntoConstraints = false
+      slot.translatesAutoresizingMaskIntoConstraints = false
+      wrapper.addSubview(slot)
+      NSLayoutConstraint.activate([
+        slot.topAnchor.constraint(equalTo: wrapper.topAnchor),
+        slot.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+        slot.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+        slot.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+      ])
+      if idx > 0 && idx < 3 {
+        let div = UIView()
+        div.isUserInteractionEnabled = false
+        div.translatesAutoresizingMaskIntoConstraints = false
+        wrapper.addSubview(div)
+        NSLayoutConstraint.activate([
+          div.topAnchor.constraint(equalTo: wrapper.topAnchor),
+          div.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+          div.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+          div.heightAnchor.constraint(equalToConstant: 0.5),
+        ])
+        expandedRightDividers.append(div)
+      }
+      expandedRightStack.addArrangedSubview(wrapper)
+    }
+
+    NSLayoutConstraint.activate([
+      expandedRailContainer.topAnchor.constraint(equalTo: expandedRootView.topAnchor),
+      expandedRailContainer.bottomAnchor.constraint(equalTo: expandedRootView.bottomAnchor),
+      expandedRailContainer.leadingAnchor.constraint(equalTo: expandedRootView.leadingAnchor),
+
+      expandedRailScroll.topAnchor.constraint(equalTo: expandedRailContainer.topAnchor),
+      expandedRailScroll.bottomAnchor.constraint(equalTo: expandedRailContainer.bottomAnchor),
+      expandedRailScroll.leadingAnchor.constraint(equalTo: expandedRailContainer.leadingAnchor),
+      expandedRailScroll.trailingAnchor.constraint(equalTo: expandedRailContainer.trailingAnchor),
+
+      expandedLeftDivider.topAnchor.constraint(equalTo: expandedRootView.topAnchor),
+      expandedLeftDivider.bottomAnchor.constraint(equalTo: expandedRootView.bottomAnchor),
+      expandedLeftDivider.leadingAnchor.constraint(equalTo: expandedRailContainer.trailingAnchor),
+      expandedLeftDivider.widthAnchor.constraint(equalToConstant: 0.5),
+
+      expandedScroll.topAnchor.constraint(equalTo: expandedRootView.topAnchor),
       expandedScroll.bottomAnchor.constraint(equalTo: expandedRootView.bottomAnchor),
+      expandedScroll.leadingAnchor.constraint(equalTo: expandedLeftDivider.trailingAnchor),
+      expandedScroll.trailingAnchor.constraint(equalTo: expandedRightDivider.leadingAnchor),
+
+      expandedRightDivider.topAnchor.constraint(equalTo: expandedRootView.topAnchor),
+      expandedRightDivider.bottomAnchor.constraint(equalTo: expandedRootView.bottomAnchor),
+      expandedRightDivider.trailingAnchor.constraint(equalTo: expandedRightColumn.leadingAnchor),
+      expandedRightDivider.widthAnchor.constraint(equalToConstant: 0.5),
+
+      expandedRightColumn.topAnchor.constraint(equalTo: expandedRootView.topAnchor),
+      expandedRightColumn.bottomAnchor.constraint(equalTo: expandedRootView.bottomAnchor),
+      expandedRightColumn.trailingAnchor.constraint(equalTo: expandedRootView.trailingAnchor),
+      expandedRightColumn.widthAnchor.constraint(equalToConstant: 66),
+
+      expandedRightStack.topAnchor.constraint(equalTo: expandedRightColumn.topAnchor),
+      expandedRightStack.bottomAnchor.constraint(equalTo: expandedRightColumn.bottomAnchor),
+      expandedRightStack.leadingAnchor.constraint(equalTo: expandedRightColumn.leadingAnchor),
+      expandedRightStack.trailingAnchor.constraint(equalTo: expandedRightColumn.trailingAnchor),
     ])
 
-    // Pre-allocate ~35 pooled cell buttons
-    expandedPool.reserveCapacity(35)
-    for _ in 0..<35 {
+    // Pre-allocate ~36 pooled hairline candidate cells
+    expandedPool.reserveCapacity(36)
+    for _ in 0..<32 {
       let btn = createPooledExpandedButton()
       btn.isHidden = true
       expandedPool.append(btn)
@@ -3436,21 +4152,14 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     }
   }
 
-  private func createPooledExpandedButton() -> ThemedKeyButton {
-    var btnRef: ThemedKeyButton?
-    let btn = ThemedKeyButton(
-      title: "",
-      fontSize: 16,
-      fontWeight: .regular,
-      style: .primary,
-      translatesAutoresizing: true
-    ) { [weak self] in
-      guard let self, let sess = self.sessionPtr, let b = btnRef else { return }
-      let globalIdx = b.candidateGlobalIndex
+  private func createPooledExpandedButton() -> ExpandedCandidateCellButton {
+    let btn = ExpandedCandidateCellButton { [weak self] globalIdx in
+      guard let self, let sess = self.sessionPtr else { return }
       self.triggerKeyHaptic()
       if self.isHandwritingCandidatesActive || self.isAssociativeCandidatesActive {
         self.deckOverlay = .none
         self.expandedSingleCharOnly = false
+        self.updateKeyboardHeight()
         self.commitHandwritingCandidate(at: UInt32(globalIdx))
         return
       }
@@ -3458,11 +4167,10 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
       if zhuo_session_select_candidate_at(sess, UInt32(globalIdx), &res) {
         self.deckOverlay = .none
         self.expandedSingleCharOnly = false
+        self.updateKeyboardHeight()
         self.applyResult(res)
       }
     }
-    btnRef = btn
-    btn.maxTapDrift = 10
     btn.apply(palette: palette)
     let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleCandidateLongPress(_:)))
     lp.minimumPressDuration = 0.45
@@ -3470,33 +4178,33 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     return btn
   }
 
-  private func layoutExpandedFilterButtons() {
-    guard didBuildExpanded, !expandedFilterBar.isHidden else { return }
-    let w = expandedFilterBar.bounds.width > 0 ? expandedFilterBar.bounds.width : (expandedRootView.bounds.width > 0 ? expandedRootView.bounds.width : 360)
-    let pad: CGFloat = 2
-    let gap: CGFloat = 6
-    let btnW = max(60, (w - pad * 2 - gap) * 0.5)
-    expandedAllFilterButton.frame = CGRect(x: pad, y: 2, width: btnW, height: 32)
-    expandedSingleFilterButton.frame = CGRect(x: pad + btnW + gap, y: 2, width: btnW, height: 32)
+  private func applyExpandedThemeProperties() {
+    guard didBuildExpanded else { return }
+    expandedRailContainer.backgroundColor = palette.railBackground
+    expandedLeftDivider.backgroundColor = palette.separator
+    expandedRightDivider.backgroundColor = palette.separator
+    expandedRightColumn.backgroundColor = palette.railBackground
+    expandedReturnButton.setTitleColor(palette.textPrimary, for: .normal)
+    expandedReturnButton.backgroundColor = palette.railBackground
+    expandedBackspaceButton.tintColor = palette.textPrimary
+    expandedBackspaceButton.backgroundColor = palette.railBackground
+    expandedResetButton.setTitleColor(palette.textPrimary, for: .normal)
+    expandedResetButton.backgroundColor = palette.railBackground
+    for div in expandedRightDividers {
+      div.backgroundColor = palette.separator
+    }
+    expandedFilterToggleButton.apply(palette: palette)
+    renderExpandedT9Rail()
+    updateExpandedVisibleCells(forceReconfigure: true)
   }
 
   private func applyExpandedFilterSelection() {
     expandedDisplayItems = (expandedSingleCharOnly && !expandedSingleItems.isEmpty) ? expandedSingleItems : expandedAllItems
-    expandedCols = (expandedSingleCharOnly || expandedAllItems.allSatisfy { $0.text.count == 1 }) ? 5 : 4
+    expandedCols = 4
     expandedScroll.setContentOffset(.zero, animated: false)
-    updateExpandedFilterButtonsAppearance()
+    expandedFilterToggleButton.isSingleCharOnly = expandedSingleCharOnly
+    expandedFilterToggleButton.apply(palette: palette)
     updateExpandedVisibleCells(forceReconfigure: true)
-  }
-
-  private func updateExpandedFilterButtonsAppearance() {
-    let allActive = !expandedSingleCharOnly
-    expandedAllFilterButton.keyStyle = allActive ? .accent : .action
-    expandedAllFilterButton.apply(palette: palette)
-    expandedAllFilterButton.titleLabel?.font = .systemFont(ofSize: 13, weight: allActive ? .semibold : .regular)
-
-    expandedSingleFilterButton.keyStyle = allActive ? .action : .accent
-    expandedSingleFilterButton.apply(palette: palette)
-    expandedSingleFilterButton.titleLabel?.font = .systemFont(ofSize: 13, weight: allActive ? .regular : .semibold)
   }
 
   // MARK: - Theme
@@ -3529,7 +4237,6 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     view.backgroundColor = kHitSurfaceTint
     headerContainer.backgroundColor = kHitSurfaceTint
     idleToolbarContainer.backgroundColor = kHitSurfaceTint
-    idleDismissButton.tintColor = palette.textSecondary
     preeditContainer.backgroundColor = kHitSurfaceTint
     topBarContainer.backgroundColor = kHitSurfaceTint
     rightBarButton.backgroundColor = kHitSurfaceTint
@@ -3563,16 +4270,27 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     if didBuildEmoji {
       applyEmojiThemeProperties()
     }
+    if didBuildQuickMenu {
+      applyQuickMenuThemeProperties()
+    }
+    if didBuildLayoutPicker {
+      applyLayoutPickerThemeProperties()
+    }
+    if didBuildVoice {
+      applyVoiceThemeProperties()
+    }
     if didBuildExpanded {
-      updateExpandedFilterButtonsAppearance()
-      updateExpandedVisibleCells(forceReconfigure: true)
+      applyExpandedThemeProperties()
     }
 
     updateShiftButtonAppearance()
     updateRightBarButtonIcon()
+    syncDynamicKeyLabels()
     candidateStrip.setTheme(palette: palette, isDark: dark)
     idleLayoutDirty = true
-    refreshHeaderIdle()
+    if !isComposing && !isHandwritingCandidatesActive && !isAssociativeCandidatesActive {
+      refreshHeaderIdle()
+    }
   }
 
   private func applyHandwritingThemeProperties() {
@@ -3648,6 +4366,14 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
       ensureEmojiDeckBuilt()
       updateEmojiTabAppearance()
       renderEmojiGrid()
+    } else if overlay == .quickMenu {
+      ensureQuickMenuDeckBuilt()
+      syncQuickMenuCards()
+    } else if overlay == .layoutPicker {
+      ensureLayoutPickerDeckBuilt()
+      syncLayoutPickerCards()
+    } else if overlay == .voice {
+      ensureVoiceDeckBuilt()
     } else if overlay == .expanded {
       ensureExpandedDeckBuilt()
       expandedSingleCharOnly = false
@@ -3655,9 +4381,13 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     } else {
       expandedSingleCharOnly = false
     }
+    updateKeyboardHeight()
     syncDeckVisibility()
     updateRightBarButtonIcon()
-    if !isComposing && !isHandwritingCandidatesActive && !isAssociativeCandidatesActive {
+    if isComposing || isHandwritingCandidatesActive || isAssociativeCandidatesActive {
+      topBarContainer.isHidden = (deckOverlay == .expanded)
+      preeditSeparator.isHidden = (deckOverlay == .expanded)
+    } else {
       refreshHeaderIdle()
     }
   }
@@ -3680,6 +4410,15 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     }
     if didBuildEmoji {
       emojiRootView.isHidden = deckOverlay != .emoji
+    }
+    if didBuildQuickMenu {
+      quickMenuRootView.isHidden = deckOverlay != .quickMenu
+    }
+    if didBuildLayoutPicker {
+      layoutPickerRootView.isHidden = deckOverlay != .layoutPicker
+    }
+    if didBuildVoice {
+      voiceRootView.isHidden = deckOverlay != .voice
     }
     if didBuildExpanded {
       expandedRootView.isHidden = deckOverlay != .expanded
@@ -3716,6 +4455,24 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     }
   }
 
+  private func applyLangButtonTitle(_ button: UIButton?) {
+    guard let button else { return }
+    let primaryFont = UIFont.systemFont(ofSize: 15, weight: .semibold)
+    let secondaryFont = UIFont.systemFont(ofSize: 11, weight: .regular)
+    let activeColor = palette.textPrimary
+    let mutedColor = palette.textSecondary
+    let attr = NSMutableAttributedString()
+    if isChineseMode {
+      attr.append(NSAttributedString(string: "中", attributes: [.font: primaryFont, .foregroundColor: activeColor]))
+      attr.append(NSAttributedString(string: "/英", attributes: [.font: secondaryFont, .foregroundColor: mutedColor]))
+    } else {
+      attr.append(NSAttributedString(string: "英", attributes: [.font: primaryFont, .foregroundColor: activeColor]))
+      attr.append(NSAttributedString(string: "/中", attributes: [.font: secondaryFont, .foregroundColor: mutedColor]))
+    }
+    button.setTitle(nil, for: .normal)
+    button.setAttributedTitle(attr, for: .normal)
+  }
+
   private func syncDynamicKeyLabels() {
     let retTitle = resolvedReturnKeyTitle()
     let hasHwPending = isHandwritingCandidatesActive
@@ -3724,11 +4481,11 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
       setButtonTitleIfNeeded(t9ConfirmButton, isComposing ? "确定" : retTitle)
       setButtonTitleIfNeeded(t9ClearOrPunctButton, isComposing ? "重输" : "。")
       setButtonTitleIfNeeded(t9SpaceButton, isComposing ? "选词" : "空格")
-      setButtonTitleIfNeeded(t9LangButton, isChineseMode ? "中/英" : "英/中")
+      applyLangButtonTitle(t9LangButton)
     }
     if didBuildQwerty {
       setButtonTitleIfNeeded(qwertyConfirmButton, isComposing ? "确定" : retTitle)
-      setButtonTitleIfNeeded(qwertyLangButton, isChineseMode ? "中/英" : "英/中")
+      applyLangButtonTitle(qwertyLangButton)
     }
     if didBuildNumeric {
       setButtonTitleIfNeeded(numericConfirmButton, retTitle)
@@ -3769,81 +4526,42 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     preeditContainer.isHidden = true
     topBarContainer.isHidden = true
 
-    idlePillT9.isHidden = (primaryLayout == .t9)
-    idlePillQwerty.isHidden = (primaryLayout == .qwerty)
-    idlePillHandwriting.isHidden = (primaryLayout == .handwriting)
-
-    let langTitle = isChineseMode ? "中" : "英"
-    if idlePillLang.title(for: .normal) != langTitle {
-      idlePillLang.setTitle(langTitle, for: .normal)
-    }
     let charsetTitle = isTraditional ? "繁" : "简"
-    if idlePillCharset.title(for: .normal) != charsetTitle {
-      idlePillCharset.setTitle(charsetTitle, for: .normal)
+    if idleBtnCharset.title(for: .normal) != charsetTitle {
+      idleBtnCharset.setTitle(charsetTitle, for: .normal)
     }
 
-    styleIdlePill(idlePillT9, highlighted: false)
-    styleIdlePill(idlePillQwerty, highlighted: false)
-    styleIdlePill(idlePillHandwriting, highlighted: false)
-    styleIdlePill(idlePillLang, highlighted: isChineseMode)
-    styleIdlePill(idlePillCharset, highlighted: isTraditional)
-    styleIdlePill(idlePillSymbols, highlighted: deckOverlay == .symbols)
-    styleIdlePill(idlePillEmoji, highlighted: deckOverlay == .emoji)
+    idleBtnQuickMenu.apply(palette: palette, active: deckOverlay == .quickMenu)
+    idleBtnEmoji.apply(palette: palette, active: deckOverlay == .emoji)
+    idleBtnLayoutPicker.apply(palette: palette, active: deckOverlay == .layoutPicker)
+    idleBtnVoice.apply(palette: palette, active: deckOverlay == .voice)
+    idleBtnCharset.apply(palette: palette, active: isTraditional)
+    idleBtnDismiss.apply(palette: palette, active: false)
 
     idleLayoutDirty = true
     layoutIdleToolbarIfNeeded()
   }
 
-  private func styleIdlePill(_ btn: UIButton, highlighted: Bool) {
-    let fg = highlighted ? palette.candidateHighlight : palette.textPrimary
-    btn.tintColor = fg
-    btn.setTitleColor(fg, for: .normal)
-    btn.backgroundColor = palette.actionKeyBackground
-    if let lbl = btn.titleLabel {
-      let targetWeight: UIFont.Weight = highlighted ? .semibold : .medium
-      lbl.font = .systemFont(ofSize: 13, weight: targetWeight)
-    }
-  }
-
   private func layoutIdleToolbarIfNeeded() {
-    let scrollW = idleToolbarScroll.bounds.width
-    let scrollH = idleToolbarScroll.bounds.height
-    guard scrollW > 0, scrollH > 0 else { return }
-    guard idleLayoutDirty || abs(idleToolbarContent.bounds.height - scrollH) > 0.5 else { return }
-    idleLayoutDirty = false
-
-    let pills = [
-      idlePillT9,
-      idlePillQwerty,
-      idlePillHandwriting,
-      idlePillLang,
-      idlePillCharset,
-      idlePillSymbols,
-      idlePillEmoji,
-    ]
-    let pillH: CGFloat = min(32, max(26, scrollH - 10))
-    let y = floor((scrollH - pillH) * 0.5)
-    var x: CGFloat = 14
-    for btn in pills where !btn.isHidden {
-      let w: CGFloat
-      if btn === idlePillEmoji {
-        w = 36
-      } else {
-        let title = btn.title(for: .normal) ?? ""
-        let textW = (title as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 13, weight: .semibold)]).width
-        w = max(32, ceil(textW) + 20)
-      }
-      btn.frame = CGRect(x: x, y: y, width: w, height: pillH)
-      x += w + 8
+    let w = idleToolbarContainer.bounds.width
+    let h = idleToolbarContainer.bounds.height
+    guard w > 0, h > 0, !idleToolbarButtons.isEmpty else { return }
+    let count = CGFloat(idleToolbarButtons.count)
+    let btnSize: CGFloat = min(38, max(30, h - 14))
+    let y = floor((h - btnSize) * 0.5)
+    let sidePad: CGFloat = 12
+    let usableW = max(btnSize * count, w - sidePad * 2)
+    let step = usableW / count
+    for (idx, btn) in idleToolbarButtons.enumerated() {
+      let cx = sidePad + step * (CGFloat(idx) + 0.5)
+      btn.frame = CGRect(x: floor(cx - btnSize * 0.5), y: y, width: btnSize, height: btnSize)
     }
-    let totalW = max(scrollW, x)
-    idleToolbarContent.frame = CGRect(x: 0, y: 0, width: totalW, height: scrollH)
-    idleToolbarScroll.contentSize = CGSize(width: totalW, height: scrollH)
+    idleLayoutDirty = false
   }
 
   private func renderCandidates(_ res: ZhuoKeyResult) {
     idleToolbarContainer.isHidden = true
-    topBarContainer.isHidden = false
+    topBarContainer.isHidden = (deckOverlay == .expanded)
     let dark = lastAppliedDark ?? isDarkAppearance()
     candidateStrip.reload(session: sessionPtr, result: res, palette: palette, isDark: dark)
   }
@@ -3852,12 +4570,12 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     guard gesture.state == .began else { return }
     if let barBtn = gesture.view as? CandidateBarButton {
       suppressCandidate(at: barBtn.candidateIndex, barButton: barBtn, expandedButton: nil)
-    } else if let keyBtn = gesture.view as? ThemedKeyButton {
-      suppressCandidate(at: keyBtn.candidateGlobalIndex, barButton: nil, expandedButton: keyBtn)
+    } else if let cellBtn = gesture.view as? ExpandedCandidateCellButton {
+      suppressCandidate(at: cellBtn.candidateGlobalIndex, barButton: nil, expandedButton: cellBtn)
     }
   }
 
-  private func suppressCandidate(at idx: Int, barButton: CandidateBarButton?, expandedButton: ThemedKeyButton?) {
+  private func suppressCandidate(at idx: Int, barButton: CandidateBarButton?, expandedButton: ExpandedCandidateCellButton?) {
     guard let s = sessionPtr else { return }
     barButton?.didTriggerLongPress = true
     expandedButton?.didTriggerLongPress = true
@@ -3874,12 +4592,16 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
   private func renderExpandedCandidates() {
     guard didBuildExpanded else { return }
     expandedScroll.setContentOffset(.zero, animated: false)
+    renderExpandedT9Rail()
     guard let s = sessionPtr else { return }
     var count: UInt32 = 0
     guard let ptr = zhuo_session_peek_candidates(s, 0, 256, &count), count > 0 else {
       expandedAllItems.removeAll(keepingCapacity: true)
       expandedSingleItems.removeAll(keepingCapacity: true)
       expandedDisplayItems.removeAll(keepingCapacity: true)
+      expandedFilterToggleButton.isEnabled = false
+      expandedFilterToggleButton.isSingleCharOnly = false
+      expandedFilterToggleButton.apply(palette: palette)
       updateExpandedVisibleCells(forceReconfigure: true)
       return
     }
@@ -3896,31 +4618,87 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
       }
     }
 
-    let showFilterRow = !expandedSingleItems.isEmpty && expandedSingleItems.count < expandedAllItems.count
-    if !showFilterRow {
+    let canFilterSingle = !expandedSingleItems.isEmpty && expandedSingleItems.count < expandedAllItems.count
+    if !canFilterSingle {
       expandedSingleCharOnly = false
     }
-    expandedFilterBar.isHidden = !showFilterRow
-    expandedFilterHeightConstraint?.constant = showFilterRow ? 36 : 0
-    if showFilterRow {
-      expandedAllFilterButton.setTitle("全部 (\(expandedAllItems.count))", for: .normal)
-      expandedSingleFilterButton.setTitle("单字 (\(expandedSingleItems.count))", for: .normal)
-      layoutExpandedFilterButtons()
-    }
+    expandedFilterToggleButton.isEnabled = canFilterSingle
     applyExpandedFilterSelection()
+  }
+
+  private func renderExpandedT9Rail() {
+    guard didBuildExpanded else { return }
+    let showRail = isT9Mode && isComposing && !lastT9RailLabels.isEmpty
+    expandedRailWidthConstraint?.constant = showRail ? 56 : 0
+    expandedRailContainer.isHidden = !showRail
+    expandedLeftDivider.isHidden = !showRail
+    guard showRail else { return }
+
+    let items = lastT9RailLabels
+    while expandedRailButtons.count < items.count {
+      let btn = ScrollSafeButton(onTapPayload: { [weak self] payload in
+        guard let self, self.isComposing, let sess = self.sessionPtr else { return }
+        self.triggerKeyHaptic()
+        self.activeT9Syllable = (self.activeT9Syllable == payload) ? nil : payload
+        var res = ZhuoKeyResult()
+        payload.withCString { cSyl in
+          _ = zhuo_session_filter_t9_syllable(sess, cSyl, &res)
+        }
+        self.applyResult(res)
+      })
+      btn.backgroundColor = kHitSurfaceTint
+      expandedRailButtons.append(btn)
+      expandedRailContent.addSubview(btn)
+    }
+    let neededDividers = max(0, items.count - 1)
+    while expandedRailDividers.count < neededDividers {
+      let div = UIView()
+      expandedRailDividers.append(div)
+      expandedRailContent.addSubview(div)
+    }
+
+    for (idx, item) in items.enumerated() {
+      let btn = expandedRailButtons[idx]
+      let selected = (item == activeT9Syllable)
+      btn.payload = item
+      if btn.title(for: .normal) != item {
+        btn.setTitle(item, for: .normal)
+      }
+      btn.titleLabel?.font = .systemFont(ofSize: 15, weight: selected ? .semibold : .regular)
+      btn.setTitleColor(selected ? palette.candidateHighlight : palette.textPrimary, for: .normal)
+      btn.backgroundColor = selected ? palette.keyBackground : kHitSurfaceTint
+      btn.isHidden = false
+    }
+    for idx in items.count..<expandedRailButtons.count {
+      expandedRailButtons[idx].isHidden = true
+    }
+    for idx in 0..<neededDividers {
+      expandedRailDividers[idx].backgroundColor = palette.railDivider
+      expandedRailDividers[idx].isHidden = false
+    }
+    for idx in neededDividers..<expandedRailDividers.count {
+      expandedRailDividers[idx].isHidden = true
+    }
+
+    layoutRailContent(
+      scroll: expandedRailScroll,
+      content: expandedRailContent,
+      buttons: expandedRailButtons,
+      dividers: expandedRailDividers,
+      activeCount: items.count
+    )
   }
 
   private func updateExpandedVisibleCells(forceReconfigure: Bool = false) {
     guard didBuildExpanded else { return }
     let items = expandedDisplayItems
     let cols = expandedCols
-    let rowH: CGFloat = 40
-    let spacing: CGFloat = 6
-    let stepY = rowH + spacing
+    let rowH: CGFloat = isLandscapeLayout() ? 40 : 54
     let totalRows = (items.count + cols - 1) / cols
-    let viewW = expandedScroll.bounds.width > 0 ? expandedScroll.bounds.width : (expandedRootView.bounds.width > 0 ? expandedRootView.bounds.width : 360)
+    let fallbackW = max(180, (expandedRootView.bounds.width > 0 ? expandedRootView.bounds.width : 360) - 67 - (expandedRailContainer.isHidden ? 0 : 57))
+    let viewW = expandedScroll.bounds.width > 0 ? expandedScroll.bounds.width : fallbackW
     lastExpandedWidth = viewW
-    let contentH = totalRows > 0 ? 8 + CGFloat(totalRows) * rowH + CGFloat(totalRows - 1) * spacing : 0
+    let contentH = CGFloat(totalRows) * rowH
     expandedContentView.frame = CGRect(x: 0, y: 0, width: viewW, height: contentH)
     expandedScroll.contentSize = CGSize(width: viewW, height: contentH)
 
@@ -3929,10 +4707,10 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
       return
     }
 
-    let viewportH = expandedScroll.bounds.height > 0 ? expandedScroll.bounds.height : 180
+    let viewportH = expandedScroll.bounds.height > 0 ? expandedScroll.bounds.height : 220
     let offsetY = expandedScroll.contentOffset.y
-    let firstRow = max(0, Int(floor((offsetY - 4) / stepY)) - 1)
-    let lastRow = min(totalRows - 1, Int(ceil((offsetY + viewportH) / stepY)) + 1)
+    let firstRow = max(0, Int(floor(offsetY / rowH)) - 1)
+    let lastRow = min(totalRows - 1, Int(ceil((offsetY + viewportH) / rowH)) + 1)
     guard firstRow <= lastRow else {
       for btn in expandedPool { btn.isHidden = true }
       return
@@ -3947,8 +4725,7 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
       expandedContentView.addSubview(btn)
     }
 
-    let cellW = (viewW - 4 - CGFloat(cols - 1) * spacing) / CGFloat(cols)
-    let fontSize: CGFloat = (cols == 5) ? 18 : 16
+    let cellW = viewW / CGFloat(cols)
     let isDark = lastAppliedDark ?? isDarkAppearance()
     for slot in 0..<needed {
       let idx = startIdx + slot
@@ -3956,10 +4733,12 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
       let c = idx % cols
       let item = items[idx]
       let btn = expandedPool[slot]
-      btn.configureExpandedCell(
+      let fontSize: CGFloat = item.text.count >= 4 ? 14 : (item.text.count >= 2 ? 16 : 19)
+      btn.configure(
         globalIndex: item.globalIndex,
         title: item.text,
         fontSize: fontSize,
+        showRightBorder: c < cols - 1,
         palette: palette,
         isDark: isDark
       )
@@ -3967,8 +4746,8 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
         btn.apply(palette: palette)
       }
       btn.frame = CGRect(
-        x: 2 + CGFloat(c) * (cellW + spacing),
-        y: 4 + CGFloat(r) * stepY,
+        x: CGFloat(c) * cellW,
+        y: CGFloat(r) * rowH,
         width: cellW,
         height: rowH
       )
@@ -4121,7 +4900,11 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
   }
 
   private func resolvedHeaderHeight(forWidth width: CGFloat? = nil, height: CGFloat? = nil) -> CGFloat {
-    isLandscapeLayout(forWidth: width, height: height) ? Self.landscapeHeaderHeight : Self.portraitHeaderHeight
+    let landscape = isLandscapeLayout(forWidth: width, height: height)
+    if deckOverlay == .expanded {
+      return landscape ? 22 : 26
+    }
+    return landscape ? Self.landscapeHeaderHeight : Self.portraitHeaderHeight
   }
 
   private func updateKeyboardHeight(forWidth width: CGFloat? = nil, height: CGFloat? = nil) {
@@ -4134,7 +4917,8 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
       headerHeightConstraint?.constant = targetHeader
       idleLayoutDirty = true
     }
-    let targetPreedit: CGFloat = isLandscapeLayout(forWidth: width, height: height) ? 18 : 20
+    let landscape = isLandscapeLayout(forWidth: width, height: height)
+    let targetPreedit: CGFloat = (deckOverlay == .expanded) ? (landscape ? 22 : 26) : (landscape ? 18 : 20)
     if preeditHeightConstraint?.constant != targetPreedit {
       preeditHeightConstraint?.constant = targetPreedit
     }
@@ -4318,6 +5102,16 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
     if zhuo_session_toggle_charset(s, &res) {
       preferredTraditional = (res.charset_mode == 1)
       UserDefaults.standard.set(preferredTraditional, forKey: Self.charsetPrefKey)
+      applyResult(res)
+    }
+  }
+
+  private func togglePunctuationMode() {
+    guard let s = sessionPtr else { return }
+    var res = ZhuoKeyResult()
+    if zhuo_session_toggle_punctuation(s, &res) {
+      isChinesePunct = res.punctuation_mode == 0
+      syncQuickMenuCards()
       applyResult(res)
     }
   }
@@ -4659,6 +5453,7 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
       if let s = sessionPtr { zhuo_session_reset(s) }
       if deckOverlay == .expanded {
         deckOverlay = .none
+        updateKeyboardHeight()
       }
       refreshHeaderIdle()
       syncDeckVisibility()
@@ -4772,6 +5567,7 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
 
   private func applyResult(_ res: ZhuoKeyResult) {
     isChineseMode = res.input_mode == 0
+    isChinesePunct = res.punctuation_mode == 0
     isTraditional = res.charset_mode == 1
 
     if res.has_commit, let ptr = res.commit_text {
@@ -4801,11 +5597,20 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
       isAssociativeCandidatesActive = false
       if deckOverlay == .expanded {
         deckOverlay = .none
+        updateKeyboardHeight()
       }
       refreshHeaderIdle()
     }
 
     renderT9LeftRail()
+    if deckOverlay == .expanded && showCandidates {
+      preeditSeparator.isHidden = true
+      renderExpandedCandidates()
+    } else {
+      preeditSeparator.isHidden = false
+    }
+    syncQuickMenuCards()
+    syncLayoutPickerCards()
     syncDynamicKeyLabels()
     syncDeckVisibility()
   }

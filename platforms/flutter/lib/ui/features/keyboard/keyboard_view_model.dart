@@ -307,9 +307,11 @@ class KeyboardViewModel extends ChangeNotifier {
   }
 
   void openNumericSymbols() {
-    _panelMode = _panelMode == KeyboardPanelMode.numericSymbols
-        ? KeyboardPanelMode.letters
-        : KeyboardPanelMode.numericSymbols;
+    togglePanelMode(KeyboardPanelMode.numericSymbols);
+  }
+
+  void togglePanelMode(KeyboardPanelMode target) {
+    _panelMode = _panelMode == target ? KeyboardPanelMode.letters : target;
     notifyListeners();
   }
 
@@ -510,6 +512,10 @@ class KeyboardViewModel extends ChangeNotifier {
   }
 
   void onClearCompositionTap() {
+    if (_isHandwritingCandidatesActive || _isAssociativeActive) {
+      onHandwritingClear();
+      return;
+    }
     _triggerHaptic();
     if (!_repository.isReady) return;
     final res = _repository.processMobileKey(ImeRepository.keyEscape);

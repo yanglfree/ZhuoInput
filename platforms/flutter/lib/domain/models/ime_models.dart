@@ -19,7 +19,15 @@ enum SoftKeyboardLayout {
 }
 
 /// Active sub-panel inside the soft keyboard.
-enum KeyboardPanelMode { letters, numericSymbols, expandedCandidates }
+enum KeyboardPanelMode {
+  letters,
+  numericSymbols,
+  expandedCandidates,
+  quickMenu,
+  emoji,
+  layoutPicker,
+  voice,
+}
 
 /// Shift key state for 26-key QWERTY.
 enum ShiftState { off, shifted, capsLock }

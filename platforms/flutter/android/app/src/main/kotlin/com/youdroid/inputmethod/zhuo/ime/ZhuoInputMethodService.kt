@@ -1,11 +1,17 @@
 package com.youdroid.inputmethod.zhuo.ime
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -23,6 +29,8 @@ class ZhuoInputMethodService : InputMethodService() {
     private var isAssociativeActive = false
     private var keyboardView: ZhuoKeyboardView? = null
     private var activeFilterSyllable: String? = null
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var isVoiceListening = false
 
     private val reloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -44,6 +52,7 @@ class ZhuoInputMethodService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        stopVoiceRecognition()
         try {
             unregisterReceiver(reloadReceiver)
         } catch (_: Exception) {
@@ -146,6 +155,8 @@ class ZhuoInputMethodService : InputMethodService() {
             onDirectCommit = { text ->
                 currentInputConnection?.commitText(text, 1)
             }
+            onVoiceStart = { startVoiceRecognition() }
+            onVoiceStop = { stopVoiceRecognition() }
             onHideRequested = { requestHideSelf(0) }
         }
         keyboardView = view
@@ -167,10 +178,88 @@ class ZhuoInputMethodService : InputMethodService() {
 
     override fun onFinishInput() {
         super.onFinishInput()
+        stopVoiceRecognition()
         if (engineReady) {
             ZhuoNativeBridge.nativeReset()
         }
         keyboardView?.clearCandidates()
+    }
+
+    private fun startVoiceRecognition() {
+        if (isVoiceListening) {
+            stopVoiceRecognition()
+            return
+        }
+        val hasAudioPerm = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasAudioPerm) {
+            keyboardView?.updateVoiceState(false, "请在系统应用权限中开启「麦克风」后使用语音输入")
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            keyboardView?.updateVoiceState(false, "当前设备未安装系统语音识别服务")
+            return
+        }
+        try {
+            speechRecognizer?.destroy()
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    isVoiceListening = true
+                    keyboardView?.updateVoiceState(true, "正在聆听，请说话…")
+                }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {
+                    isVoiceListening = false
+                    keyboardView?.updateVoiceState(false, "识别中…")
+                }
+                override fun onError(error: Int) {
+                    isVoiceListening = false
+                    keyboardView?.updateVoiceState(false, "未识别到语音，点击下方按钮重试")
+                }
+                override fun onResults(results: Bundle?) {
+                    isVoiceListening = false
+                    val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (!best.isNullOrEmpty()) {
+                        currentInputConnection?.commitText(best, 1)
+                        keyboardView?.updateVoiceState(false, "已输入：$best")
+                    } else {
+                        keyboardView?.updateVoiceState(false, "点击下方按钮开始语音输入")
+                    }
+                }
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (!partial.isNullOrEmpty()) {
+                        keyboardView?.updateVoiceState(true, partial)
+                    }
+                }
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            }
+            speechRecognizer = recognizer
+            isVoiceListening = true
+            keyboardView?.updateVoiceState(true, "正在启动语音识别…")
+            recognizer.startListening(intent)
+        } catch (_: Exception) {
+            isVoiceListening = false
+            keyboardView?.updateVoiceState(false, "语音识别初始化失败，请重试")
+        }
+    }
+
+    private fun stopVoiceRecognition() {
+        isVoiceListening = false
+        try {
+            speechRecognizer?.stopListening()
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        speechRecognizer = null
+        keyboardView?.updateVoiceState(false, "点击下方按钮开始语音输入")
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

@@ -81,11 +81,14 @@ void main() {
       expect(viewModel.response.preeditText, "ni'hao");
       expect(find.text('你好'), findsOneWidget);
 
-      // Expand 2D candidate grid & select candidate
+      // Expand 2D candidate grid & verify Sogou-style right column actions + select candidate
       await tester.tap(find.byTooltip('展开更多候选'));
       await tester.pumpAndSettle();
       expect(viewModel.panelMode, KeyboardPanelMode.expandedCandidates);
-      expect(find.textContaining('长按可屏蔽误词'), findsOneWidget);
+      expect(find.text('返回'), findsOneWidget);
+      expect(find.text('重输'), findsOneWidget);
+      expect(find.text('全部'), findsOneWidget);
+      expect(find.text('单字'), findsOneWidget);
 
       await tester.tap(find.text('你好').first);
       await tester.pumpAndSettle();
@@ -122,8 +125,11 @@ void main() {
       await tester.pump();
       expect(viewModel.shiftState, ShiftState.off);
 
-      // Switch to 9-key T9 layout
-      await tester.tap(find.text('9键'));
+      // Switch to 9-key T9 layout via the new circular keyboard-mode picker
+      await tester.tap(find.byTooltip('键盘模式'));
+      await tester.pumpAndSettle();
+      expect(viewModel.panelMode, KeyboardPanelMode.layoutPicker);
+      await tester.tap(find.text('拼音九键'));
       await tester.pumpAndSettle();
       expect(viewModel.layoutMode, SoftKeyboardLayout.t9);
 
@@ -180,8 +186,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Switch directly to handwriting layout via quick toolbar chip.
-      await tester.tap(find.text('手写'));
+      // Switch directly to handwriting layout via the circular keyboard-mode picker.
+      await tester.tap(find.byTooltip('键盘模式'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('手写输入'));
       await tester.pumpAndSettle();
       expect(viewModel.layoutMode, SoftKeyboardLayout.handwriting);
 

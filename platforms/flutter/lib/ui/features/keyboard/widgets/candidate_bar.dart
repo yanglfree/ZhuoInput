@@ -5,39 +5,40 @@ import '../../../core/responsive_metrics.dart';
 import '../../../core/zhuo_theme.dart';
 
 /// Top bar of the soft keyboard: shows preedit+caret & horizontal candidates when composing,
-/// or quick mode toggles (`中/英`, `简/繁`, `标点`, `26/9键`, `收起`) when idle.
+/// preedit-only when expanded (Sogou-style), or a 6-icon circular function toolbar when idle:
+/// `[卓/快捷设置] [表情] [键盘模式] [语音输入] [简/繁] [收起 ⌄]`.
 class CandidateBar extends StatelessWidget {
   const CandidateBar({
     super.key,
     required this.palette,
     required this.metrics,
     required this.response,
-    required this.layoutMode,
+    required this.panelMode,
     required this.isExpanded,
     required this.onSelectCandidate,
     required this.onStepPage,
     required this.onToggleExpand,
-    required this.onToggleInputMode,
+    required this.onOpenQuickMenu,
+    required this.onOpenEmoji,
+    required this.onOpenLayoutPicker,
+    required this.onOpenVoice,
     required this.onToggleCharset,
-    required this.onTogglePunctuation,
-    required this.onToggleLayout,
-    this.onSelectLayout,
     required this.onHideKeyboard,
   });
 
   final KeyboardPalette palette;
   final KeyboardLayoutMetrics metrics;
   final EngineKeyResponse response;
-  final SoftKeyboardLayout layoutMode;
+  final KeyboardPanelMode panelMode;
   final bool isExpanded;
   final ValueChanged<int> onSelectCandidate;
   final ValueChanged<bool> onStepPage;
   final VoidCallback onToggleExpand;
-  final VoidCallback onToggleInputMode;
+  final VoidCallback onOpenQuickMenu;
+  final VoidCallback onOpenEmoji;
+  final VoidCallback onOpenLayoutPicker;
+  final VoidCallback onOpenVoice;
   final VoidCallback onToggleCharset;
-  final VoidCallback onTogglePunctuation;
-  final VoidCallback onToggleLayout;
-  final ValueChanged<SoftKeyboardLayout>? onSelectLayout;
   final VoidCallback onHideKeyboard;
 
   @override
@@ -51,9 +52,11 @@ class CandidateBar extends StatelessWidget {
         children: [
           if (isComposing)
             Container(
-              height: metrics.preeditBarHeight,
+              height: isExpanded
+                  ? metrics.preeditBarHeight + 4
+                  : metrics.preeditBarHeight,
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
               alignment: Alignment.centerLeft,
               decoration: BoxDecoration(
                 border: Border(
@@ -71,17 +74,20 @@ class CandidateBar extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: metrics.isLandscapeCompact ? 12 : 13,
+                    fontSize: metrics.isLandscapeCompact ? 12 : 14,
                     fontWeight: FontWeight.w500,
-                    color: palette.accent,
+                    color: palette.textPrimary,
                   ),
                 ),
               ),
             ),
-          SizedBox(
-            height: metrics.candidateBarHeight,
-            child: showCandidates ? _buildCandidateRow() : _buildQuickToolbar(),
-          ),
+          if (!isExpanded)
+            SizedBox(
+              height: metrics.candidateBarHeight,
+              child: showCandidates
+                  ? _buildCandidateRow()
+                  : _buildIconToolbar(),
+            ),
         ],
       ),
     );
@@ -90,7 +96,7 @@ class CandidateBar extends StatelessWidget {
   String _formatPreeditWithCaret(String text, int caretUtf16) {
     final safeCaret = caretUtf16.clamp(0, text.length);
     if (safeCaret == text.length) {
-      return '$text|';
+      return text;
     }
     return '${text.substring(0, safeCaret)}|${text.substring(safeCaret)}';
   }
@@ -212,136 +218,151 @@ class CandidateBar extends StatelessWidget {
     );
   }
 
-  Widget _buildQuickToolbar() {
-    return Row(
-      children: [
-        Expanded(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: Row(
-              children: [
-                _ToolbarChip(
-                  semanticsId: 'key_mode_toggle',
-                  label: response.isChineseMode ? '中' : '英',
-                  active: response.isChineseMode,
-                  palette: palette,
-                  onTap: onToggleInputMode,
-                ),
-                const SizedBox(width: 6),
-                _ToolbarChip(
-                  semanticsId: 'key_charset_toggle',
-                  label: response.isTraditional ? '繁' : '简',
-                  active: response.isTraditional,
-                  palette: palette,
-                  onTap: onToggleCharset,
-                ),
-                const SizedBox(width: 6),
-                _ToolbarChip(
-                  semanticsId: 'key_punct_toggle',
-                  label: response.isChinesePunct ? '中标点' : '英标点',
-                  active: false,
-                  palette: palette,
-                  onTap: onTogglePunctuation,
-                ),
-                const SizedBox(width: 6),
-                _ToolbarChip(
-                  semanticsId: 'key_layout_toggle',
-                  label: layoutMode == SoftKeyboardLayout.qwerty ? '9键' : '26键',
-                  active: layoutMode == SoftKeyboardLayout.t9,
-                  palette: palette,
-                  onTap: () {
-                    if (onSelectLayout != null) {
-                      onSelectLayout!(
-                        layoutMode == SoftKeyboardLayout.qwerty
-                            ? SoftKeyboardLayout.t9
-                            : SoftKeyboardLayout.qwerty,
-                      );
-                    } else {
-                      onToggleLayout();
-                    }
-                  },
-                ),
-                const SizedBox(width: 6),
-                _ToolbarChip(
-                  semanticsId: 'key_handwriting_toggle',
-                  label: layoutMode == SoftKeyboardLayout.handwriting
-                      ? '9键'
-                      : '手写',
-                  active: layoutMode == SoftKeyboardLayout.handwriting,
-                  palette: palette,
-                  onTap: () {
-                    if (onSelectLayout != null) {
-                      onSelectLayout!(
-                        layoutMode == SoftKeyboardLayout.handwriting
-                            ? SoftKeyboardLayout.t9
-                            : SoftKeyboardLayout.handwriting,
-                      );
-                    } else {
-                      onToggleLayout();
-                    }
-                  },
-                ),
-              ],
+  Widget _buildIconToolbar() {
+    final btnSize = (metrics.candidateBarHeight - 8).clamp(30.0, 38.0);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          _CircleToolbarButton(
+            semanticsId: 'key_quick_menu',
+            tooltip: '快捷设置',
+            size: btnSize,
+            active: panelMode == KeyboardPanelMode.quickMenu,
+            palette: palette,
+            onTap: onOpenQuickMenu,
+            child: Text(
+              '卓',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                color: panelMode == KeyboardPanelMode.quickMenu
+                    ? palette.accent
+                    : palette.textPrimary,
+              ),
             ),
           ),
-        ),
-        _BarIconButton(
-          semanticsId: 'key_hide_keyboard',
-          label: '收起键盘',
-          icon: Icons.keyboard_hide_outlined,
-          enabled: true,
-          palette: palette,
-          onTap: onHideKeyboard,
-        ),
-      ],
+          _CircleToolbarButton(
+            semanticsId: 'key_emoji_panel',
+            tooltip: '表情',
+            size: btnSize,
+            active: panelMode == KeyboardPanelMode.emoji,
+            palette: palette,
+            onTap: onOpenEmoji,
+            child: Icon(
+              Icons.sentiment_satisfied_alt_rounded,
+              size: 20,
+              color: panelMode == KeyboardPanelMode.emoji
+                  ? palette.accent
+                  : palette.textPrimary,
+            ),
+          ),
+          _CircleToolbarButton(
+            semanticsId: 'key_layout_picker',
+            tooltip: '键盘模式',
+            size: btnSize,
+            active: panelMode == KeyboardPanelMode.layoutPicker,
+            palette: palette,
+            onTap: onOpenLayoutPicker,
+            child: Icon(
+              Icons.keyboard_alt_outlined,
+              size: 20,
+              color: panelMode == KeyboardPanelMode.layoutPicker
+                  ? palette.accent
+                  : palette.textPrimary,
+            ),
+          ),
+          _CircleToolbarButton(
+            semanticsId: 'key_voice_input',
+            tooltip: '语音输入',
+            size: btnSize,
+            active: panelMode == KeyboardPanelMode.voice,
+            palette: palette,
+            onTap: onOpenVoice,
+            child: Icon(
+              Icons.mic_none_rounded,
+              size: 20,
+              color: panelMode == KeyboardPanelMode.voice
+                  ? palette.accent
+                  : palette.textPrimary,
+            ),
+          ),
+          _CircleToolbarButton(
+            semanticsId: 'key_charset_toggle',
+            tooltip: response.isTraditional ? '繁体' : '简体',
+            size: btnSize,
+            active: response.isTraditional,
+            palette: palette,
+            onTap: onToggleCharset,
+            child: Text(
+              response.isTraditional ? '繁' : '简',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: response.isTraditional
+                    ? palette.accent
+                    : palette.textPrimary,
+              ),
+            ),
+          ),
+          _CircleToolbarButton(
+            semanticsId: 'key_hide_keyboard',
+            tooltip: '收起键盘',
+            size: btnSize,
+            active: false,
+            palette: palette,
+            onTap: onHideKeyboard,
+            child: Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 22,
+              color: palette.textPrimary,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
 
-class _ToolbarChip extends StatelessWidget {
-  const _ToolbarChip({
+class _CircleToolbarButton extends StatelessWidget {
+  const _CircleToolbarButton({
     required this.semanticsId,
-    required this.label,
+    required this.tooltip,
+    required this.size,
     required this.active,
     required this.palette,
     required this.onTap,
+    required this.child,
   });
 
   final String semanticsId;
-  final String label;
+  final String tooltip;
+  final double size;
   final bool active;
   final KeyboardPalette palette;
   final VoidCallback onTap;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
       identifier: semanticsId,
-      label: label,
+      label: tooltip,
       onTap: onTap,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-          decoration: BoxDecoration(
-            color: active
-                ? palette.accent.withOpacity(0.16)
-                : palette.keyBackground.withOpacity(0.75),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: active ? palette.accent : palette.border,
-              width: 0.8,
-            ),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: active ? palette.accent : palette.textPrimary,
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: palette.keyBackground.withOpacity(active ? 1.0 : 0.92),
+          shape: const CircleBorder(),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onTap,
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: Center(child: child),
             ),
           ),
         ),

@@ -22,6 +22,37 @@ class ZhuoSoftKeyboard extends StatelessWidget {
   final KeyboardViewModel viewModel;
   final bool includeBottomSafeArea;
 
+  static const List<String> _commonEmojis = <String>[
+    '😂',
+    '🤣',
+    '😊',
+    '😍',
+    '😘',
+    '😭',
+    '😅',
+    '🙏',
+    '👍',
+    '👌',
+    '👏',
+    '❤️',
+    '🔥',
+    '🎉',
+    '🤔',
+    '😎',
+    '🥳',
+    '😴',
+    '🥺',
+    '😤',
+    '🤝',
+    '😀',
+    '😉',
+    '😇',
+    '🥰',
+    '😋',
+    '😜',
+    '🤗',
+  ];
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -69,18 +100,26 @@ class ZhuoSoftKeyboard extends StatelessWidget {
                             palette: palette,
                             metrics: metrics,
                             response: viewModel.response,
-                            layoutMode: viewModel.layoutMode,
+                            panelMode: viewModel.panelMode,
                             isExpanded:
                                 viewModel.panelMode ==
                                 KeyboardPanelMode.expandedCandidates,
                             onSelectCandidate: viewModel.onCandidateTap,
                             onStepPage: viewModel.onStepPage,
                             onToggleExpand: viewModel.toggleExpandedCandidates,
-                            onToggleInputMode: viewModel.onToggleInputMode,
+                            onOpenQuickMenu: () => viewModel.togglePanelMode(
+                              KeyboardPanelMode.quickMenu,
+                            ),
+                            onOpenEmoji: () => viewModel.togglePanelMode(
+                              KeyboardPanelMode.emoji,
+                            ),
+                            onOpenLayoutPicker: () => viewModel.togglePanelMode(
+                              KeyboardPanelMode.layoutPicker,
+                            ),
+                            onOpenVoice: () => viewModel.togglePanelMode(
+                              KeyboardPanelMode.voice,
+                            ),
                             onToggleCharset: viewModel.onToggleCharset,
-                            onTogglePunctuation: viewModel.onTogglePunctuation,
-                            onToggleLayout: viewModel.toggleLayoutMode,
-                            onSelectLayout: viewModel.setLayoutMode,
                             onHideKeyboard: viewModel.requestHideKeyboard,
                           ),
                           _buildPanelBody(palette, metrics),
@@ -138,11 +177,28 @@ class ZhuoSoftKeyboard extends StatelessWidget {
           palette: palette,
           metrics: metrics,
           candidates: viewModel.expandedCandidates,
+          showT9Rail: viewModel.layoutMode == SoftKeyboardLayout.t9,
+          t9Syllables: viewModel.t9Syllables,
+          activeT9Syllable: viewModel.activeT9Syllable,
+          onT9SyllableTap: viewModel.onT9SyllableTap,
           onSelectGlobalCandidate: viewModel.onExpandedCandidateTap,
           onSuppressGlobalCandidate: viewModel.onSuppressCandidate,
           onClose: viewModel.returnToLetters,
           onBackspace: viewModel.onBackspaceTap,
+          onReset: viewModel.onClearCompositionTap,
         );
+
+      case KeyboardPanelMode.quickMenu:
+        return _buildQuickMenuPanel(palette, metrics);
+
+      case KeyboardPanelMode.layoutPicker:
+        return _buildLayoutPickerPanel(palette, metrics);
+
+      case KeyboardPanelMode.emoji:
+        return _buildEmojiPanel(palette, metrics);
+
+      case KeyboardPanelMode.voice:
+        return _buildVoicePanel(palette, metrics);
 
       case KeyboardPanelMode.numericSymbols:
         return RepaintBoundary(
@@ -231,5 +287,347 @@ class ZhuoSoftKeyboard extends StatelessWidget {
           ),
         );
     }
+  }
+
+  Widget _buildQuickMenuPanel(
+    KeyboardPalette palette,
+    KeyboardLayoutMetrics metrics,
+  ) {
+    return SizedBox(
+      height: metrics.keyDeckHeight,
+      child: Column(
+        children: [
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: GridView.count(
+                crossAxisCount: 3,
+                crossAxisSpacing: 8,
+                mainAxisSpacing: 8,
+                childAspectRatio: 1.9,
+                children: [
+                  _OverlayActionCard(
+                    label: viewModel.response.isChineseMode
+                        ? '中/英: 中文'
+                        : '中/英: 英文',
+                    active: viewModel.response.isChineseMode,
+                    palette: palette,
+                    onTap: viewModel.onToggleInputMode,
+                  ),
+                  _OverlayActionCard(
+                    label: viewModel.response.isChinesePunct ? '中文标点' : '英文标点',
+                    active: viewModel.response.isChinesePunct,
+                    palette: palette,
+                    onTap: viewModel.onTogglePunctuation,
+                  ),
+                  _OverlayActionCard(
+                    label: viewModel.response.isTraditional ? '繁体输出' : '简体输出',
+                    active: viewModel.response.isTraditional,
+                    palette: palette,
+                    onTap: viewModel.onToggleCharset,
+                  ),
+                  _OverlayActionCard(
+                    label: '符号大全',
+                    active: false,
+                    palette: palette,
+                    onTap: viewModel.openNumericSymbols,
+                  ),
+                  _OverlayActionCard(
+                    label: '拼音九键',
+                    active: viewModel.layoutMode == SoftKeyboardLayout.t9,
+                    palette: palette,
+                    onTap: () => viewModel.setLayoutMode(SoftKeyboardLayout.t9),
+                  ),
+                  _OverlayActionCard(
+                    label: '手写输入',
+                    active:
+                        viewModel.layoutMode == SoftKeyboardLayout.handwriting,
+                    palette: palette,
+                    onTap: () =>
+                        viewModel.setLayoutMode(SoftKeyboardLayout.handwriting),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          _OverlayReturnFooter(
+            palette: palette,
+            onReturn: viewModel.returnToLetters,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLayoutPickerPanel(
+    KeyboardPalette palette,
+    KeyboardLayoutMetrics metrics,
+  ) {
+    return SizedBox(
+      height: metrics.keyDeckHeight,
+      child: Column(
+        children: [
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: _LayoutChoiceCard(
+                      icon: Icons.dialpad_rounded,
+                      label: '拼音九键',
+                      selected: viewModel.layoutMode == SoftKeyboardLayout.t9,
+                      palette: palette,
+                      onTap: () =>
+                          viewModel.setLayoutMode(SoftKeyboardLayout.t9),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _LayoutChoiceCard(
+                      icon: Icons.keyboard_rounded,
+                      label: '拼音全键',
+                      selected:
+                          viewModel.layoutMode == SoftKeyboardLayout.qwerty,
+                      palette: palette,
+                      onTap: () =>
+                          viewModel.setLayoutMode(SoftKeyboardLayout.qwerty),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _LayoutChoiceCard(
+                      icon: Icons.draw_rounded,
+                      label: '手写输入',
+                      selected:
+                          viewModel.layoutMode ==
+                          SoftKeyboardLayout.handwriting,
+                      palette: palette,
+                      onTap: () => viewModel.setLayoutMode(
+                        SoftKeyboardLayout.handwriting,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          _OverlayReturnFooter(
+            palette: palette,
+            onReturn: viewModel.returnToLetters,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmojiPanel(
+    KeyboardPalette palette,
+    KeyboardLayoutMetrics metrics,
+  ) {
+    return SizedBox(
+      height: metrics.keyDeckHeight,
+      child: Column(
+        children: [
+          Expanded(
+            child: GridView.builder(
+              padding: const EdgeInsets.all(8),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 7,
+                mainAxisExtent: 42,
+              ),
+              itemCount: _commonEmojis.length,
+              itemBuilder: (context, idx) {
+                final emoji = _commonEmojis[idx];
+                return InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => viewModel.onDirectSymbolTap(emoji),
+                  child: Center(
+                    child: Text(emoji, style: const TextStyle(fontSize: 24)),
+                  ),
+                );
+              },
+            ),
+          ),
+          _OverlayReturnFooter(
+            palette: palette,
+            onReturn: viewModel.returnToLetters,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVoicePanel(
+    KeyboardPalette palette,
+    KeyboardLayoutMetrics metrics,
+  ) {
+    return SizedBox(
+      height: metrics.keyDeckHeight,
+      child: Column(
+        children: [
+          Expanded(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: palette.accent.withOpacity(0.16),
+                      ),
+                      child: Icon(
+                        Icons.mic_rounded,
+                        size: 28,
+                        color: palette.accent,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      '语音输入 · 离线隐私模式',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: palette.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '请在系统键盘中使用设备离线听写，或切换手写与九宫格输入',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          _OverlayReturnFooter(
+            palette: palette,
+            onReturn: viewModel.returnToLetters,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OverlayActionCard extends StatelessWidget {
+  const _OverlayActionCard({
+    required this.label,
+    required this.active,
+    required this.palette,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final KeyboardPalette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: active ? palette.accent : palette.keyBackground,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Center(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: active ? palette.accentText : palette.textPrimary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LayoutChoiceCard extends StatelessWidget {
+  const _LayoutChoiceCard({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.palette,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final KeyboardPalette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? palette.accent : palette.keyBackground,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 28,
+              color: selected ? palette.accentText : palette.textPrimary,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: selected ? palette.accentText : palette.textPrimary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OverlayReturnFooter extends StatelessWidget {
+  const _OverlayReturnFooter({required this.palette, required this.onReturn});
+
+  final KeyboardPalette palette;
+  final VoidCallback onReturn;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 40,
+      width: double.infinity,
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: palette.border, width: 0.5)),
+      ),
+      child: TextButton(
+        onPressed: onReturn,
+        child: Text(
+          '返回',
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+            color: palette.textPrimary,
+          ),
+        ),
+      ),
+    );
   }
 }
