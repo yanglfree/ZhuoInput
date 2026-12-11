@@ -597,45 +597,54 @@ impl LatticeDecoder {
 
         // Ensure 2nd and 3rd distinct sentences appear inside Page 1 (leaving slot `page_size - 1`
         // available for Step 9 single-character fallback, without displacing full-span UserPhrase
-        // or CustomPhrase candidates).
+        // or CustomPhrase candidates). Skip forced Page-1 sentence injection for T9 inputs that
+        // already have a complete single-syllable exact match covering the full input (e.g. `746` ->
+        // `pin`/`qin`), so junk two-char splits (`qi+o` -> `弃哦`, `pi+o` -> `批哦`) cannot push
+        // genuine homophones like `拼` off Page 1.
         let page_size = config.page_size.clamp(5, 9);
-        let is_protected_full_span = |c: &Candidate| -> bool {
-            c.consumed_bytes == raw_tail.len()
-                && matches!(
-                    c.source,
-                    CandidateSource::UserPhrase | CandidateSource::CustomPhrase
-                )
-        };
-        let safe_page1_limit = page_size.saturating_sub(1);
-        let mut extra_sentences: Vec<Candidate> = Vec::new();
-        let mut idx = safe_page1_limit;
-        while idx < deduped.len() {
-            if deduped[idx].source == CandidateSource::Sentence {
-                extra_sentences.push(deduped.remove(idx));
-            } else {
-                idx += 1;
-            }
-        }
-        for sent in extra_sentences {
-            let mut insert_at = deduped
-                .iter()
-                .position(|c| {
-                    !is_protected_full_span(c)
-                        && (c.consumed_bytes < raw_tail.len() || c.score <= sent.score)
-                })
-                .unwrap_or(deduped.len());
-            if insert_at >= safe_page1_limit {
-                // Find the last non-protected slot inside `0..safe_page1_limit`
-                let fallback_pos = (0..safe_page1_limit.min(deduped.len()))
-                    .rev()
-                    .find(|&i| !is_protected_full_span(&deduped[i]));
-                if let Some(pos) = fallback_pos {
-                    insert_at = pos;
+        let t9_has_full_single_exact = is_t9
+            && lattice
+                .edges_from(0)
+                .any(|e| e.match_kind == MatchKind::Exact && e.penalty_q8 == 0 && e.end as usize == raw_tail.len());
+        if !t9_has_full_single_exact {
+            let is_protected_full_span = |c: &Candidate| -> bool {
+                c.consumed_bytes == raw_tail.len()
+                    && matches!(
+                        c.source,
+                        CandidateSource::UserPhrase | CandidateSource::CustomPhrase
+                    )
+            };
+            let safe_page1_limit = page_size.saturating_sub(1);
+            let mut extra_sentences: Vec<Candidate> = Vec::new();
+            let mut idx = safe_page1_limit;
+            while idx < deduped.len() {
+                if deduped[idx].source == CandidateSource::Sentence {
+                    extra_sentences.push(deduped.remove(idx));
                 } else {
-                    insert_at = deduped.len().min(page_size);
+                    idx += 1;
                 }
             }
-            deduped.insert(insert_at, sent);
+            for sent in extra_sentences {
+                let mut insert_at = deduped
+                    .iter()
+                    .position(|c| {
+                        !is_protected_full_span(c)
+                            && (c.consumed_bytes < raw_tail.len() || c.score <= sent.score)
+                    })
+                    .unwrap_or(deduped.len());
+                if insert_at >= safe_page1_limit {
+                    // Find the last non-protected slot inside `0..safe_page1_limit`
+                    let fallback_pos = (0..safe_page1_limit.min(deduped.len()))
+                        .rev()
+                        .find(|&i| !is_protected_full_span(&deduped[i]));
+                    if let Some(pos) = fallback_pos {
+                        insert_at = pos;
+                    } else {
+                        insert_at = deduped.len().min(page_size);
+                    }
+                }
+                deduped.insert(insert_at, sent);
+            }
         }
 
         // 8. Keep the typed ASCII word selectable (`windows`) and recall remembered words.

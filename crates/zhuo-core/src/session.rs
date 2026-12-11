@@ -22,7 +22,9 @@ use zhuo_dict::{
     import_auto_file, parse_custom_phrases, DictError, ImportedLexicon, SystemDict, UserLexicon,
     UserLexiconStats,
 };
-use zhuo_pinyin::{lookup_syllable, t9_digit_letters, t9_digits_to_dag, MatchKind, SyllableId};
+use zhuo_pinyin::{
+    lookup_syllable, prefixes_of, t9_digit_letters, t9_digits_to_dag, MatchKind, SyllableId,
+};
 
 #[derive(Debug, Clone)]
 pub struct CandidateView {
@@ -875,6 +877,21 @@ impl InputSession {
             return Vec::new();
         }
 
+        let mut best_rank: FxHashMap<String, usize> = FxHashMap::default();
+        let mut cand_order: Vec<String> = Vec::new();
+        for (rank, cand) in self.candidates.iter().enumerate() {
+            if let Some(first_syl) = cand.syllables.first() {
+                let matched_len = t9_matched_prefix_len(head_digits, first_syl.text().as_bytes());
+                if matched_len > 0 {
+                    let slice = &first_syl.text()[..matched_len];
+                    if !best_rank.contains_key(slice) {
+                        best_rank.insert(slice.to_string(), rank);
+                        cand_order.push(slice.to_string());
+                    }
+                }
+            }
+        }
+
         let mut out: Vec<String> = Vec::new();
         let push_unique = |list: &mut Vec<String>, s: &str| {
             if !s.is_empty() && !list.iter().any(|x| x == s) {
@@ -882,32 +899,71 @@ impl InputSession {
             }
         };
 
-        // 1. Digit-aligned first-syllable options from ranked candidates (exact prefix only,
-        //    never emitting letters beyond the digits actually typed).
-        for cand in &self.candidates {
-            if let Some(first_syl) = cand.syllables.first() {
-                let matched_len = t9_matched_prefix_len(head_digits, first_syl.text().as_bytes());
-                if matched_len > 0 {
-                    let slice = &first_syl.text()[..matched_len];
-                    push_unique(&mut out, slice);
-                }
-            }
-        }
-
-        // 2. Exact syllables starting at offset 0 from the T9 DAG (longest first).
         let cfg = read_lock(&self.engine.config);
         let lattice = t9_digits_to_dag(&lower, cfg.fuzzy_flags);
-        let mut exact_edges: Vec<&str> = lattice
+
+        // 1. Complete exact syllables covering the full leading segment (`0..first_sep`),
+        //    ordered by their best ranked candidate (`pin`, `qin` for `746`).
+        let mut full_exact: Vec<&str> = lattice
             .edges_from(0)
-            .filter(|e| e.match_kind == MatchKind::Exact)
+            .filter(|e| e.match_kind == MatchKind::Exact && e.end as usize == first_sep)
             .map(|e| e.syllable.text())
             .collect();
-        exact_edges.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        for text in exact_edges {
+        full_exact.sort_by(|a, b| {
+            let ra = best_rank.get(*a).copied().unwrap_or(usize::MAX);
+            let rb = best_rank.get(*b).copied().unwrap_or(usize::MAX);
+            ra.cmp(&rb).then_with(|| a.cmp(b))
+        });
+        for text in full_exact {
             push_unique(&mut out, text);
         }
 
-        // 3. Valid single-letter initials for the first digit so users can always disambiguate
+        // 2. Unfinished prefix slices covering `0..first_sep` (e.g. `sho` -> `shou` for `746`),
+        //    placed right after complete exact syllables so users can still tap `sho` if intended.
+        if first_sep >= 2 {
+            let mut full_prefix: Vec<&str> = lattice
+                .edges_from(0)
+                .filter(|e| e.match_kind == MatchKind::Prefix && e.end as usize == first_sep)
+                .filter_map(|e| {
+                    let txt = e.syllable.text();
+                    (txt.len() > first_sep).then_some(&txt[..first_sep])
+                })
+                .collect();
+            full_prefix.sort_by(|a, b| {
+                let ra = best_rank.get(*a).copied().unwrap_or(usize::MAX);
+                let rb = best_rank.get(*b).copied().unwrap_or(usize::MAX);
+                ra.cmp(&rb).then_with(|| a.cmp(b))
+            });
+            full_prefix.dedup();
+            for text in full_prefix {
+                push_unique(&mut out, text);
+            }
+        }
+
+        // 3. Shorter exact syllables at offset 0 (`pi`, `qi`, or `ni`/`mi` in multi-syllable input),
+        //    ordered by best candidate rank then longest first.
+        let mut shorter_exact: Vec<&str> = lattice
+            .edges_from(0)
+            .filter(|e| e.match_kind == MatchKind::Exact && (e.end as usize) < first_sep)
+            .map(|e| e.syllable.text())
+            .collect();
+        shorter_exact.sort_by(|a, b| {
+            let ra = best_rank.get(*a).copied().unwrap_or(usize::MAX);
+            let rb = best_rank.get(*b).copied().unwrap_or(usize::MAX);
+            ra.cmp(&rb)
+                .then_with(|| b.len().cmp(&a.len()))
+                .then_with(|| a.cmp(b))
+        });
+        for text in shorter_exact {
+            push_unique(&mut out, text);
+        }
+
+        // 4. Any remaining candidate-derived digit-aligned prefixes (e.g. single-digit `6` -> `n`/`m`).
+        for slice in &cand_order {
+            push_unique(&mut out, slice);
+        }
+
+        // 5. Valid single-letter initials for the first digit so users can always disambiguate
         //    even on a single keypress (`6` -> m/n/o, `4` -> g/h).
         for &ch in t9_digit_letters(head_digits[0]) {
             if !matches!(ch, b'i' | b'u' | b'v') {
@@ -1472,8 +1528,8 @@ impl InputSession {
                     }
                 }
                 // Ensure every single-character homophone of the explicitly selected T9 syllable
-                // (e.g. selecting `shi` in `74494264` to pick `屎`) is reachable, even when the
-                // syllable was outside the top leading T9 edges.
+                // (e.g. selecting `shi` in `74494264` to pick `屎`, or selecting prefix `sho` in
+                // `746` to pick `手`/`受`) is reachable even if truncated from the initial top-256.
                 if let Some(syl_id) = lookup_syllable(filter_syl.as_str()) {
                     let consumed = filter_syl.len().min(self.raw_input.len());
                     if consumed > 0 && !self.raw_input[..consumed].contains('\'') {
@@ -1500,6 +1556,37 @@ impl InputSession {
                                     source: CandidateSource::SingleChar,
                                     has_typo: false,
                                 });
+                            }
+                        }
+                    }
+                } else if allow_prefix && filter_syl.len() >= 2 {
+                    let consumed = filter_syl.len().min(self.raw_input.len());
+                    if consumed > 0 && !self.raw_input[..consumed].contains('\'') {
+                        let lex = read_lock(&self.engine.user_lexicon);
+                        let mut existing: rustc_hash::FxHashSet<String> =
+                            prefixed.iter().map(|c| c.text.clone()).collect();
+                        for syl_id in prefixes_of(filter_syl.as_str()) {
+                            for entry in self.engine.system_dict.lookup_single(syl_id, 64) {
+                                if lex.is_suppressed(entry.word) {
+                                    continue;
+                                }
+                                let text = if cfg.charset == CharsetMode::Traditional {
+                                    self.engine.system_dict.convert_s2t(entry.word)
+                                } else {
+                                    entry.word.to_string()
+                                };
+                                if existing.insert(text.clone()) {
+                                    prefixed.push(Candidate {
+                                        text,
+                                        comment: String::new(),
+                                        consumed_bytes: consumed,
+                                        syllables: vec![syl_id],
+                                        boundaries: vec![(0, consumed as u16)],
+                                        score: entry.unigram_q8 as i32,
+                                        source: CandidateSource::SingleChar,
+                                        has_typo: false,
+                                    });
+                                }
                             }
                         }
                     }
@@ -3332,6 +3419,81 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn t9_746_prefers_exact_pin_qin_over_unfinished_sho_prefix() {
+        let sys_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/compiled/system.zdict");
+        if !sys_path.exists() {
+            return;
+        }
+        let sys = zhuo_dict::SystemDict::open_mmap(&sys_path).unwrap();
+        let eng = Arc::new(ZhuoEngineCore::new(
+            sys,
+            UserLexicon::in_memory(),
+            EngineConfig::default(),
+        ));
+        let mut s = InputSession::new(eng);
+        s.set_t9_mode(true);
+
+        // Typing `746` must prefer exact 3-letter syllables (`pin`, `qin`) over unfinished
+        // prefixes (`sho` -> `shou`, `qio` -> `qiong`) and junk `qi+o`/`pi+o` splits.
+        let r746 = type_chars(&mut s, "746");
+        let page1: Vec<&str> = r746.candidates.iter().map(|c| c.text.as_str()).collect();
+        assert!(
+            matches!(r746.preedit_text.as_str(), "pin" | "qin"),
+            "T9 '746' preedit must be exact syllable pin/qin, got {:?} (page1={:?})",
+            r746.preedit_text,
+            page1
+        );
+        assert!(
+            page1.contains(&"拼") && page1.contains(&"品") && page1.contains(&"亲"),
+            "T9 '746' page1 must surface 拼/品/亲, got {:?}",
+            page1
+        );
+        for unwanted in ["手", "受", "寿", "弃哦", "批哦"] {
+            assert!(
+                !page1.contains(&unwanted),
+                "T9 '746' page1 must not be polluted by {:?}, got {:?}",
+                unwanted,
+                page1
+            );
+        }
+
+        // Left syllable rail lists exact full-span syllables (`pin`/`qin`) first, then `sho`, then `pi`/`qi`.
+        let syls = s.t9_syllables();
+        assert!(
+            syls.len() >= 3
+                && (syls[0] == "pin" || syls[0] == "qin")
+                && (syls[1] == "pin" || syls[1] == "qin")
+                && syls[0] != syls[1],
+            "T9 '746' syllable rail must lead with pin & qin, got {:?}",
+            syls
+        );
+        let sho_pos = syls
+            .iter()
+            .position(|x| x == "sho")
+            .expect("T9 '746' rail must retain 'sho' after pin/qin");
+        assert!(
+            sho_pos >= 2,
+            "T9 '746' rail must place 'sho' after pin/qin, got {:?}",
+            syls
+        );
+
+        // Explicitly tapping `sho` in the left rail promotes `shou` candidates (`手`) and updates preedit.
+        let filtered_sho = s.filter_t9_syllable(Some("sho"));
+        assert_eq!(filtered_sho.preedit_text, "sho");
+        assert_eq!(
+            filtered_sho.candidates.first().map(|c| c.text.as_str()),
+            Some("手"),
+            "filtering T9 '746' by 'sho' must promote 手, got {:?}",
+            filtered_sho
+                .candidates
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

@@ -8,10 +8,18 @@ const TRAILING_PREFIX_PENALTY_Q8: i16 = 380;
 /// Extra cost of speculatively extending a tail that already is a syllable (`fan|ti` -> `fan|tie`,
 /// `quan|zhuan` -> `quan|zhuang`).
 const SPECULATIVE_EXTENSION_PENALTY_Q8: i16 = 1650;
+/// Penalty for an unfinished T9 prefix (`sho` -> `shou`, `qio` -> `qiong`) when the same digit span
+/// already has complete exact syllables (`pin`, `qin`). Exceeds `SPECULATIVE_EXTENSION_PENALTY_Q8`
+/// so exact syllables always rank ahead of unfinished prefixes while keeping `sho` reachable in the
+/// T9 left rail.
+const T9_COMPETING_PREFIX_PENALTY_Q8: i16 = 2400;
 /// Penalty for splitting inside a valid syllable before an un-apostrophed zero-initial
 /// `a/o/e` syllable after a vowel (`xi|an` inside `xian`, `yu|e` inside `yue`), while
 /// leaving explicit apostrophes (`xi'an`) and consonant-coda transitions (`fang|an`) unpenalized.
 const VOWEL_HIATUS_PENALTY_Q8: i16 = 220;
+/// Penalty for an un-apostrophed trailing single-letter zero-initial syllable (`o`/`a`/`e`) in T9
+/// (`pi|o`, `qi|o`) so junk two-char splits never compete with complete syllables (`pin`/`qin`).
+const T9_UNAPOSTROPHED_SINGLE_VOWEL_PENALTY_Q8: i16 = 520;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MatchKind {
@@ -630,8 +638,22 @@ pub fn t9_digits_to_dag(digits: &str, fuzzy: FuzzyFlags) -> SyllableLattice {
             if tail.len() < 2 || tail.contains(&b'\'') {
                 continue;
             }
+            // If this span `i..n` already has at least one complete exact syllable (e.g. `746` ->
+            // `pin`/`qin`), unfinished prefixes on the same span (`sho` -> `shou`, `qio` -> `qiong`)
+            // remain available for the T9 left rail but must not outrank exact syllables.
+            let has_exact_on_span = edges.iter().any(|e| {
+                e.match_kind == MatchKind::Exact
+                    && e.penalty_q8 == 0
+                    && e.start as usize == i
+                    && e.end as usize == n
+            });
+            let prefix_penalty = if has_exact_on_span {
+                T9_COMPETING_PREFIX_PENALTY_Q8
+            } else {
+                TRAILING_PREFIX_PENALTY_Q8
+            };
             let mut buf = [0u8; 6];
-            t9_prefix_dfs(bytes, i, 0, tail.len(), &mut buf, &mut edges);
+            t9_prefix_dfs(bytes, i, 0, tail.len(), prefix_penalty, &mut buf, &mut edges);
         }
 
         // If no multi-digit syllable starts at offset 0 (e.g. mixed initial + full pinyin like
@@ -691,12 +713,21 @@ fn t9_dfs(
         if let Ok(s) = std::str::from_utf8(&buf[..depth]) {
             if !(matches!(s, "m" | "n" | "ng") && digits.len() > 2) {
                 if let Some(syl) = lookup_syllable(s) {
+                    let exact_penalty = if depth == 1
+                        && start > 0
+                        && digits[start - 1] != b'\''
+                        && matches!(s, "a" | "o" | "e")
+                    {
+                        T9_UNAPOSTROPHED_SINGLE_VOWEL_PENALTY_Q8
+                    } else {
+                        0
+                    };
                     edges.push(SyllableEdge {
                         start: start as u16,
                         end: (start + depth) as u16,
                         syllable: syl,
                         match_kind: MatchKind::Exact,
-                        penalty_q8: 0,
+                        penalty_q8: exact_penalty,
                     });
                     for fz in expand_syllable_with_fuzzy(syl, fuzzy) {
                         edges.push(SyllableEdge {
@@ -704,7 +735,7 @@ fn t9_dfs(
                             end: (start + depth) as u16,
                             syllable: fz,
                             match_kind: MatchKind::Fuzzy,
-                            penalty_q8: 160,
+                            penalty_q8: 160i16.saturating_add(exact_penalty),
                         });
                     }
                 }
@@ -729,6 +760,7 @@ fn t9_prefix_dfs(
     start: usize,
     depth: usize,
     target_len: usize,
+    prefix_penalty: i16,
     buf: &mut [u8; 6],
     edges: &mut Vec<SyllableEdge>,
 ) {
@@ -748,7 +780,7 @@ fn t9_prefix_dfs(
                             end: (start + depth) as u16,
                             syllable: syl,
                             match_kind: MatchKind::Prefix,
-                            penalty_q8: TRAILING_PREFIX_PENALTY_Q8,
+                            penalty_q8: prefix_penalty,
                         });
                     }
                 }
@@ -761,7 +793,15 @@ fn t9_prefix_dfs(
     }
     for &ch in t9_digit_letters(digits[start + depth]) {
         buf[depth] = ch;
-        t9_prefix_dfs(digits, start, depth + 1, target_len, buf, edges);
+        t9_prefix_dfs(
+            digits,
+            start,
+            depth + 1,
+            target_len,
+            prefix_penalty,
+            buf,
+            edges,
+        );
     }
 }
 
@@ -1131,6 +1171,34 @@ mod tests {
             .edges
             .iter()
             .any(|e| e.syllable.text() == "xian"));
+    }
+
+    #[test]
+    fn t9_competing_prefix_is_marked_speculative_when_exact_span_exists() {
+        let lat = t9_digits_to_dag("746", FuzzyFlags::empty());
+        assert!(lat
+            .edges
+            .iter()
+            .any(|e| e.start == 0 && e.end == 3 && e.syllable.text() == "pin" && e.match_kind == MatchKind::Exact));
+        let shou_edge = lat
+            .edges
+            .iter()
+            .find(|e| e.start == 0 && e.end == 3 && e.syllable.text() == "shou")
+            .expect("expected sho->shou prefix edge for T9 left rail");
+        assert_eq!(shou_edge.match_kind, MatchKind::Prefix);
+        assert!(
+            shou_edge.is_speculative_prefix(),
+            "competing T9 prefix sho->shou must be marked speculative so pin/qin rank first"
+        );
+
+        // Unfinished span with no exact 0..4 syllable (`9466` -> `zhon` -> `zhong`) remains non-speculative.
+        let lat_zhon = t9_digits_to_dag("9466", FuzzyFlags::empty());
+        let zhong_edge = lat_zhon
+            .edges
+            .iter()
+            .find(|e| e.start == 0 && e.end == 4 && e.syllable.text() == "zhong")
+            .expect("expected zhon->zhong prefix edge");
+        assert!(!zhong_edge.is_speculative_prefix());
     }
 
     #[test]
