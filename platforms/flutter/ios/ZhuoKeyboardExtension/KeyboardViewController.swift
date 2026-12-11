@@ -1197,6 +1197,17 @@ private final class KeyboardScrollView: UIScrollView {
     super.init(frame: .zero)
     delaysContentTouches = delaysTouches ?? (axis == .vertical)
     canCancelContentTouches = true
+    contentInsetAdjustmentBehavior = .never
+    #if compiler(>=6.2)
+    if #available(iOS 26.0, *) {
+      // Prevent iOS 26 Liquid Glass `UIScrollEdgeEffect` progressive blur from covering
+      // compact 42pt keyboard candidate strips and T9 rails.
+      topEdgeEffect.isHidden = true
+      bottomEdgeEffect.isHidden = true
+      leftEdgeEffect.isHidden = true
+      rightEdgeEffect.isHidden = true
+    }
+    #endif
     panGestureRecognizer.addTarget(self, action: #selector(handleScrollPanActivity(_:)))
   }
 
@@ -2045,6 +2056,7 @@ final class KeyboardViewController: UIInputViewController, UIScrollViewDelegate 
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    setContentScrollView(nil, for: .all)
     loadPersistedPreferences()
     loadRecentSymbols()
     loadRecentEmojis()
