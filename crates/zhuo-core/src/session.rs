@@ -1130,19 +1130,24 @@ impl InputSession {
             return self.toggle_punctuation_mode();
         }
 
-        // Delete/suppress highlighted candidate: Ctrl+Backspace or Cmd+Backspace
-        if !self.is_empty()
-            && event.key == KeyCode::Backspace
-            && event
-                .modifiers
-                .intersects(Modifiers::CONTROL | Modifiers::META)
-        {
-            if let Some(cand) = self.candidates.get(self.highlighted).cloned() {
-                if let Ok(mut lex) = self.engine.user_lexicon.write() {
-                    lex.suppress_word(&cand.text);
+        // Delete/suppress highlighted candidate: Ctrl+Backspace only.
+        // Cmd+Backspace clears the active composition without suppressing any word.
+        if !self.is_empty() && event.key == KeyCode::Backspace {
+            if event.modifiers.contains(Modifiers::CONTROL)
+                && !event.modifiers.contains(Modifiers::META)
+            {
+                if let Some(cand) = self.candidates.get(self.highlighted).cloned() {
+                    if let Ok(mut lex) = self.engine.user_lexicon.write() {
+                        lex.suppress_word(&cand.text);
+                    }
+                    self.redecode();
+                    return self.build_outcome(true, None, Some(format!("已删:{}", cand.text)));
                 }
-                self.redecode();
-                return self.build_outcome(true, None, Some(format!("已删:{}", cand.text)));
+            } else if event.modifiers.contains(Modifiers::META)
+                && !event.modifiers.contains(Modifiers::CONTROL)
+            {
+                self.reset_composition();
+                return self.build_outcome(true, None, None);
             }
         }
 
@@ -3225,6 +3230,32 @@ mod tests {
         assert!(after.consumed);
         assert!(after.hud_badge.as_deref().unwrap_or("").contains(&head));
         assert!(after.candidates.iter().all(|c| c.text != head));
+    }
+
+    #[test]
+    fn cmd_backspace_clears_composition_without_suppressing_candidate() {
+        let eng = test_engine();
+        let mut s = InputSession::new(Arc::clone(&eng));
+        let before = type_chars(&mut s, "ni");
+        let head = before.candidates[0].text.clone();
+
+        let cleared = s.process_key(KeyEvent {
+            kind: KeyEventKind::KeyDown,
+            key: KeyCode::Backspace,
+            unicode: None,
+            modifiers: Modifiers::META,
+            timestamp_ms: 1500,
+            tz_offset_minutes: 480,
+        });
+        assert!(cleared.consumed);
+        assert!(cleared.preedit_text.is_empty());
+        assert!(cleared.hud_badge.is_none());
+
+        let retyped = type_chars(&mut s, "ni");
+        assert_eq!(
+            retyped.candidates.first().map(|c| c.text.as_str()),
+            Some(head.as_str())
+        );
     }
 
     #[test]

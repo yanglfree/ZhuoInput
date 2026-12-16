@@ -767,6 +767,12 @@ impl LatticeDecoder {
             }
         }
 
+        if let Some(top) = deduped.first() {
+            if top.consumed_bytes == raw_tail.len() && !top.boundaries.is_empty() {
+                best_boundaries = top.boundaries.clone();
+            }
+        }
+
         DecodeOutput {
             candidates: deduped,
             best_boundaries,
@@ -884,22 +890,41 @@ fn collect_word_edges<'a>(
                             None
                         }
                     });
-                let sys_q8 = match sys_unigram {
-                    Some(q8) => (q8 as i32) / 4,
-                    None if hit.is_used => -(UNKNOWN_USER_WORD_PENALTY_Q8 / 2),
-                    None => -UNKNOWN_USER_WORD_PENALTY_Q8,
+                let (base_sys_q8, base_boost) = if hit.is_used {
+                    let q8 = match sys_unigram {
+                        Some(q8) => (q8 as i32) / 4,
+                        None => -(UNKNOWN_USER_WORD_PENALTY_Q8 / 2),
+                    };
+                    (q8, hit.boost as i32)
+                } else {
+                    let q8 = match sys_unigram {
+                        Some(q8) => q8 as i32,
+                        None => -UNKNOWN_USER_WORD_PENALTY_Q8,
+                    };
+                    (q8, (hit.boost as i32).min(120))
                 };
-                let base_score = hit.boost as i32 + sys_q8 - total_penalty
+                let base_score = base_boost + base_sys_q8 - total_penalty
                     + (syl_len as i32 * tuning.multi_char_len_bonus_q8);
-                // Cap per-segment user boost inside Viterbi so splitting a word into multiple
-                // user-known characters cannot accumulate N * boost > N * segment_penalty.
-                let viterbi_boost_cap = if syl_len == 1 { 620 } else { 1150 };
+                // Put user words on the same unigram scale as SystemDict inside Viterbi so
+                // cross-segmentation splits (e.g. `ji'an` + `cha`) cannot outscore clean phrases.
+                let viterbi_sys_q8 = match sys_unigram {
+                    Some(q8) => q8 as i32,
+                    None if hit.is_used => -2800,
+                    None => -4200,
+                };
+                let viterbi_boost_cap = if !hit.is_used {
+                    120
+                } else if syl_len == 1 {
+                    620
+                } else {
+                    1150
+                };
                 let viterbi_len_bonus = if syl_len > 1 {
                     (syl_len as i32) * tuning.multi_char_len_bonus_q8
                 } else {
                     0
                 };
-                let viterbi_score = (hit.boost as i32).min(viterbi_boost_cap) + sys_q8
+                let viterbi_score = (hit.boost as i32).min(viterbi_boost_cap) + viterbi_sys_q8
                     - total_penalty
                     + viterbi_len_bonus;
                 let (word_hash, first_char_hash, last_char_hash, char_len) =
@@ -2011,5 +2036,46 @@ mod tests {
             );
             assert!(!out.candidates[0].has_typo);
         }
+    }
+
+    #[test]
+    fn user_hiatus_word_cannot_hijack_jiancha_and_best_boundaries_sync_with_top1() {
+        let mut b = DictBuilder::new();
+        b.add_entries([
+            entry("检查", &["jian", "cha"], 600_000.0),
+            entry("监察", &["jian", "cha"], 180_000.0),
+            entry("吉安", &["ji", "an"], 5_000.0),
+            entry("差", &["cha"], 90_000.0),
+            entry("茶", &["cha"], 80_000.0),
+        ]);
+        let sys = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let ji = lookup_syllable("ji").unwrap();
+        let an = lookup_syllable("an").unwrap();
+        let jian = lookup_syllable("jian").unwrap();
+        let cha = lookup_syllable("cha").unwrap();
+        let now = 1_764_050_000_000u64;
+
+        // 1) Heavily committed AND bulk-imported `吉安` (`ji'an`) must not hijack `jiancha`.
+        let mut user = UserLexicon::in_memory();
+        user.import_entries(&[("吉安".to_string(), vec![ji, an], 100)], 0);
+        for i in 0..20u64 {
+            user.record_commit("吉安", &[ji, an], None, now - 10_000 + i);
+        }
+        let cfg = EngineConfig::default();
+        let out = LatticeDecoder::decode("jiancha", None, &sys, &user, &cfg, now, 480, false);
+        assert_eq!(out.candidates[0].text, "检查");
+        assert_eq!(out.best_boundaries, vec![(0, 4), (4, 7)]);
+
+        // 2) When a full-span UserPhrase (`监察`) wins via fresh MRU over a competing split,
+        //    `best_boundaries` must match the winning candidate's boundaries (`jian'cha`).
+        let mut mru_user = UserLexicon::in_memory();
+        for i in 0..20u64 {
+            mru_user.record_commit("吉安", &[ji, an], None, now - 50_000 + i);
+            mru_user.record_commit("差", &[cha], Some("吉安"), now - 50_000 + i);
+        }
+        mru_user.record_commit("监察", &[jian, cha], None, now - 1_000);
+        let mru_out = LatticeDecoder::decode("jiancha", None, &sys, &mru_user, &cfg, now, 480, false);
+        assert_eq!(mru_out.candidates[0].text, "监察");
+        assert_eq!(mru_out.best_boundaries, vec![(0, 4), (4, 7)]);
     }
 }

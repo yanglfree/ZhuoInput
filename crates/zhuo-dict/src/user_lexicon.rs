@@ -793,6 +793,24 @@ impl UserLexicon {
             serde_json::from_slice(payload).map_err(|_| DictError::InvalidFormat)?;
         self.last_snapshot_seq = snap.last_op_seq;
         self.wal_seq = self.wal_seq.max(snap.last_op_seq);
+        let mut burst_buckets: FxHashMap<u64, usize> = FxHashMap::default();
+        for w in &snap.words {
+            if w.last_ts_ms > 0 {
+                *burst_buckets.entry(w.last_ts_ms / 10_000).or_default() += 1;
+            }
+        }
+        for w in &mut snap.words {
+            if w.last_ts_ms > 0
+                && burst_buckets
+                    .get(&(w.last_ts_ms / 10_000))
+                    .copied()
+                    .unwrap_or(0)
+                    >= 100
+            {
+                w.last_ts_ms = 0;
+                w.count = w.count.min(100);
+            }
+        }
         snap.words.sort_by_key(|w| w.last_ts_ms);
         for mut w in snap.words {
             if w.last_ts_ms > 0 {
@@ -1605,6 +1623,58 @@ mod tests {
             lex.reset().unwrap();
             assert_eq!(lex.bigram_bonus_hashed(hash_str("今天"), hash_str("你好"), now), 0);
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_snapshot_normalizes_legacy_bulk_import_timestamp_bursts() {
+        let dir = std::env::temp_dir().join(format!("zhuo_user_burst_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let burst_ts = 1_795_662_867_760u64;
+        let genuine_ts = 1_797_416_106_628u64;
+        let mut words = Vec::with_capacity(105);
+        for i in 0..104u32 {
+            words.push(UserWordEntry {
+                word: format!("导入词{i}"),
+                syllable_key: "ji an".to_string(),
+                count: 200,
+                last_ts_ms: burst_ts + (i as u64 % 500),
+                last_seq: 0,
+            });
+        }
+        words.push(UserWordEntry {
+            word: "检查".to_string(),
+            syllable_key: "jian cha".to_string(),
+            count: 28,
+            last_ts_ms: genuine_ts,
+            last_seq: 0,
+        });
+
+        let snap = UserSnapshot {
+            words,
+            bigrams: Vec::new(),
+            suppressed: Vec::new(),
+            english: Vec::new(),
+            last_op_seq: 0,
+        };
+        write_snapshot_atomic(&dir, &snap).unwrap();
+
+        let lex = UserLexicon::open_or_create(&dir).unwrap();
+        let jian = [lookup_syllable("ji").unwrap(), lookup_syllable("an").unwrap()];
+        let jiancha = [lookup_syllable("jian").unwrap(), lookup_syllable("cha").unwrap()];
+
+        let imported_hits = lex.lookup_exact_detailed(&jian, genuine_ts + 1000);
+        assert_eq!(imported_hits.len(), 104);
+        assert!(imported_hits.iter().all(|h| !h.is_used && !h.is_key_mru));
+
+        let genuine_hits = lex.lookup_exact_detailed(&jiancha, genuine_ts + 1000);
+        assert_eq!(genuine_hits.len(), 1);
+        assert_eq!(genuine_hits[0].word, "检查");
+        assert!(genuine_hits[0].is_used);
+        assert!(genuine_hits[0].is_key_mru);
 
         let _ = fs::remove_dir_all(&dir);
     }
