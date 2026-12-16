@@ -4435,4 +4435,68 @@ mod tests {
         core.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn session_typo_recovers_jiancah_and_common_transpositions_while_keeping_valid_words() {
+        // 1) Verify `jiancah` ranks `检查` #1 with `"纠错"` and preedit `"jian'cah"`, matching Sogou.
+        let mut b = DictBuilder::new();
+        b.add_entries(parse_tsv_entries(include_str!(
+            "../../../data/seed/seed_chars_words.tsv"
+        )));
+        b.add_entries(parse_tsv_entries(
+            "检查\tjian cha\t650000\n见\tjian\t400000\n擦\tca\t80000\n汗\than\t70000\n",
+        ));
+        let dict = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let custom_eng = Arc::new(ZhuoEngineCore::new(
+            dict,
+            UserLexicon::in_memory(),
+            EngineConfig::default(),
+        ));
+        let mut custom_sess = custom_eng.create_session();
+        let jiancah_out = type_chars(&mut custom_sess, "jiancah");
+        assert_eq!(jiancah_out.preedit_text, "jian'cah");
+        assert_eq!(
+            jiancah_out.candidates.first().map(|c| c.text.as_str()),
+            Some("检查")
+        );
+        assert_eq!(jiancah_out.candidates[0].comment, "纠错");
+
+        // 2) Verify Tier 2 & Tier 3 positives and negatives on `test_engine()`.
+        let eng = test_engine();
+        let mut s = eng.create_session();
+        for (raw, expected) in [
+            ("kaisih", "开始"),
+            ("xihuam", "喜欢"),
+            ("zhonggou", "中国"),
+            ("gongzou", "工作"),
+            ("mingtina", "明天"),
+            ("xianzia", "现在"),
+        ] {
+            s.reset_composition();
+            let out = type_chars(&mut s, raw);
+            assert_eq!(
+                out.candidates.first().map(|c| c.text.as_str()),
+                Some(expected),
+                "expected `{expected}` #1 for `{raw}`, got {:?}",
+                out.candidates.iter().take(5).map(|c| (&c.text, &c.comment)).collect::<Vec<_>>()
+            );
+            assert_eq!(out.candidates[0].comment, "纠错");
+        }
+
+        for (raw, expected) in [
+            ("toufa", "头发"),
+            ("gongn", "功能"),
+            ("meiy", "没有"),
+        ] {
+            s.reset_composition();
+            let out = type_chars(&mut s, raw);
+            assert_eq!(
+                out.candidates.first().map(|c| c.text.as_str()),
+                Some(expected),
+                "expected valid `{expected}` #1 for `{raw}`, got {:?}",
+                out.candidates.iter().take(5).map(|c| (&c.text, &c.comment)).collect::<Vec<_>>()
+            );
+            assert_ne!(out.candidates[0].comment, "纠错");
+        }
+    }
 }

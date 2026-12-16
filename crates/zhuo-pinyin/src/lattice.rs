@@ -1,7 +1,10 @@
 use crate::fuzzy::{expand_syllable_with_fuzzy, FuzzyFlags};
 use crate::shuangpin::{decode_shuangpin_pair, shuangpin_initial_letter, PinyinSchema};
 use crate::syllable::{is_nasal_syllable, lookup_syllable, prefixes_of, SyllableId};
-use crate::typo::typo_candidates;
+use crate::typo::{
+    prefix_tail_typo_candidates, transposition_typo_candidates, typo_candidates,
+    valid_syllable_transpositions,
+};
 
 /// Cost of completing a tail that cannot be a syllable on its own (`zhongg` -> `zhong` + `guo`).
 const TRAILING_PREFIX_PENALTY_Q8: i16 = 380;
@@ -20,6 +23,12 @@ const VOWEL_HIATUS_PENALTY_Q8: i16 = 220;
 /// Penalty for an un-apostrophed trailing single-letter zero-initial syllable (`o`/`a`/`e`) in T9
 /// (`pi|o`, `qi|o`) so junk two-char splits never compete with complete syllables (`pin`/`qin`).
 const T9_UNAPOSTROPHED_SINGLE_VOWEL_PENALTY_Q8: i16 = 520;
+/// Always-on adjacent transposition penalty for a non-syllable token (`mingtina` -> `ming|tian`)
+/// even when the raw input already has an `Exact` split (`ming|ti|na`).
+const ALWAYSON_NON_SYLLABLE_SWAP_PENALTY_Q8: i16 = 1200;
+/// Always-on vowel-swap penalty for a valid syllable (`zhonggou` -> `zhong|guo`) when paired
+/// with another syllable so high-frequency phrases win without overriding valid words (`yihuo`).
+const ALWAYSON_VALID_SYLLABLE_SWAP_PENALTY_Q8: i16 = 1550;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MatchKind {
@@ -384,23 +393,52 @@ fn build_full_pinyin_dag(
         }
     }
 
-    if enable_typo && !can_reach_end_without_typo(bytes, edges) {
-        for start in 0..n {
-            if bytes[start] == b'\'' {
-                continue;
+    if enable_typo {
+        let strict_reachable = compute_strict_reachable(bytes, edges);
+
+        if !can_reach_end_without_typo(bytes, edges) {
+            // Tier 1: Input cannot reach the end even with Prefix completions.
+            for start in 0..n {
+                if bytes[start] == b'\'' {
+                    continue;
+                }
+                let max_len = (n - start).min(7);
+                for len in 2..=max_len {
+                    let end = start + len;
+                    let slice = &bytes[start..end];
+                    if slice.contains(&b'\'') {
+                        break;
+                    }
+                    if let Ok(token) = std::str::from_utf8(slice) {
+                        for (syl, penalty_q8) in typo_candidates(token) {
+                            edges.push(SyllableEdge {
+                                start: start as u16,
+                                end: end as u16,
+                                syllable: syl,
+                                match_kind: MatchKind::Typo,
+                                penalty_q8,
+                            });
+                        }
+                    }
+                }
             }
-            let max_len = (n - start).min(7);
-            for len in 2..=max_len {
-                let end = start + len;
-                let slice = &bytes[start..end];
-                if slice.contains(&b'\'') {
-                    break;
+        } else if !strict_reachable[n] {
+            // Tier 2: Reachable only via trailing Prefix (`jiancah` -> `jian|ca|h`).
+            // Allow same-length high-precision corrections on the tail token without deletion/omission.
+            let start_min = n.saturating_sub(6);
+            for start in start_min..n {
+                if !strict_reachable[start] || spanned_by_exact[start] || bytes[start] == b'\'' {
+                    continue;
+                }
+                let slice = &bytes[start..n];
+                if slice.len() < 2 || slice.contains(&b'\'') {
+                    continue;
                 }
                 if let Ok(token) = std::str::from_utf8(slice) {
-                    for (syl, penalty_q8) in typo_candidates(token) {
+                    for (syl, penalty_q8) in prefix_tail_typo_candidates(token) {
                         edges.push(SyllableEdge {
                             start: start as u16,
-                            end: end as u16,
+                            end: n as u16,
                             syllable: syl,
                             match_kind: MatchKind::Typo,
                             penalty_q8,
@@ -408,8 +446,84 @@ fn build_full_pinyin_dag(
                     }
                 }
             }
+        } else if n >= 4 && !whole_is_syllable {
+            // Tier 3: Pure Exact/Fuzzy reachable multi-syllable input.
+            // Tier 3a: Always-on adjacent transposition for non-syllable spans (`ming|tina` -> `tian`).
+            for start in 0..n {
+                if !strict_reachable[start] || spanned_by_exact[start] || bytes[start] == b'\'' {
+                    continue;
+                }
+                let max_len = (n - start).min(6);
+                for len in 3..=max_len {
+                    let end = start + len;
+                    let slice = &bytes[start..end];
+                    if slice.contains(&b'\'') {
+                        break;
+                    }
+                    if end != n && (!strict_reachable[end] || spanned_by_exact[end]) {
+                        continue;
+                    }
+                    if let Ok(token) = std::str::from_utf8(slice) {
+                        for (syl, penalty_q8) in
+                            transposition_typo_candidates(token, ALWAYSON_NON_SYLLABLE_SWAP_PENALTY_Q8)
+                        {
+                            edges.push(SyllableEdge {
+                                start: start as u16,
+                                end: end as u16,
+                                syllable: syl,
+                                match_kind: MatchKind::Typo,
+                                penalty_q8,
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Tier 3b: Always-on vowel-swap pairs on valid syllables (`zhong|gou` -> `zhong|guo`).
+            if n >= 5 {
+                let mut swap_edges = Vec::new();
+                for e in edges.iter() {
+                    if e.match_kind == MatchKind::Exact
+                        && (e.end - e.start) >= 3
+                        && !(e.start == 0 && e.end as usize == n)
+                        && strict_reachable[e.start as usize]
+                    {
+                        for &swapped in valid_syllable_transpositions(e.syllable) {
+                            swap_edges.push(SyllableEdge {
+                                start: e.start,
+                                end: e.end,
+                                syllable: swapped,
+                                match_kind: MatchKind::Typo,
+                                penalty_q8: ALWAYSON_VALID_SYLLABLE_SWAP_PENALTY_Q8,
+                            });
+                        }
+                    }
+                }
+                edges.extend(swap_edges);
+            }
         }
     }
+}
+
+fn compute_strict_reachable(bytes: &[u8], edges: &[SyllableEdge]) -> Vec<bool> {
+    let n = bytes.len();
+    let mut reachable = vec![false; n + 1];
+    reachable[0] = true;
+    for i in 0..n {
+        if !reachable[i] {
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            reachable[i + 1] = true;
+            continue;
+        }
+        for e in edges {
+            if e.start as usize == i && matches!(e.match_kind, MatchKind::Exact | MatchKind::Fuzzy) {
+                reachable[e.end as usize] = true;
+            }
+        }
+    }
+    reachable
 }
 
 fn can_reach_end_without_typo(bytes: &[u8], edges: &[SyllableEdge]) -> bool {
@@ -1206,5 +1320,92 @@ mod tests {
         let lat = build_syllable_dag("''ni''hao''", PinyinSchema::FullPinyin, FuzzyFlags::empty());
         assert!(lat.edges.iter().any(|e| e.syllable.text() == "ni"));
         assert!(lat.edges.iter().any(|e| e.syllable.text() == "hao"));
+    }
+
+    #[test]
+    fn tiered_typo_dag_recovers_prefix_masked_and_alwayson_swaps_respecting_flag() {
+        // Tier 2: Prefix-masked tails generate Typo edges alongside Prefix edges.
+        let prefix_masked = [
+            ("jiancah", "cha", 4, 7),
+            ("jianseh", "she", 4, 7),
+            ("kaisih", "shi", 3, 6),
+            ("xihuam", "huan", 2, 6),
+        ];
+        for (raw, expected_syl, start, end) in prefix_masked {
+            let lat = build_syllable_dag(raw, PinyinSchema::FullPinyin, FuzzyFlags::empty());
+            assert!(
+                lat.edges.iter().any(|e| {
+                    e.start == start
+                        && e.end == end
+                        && e.syllable.text() == expected_syl
+                        && e.match_kind == MatchKind::Typo
+                }),
+                "expected Tier 2 Typo edge {expected_syl} ({start}..{end}) for `{raw}`"
+            );
+            assert!(
+                lat.edges.iter().any(|e| e.match_kind == MatchKind::Prefix),
+                "expected Prefix edge to remain present for `{raw}`"
+            );
+        }
+
+        // Tier 3a: Always-on non-syllable adjacent transpositions on exact-reachable inputs.
+        let non_syl_swaps = [
+            ("mingtina", "tian", 4, 8),
+            ("xianzia", "zai", 4, 7),
+            ("pengyuo", "you", 4, 7),
+            ("shijina", "jian", 3, 7),
+        ];
+        for (raw, expected_syl, start, end) in non_syl_swaps {
+            let lat = build_syllable_dag(raw, PinyinSchema::FullPinyin, FuzzyFlags::empty());
+            assert!(
+                lat.edges.iter().any(|e| {
+                    e.start == start
+                        && e.end == end
+                        && e.syllable.text() == expected_syl
+                        && e.match_kind == MatchKind::Typo
+                        && e.penalty_q8 == ALWAYSON_NON_SYLLABLE_SWAP_PENALTY_Q8
+                }),
+                "expected Tier 3a Typo edge {expected_syl} ({start}..{end}) for `{raw}`"
+            );
+        }
+
+        // Tier 3b: Always-on valid-syllable vowel swaps on multi-syllable inputs.
+        let valid_swaps = [("zhonggou", "guo", 5, 8), ("gongzou", "zuo", 4, 7)];
+        for (raw, expected_syl, start, end) in valid_swaps {
+            let lat = build_syllable_dag(raw, PinyinSchema::FullPinyin, FuzzyFlags::empty());
+            assert!(
+                lat.edges.iter().any(|e| {
+                    e.start == start
+                        && e.end == end
+                        && e.syllable.text() == expected_syl
+                        && e.match_kind == MatchKind::Typo
+                        && e.penalty_q8 == ALWAYSON_VALID_SYLLABLE_SWAP_PENALTY_Q8
+                }),
+                "expected Tier 3b Typo edge {expected_syl} ({start}..{end}) for `{raw}`"
+            );
+        }
+
+        // Whole single-syllable inputs never receive Tier 3 typo edges.
+        for single in ["gou", "xian"] {
+            let lat = build_syllable_dag(single, PinyinSchema::FullPinyin, FuzzyFlags::empty());
+            assert!(
+                !lat.edges.iter().any(|e| e.match_kind == MatchKind::Typo),
+                "unexpected Typo edge on whole syllable `{single}`"
+            );
+        }
+
+        // `enable_typo = false` suppresses all Tier 1/2/3 Typo edges.
+        for raw in ["ygno", "jiancah", "mingtina", "zhonggou"] {
+            let lat = build_syllable_dag_with_options(
+                raw,
+                PinyinSchema::FullPinyin,
+                FuzzyFlags::empty(),
+                false,
+            );
+            assert!(
+                !lat.edges.iter().any(|e| e.match_kind == MatchKind::Typo),
+                "expected zero Typo edges when enable_typo=false on `{raw}`"
+            );
+        }
     }
 }

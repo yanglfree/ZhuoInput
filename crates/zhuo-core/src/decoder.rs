@@ -801,6 +801,20 @@ fn collect_word_edges<'a>(
                     .then_with(|| a.syllable.0.cmp(&b.syllable.0))
             });
         }
+    } else {
+        // Prioritize Exact/Fuzzy before Typo, and non-Prefix before Prefix, so typo edges never
+        // crowd out clean syllables inside `enum_paths`.
+        for bucket in &mut by_start {
+            bucket.sort_by_key(|e| {
+                (
+                    e.match_kind == MatchKind::Prefix,
+                    e.match_kind == MatchKind::Typo,
+                    std::cmp::Reverse(e.end.saturating_sub(e.start)),
+                    e.penalty_q8,
+                    e.syllable.0,
+                )
+            });
+        }
     }
 
     let mut out = Vec::with_capacity(lattice.raw_len * 16);
@@ -822,7 +836,7 @@ fn collect_word_edges<'a>(
         // Enumerate syllable paths of length 1..=5 starting at `start`
         path_syls.clear();
         path_bnds.clear();
-        let mut path_count = 0usize;
+        let mut path_budget = PathBudget::default();
         let edge_base = out.len();
         let mut emit_path = |end: usize,
                              syls: &[SyllableId],
@@ -966,12 +980,13 @@ fn collect_word_edges<'a>(
                 false,
                 false,
                 false,
+                false,
                 lattice.raw_len,
                 &by_start,
                 &lattice.apostrophes,
                 &mut path_syls,
                 &mut path_bnds,
-                &mut path_count,
+                &mut path_budget,
                 &mut emit_path,
             );
         }
@@ -996,12 +1011,19 @@ fn collect_word_edges<'a>(
     out
 }
 
+#[derive(Default)]
+struct PathBudget {
+    exact: usize,
+    typo: usize,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn enum_paths<F>(
     root_start: usize,
     pos: usize,
     acc_penalty: i32,
     acc_typo: bool,
+    acc_alwayson_typo: bool,
     acc_prefix: bool,
     acc_speculative_prefix: bool,
     raw_len: usize,
@@ -1009,12 +1031,19 @@ fn enum_paths<F>(
     apostrophes: &[usize],
     syls: &mut Vec<SyllableId>,
     bnds: &mut Vec<(u16, u16)>,
-    path_count: &mut usize,
+    budget: &mut PathBudget,
     emit: &mut F,
 ) where
     F: FnMut(usize, &[SyllableId], &[(u16, u16)], i32, bool, bool, bool),
 {
-    if *path_count >= 64 || syls.len() >= 5 {
+    if syls.len() >= 5 {
+        return;
+    }
+    if acc_typo {
+        if budget.typo >= 24 {
+            return;
+        }
+    } else if budget.exact >= 64 && budget.typo >= 24 {
         return;
     }
     // Skip apostrophe boundary when continuing multi-syllable words
@@ -1023,10 +1052,13 @@ fn enum_paths<F>(
         return;
     }
 
-    // Iterate top 6 non-prefix edges plus gated trailing Prefix edges reaching end of input.
-    let mut non_prefix_seen = 0usize;
+    // Iterate top 6 clean non-prefix edges plus up to 4 Typo edges and gated trailing Prefix edges.
+    let mut exact_non_prefix_seen = 0usize;
+    let mut typo_seen = 0usize;
     for &edge in &by_start[next_pos] {
         let is_prefix = edge.match_kind == MatchKind::Prefix;
+        let is_typo = edge.match_kind == MatchKind::Typo;
+        let is_alwayson_typo = is_typo && edge.penalty_q8 >= 980;
         if is_prefix {
             if edge.end as usize != raw_len {
                 continue;
@@ -1034,17 +1066,34 @@ fn enum_paths<F>(
             if !(syls.is_empty() || syls.len() == 1 || (syls.len() == 2 && root_start == 0)) {
                 continue;
             }
-        } else {
-            if non_prefix_seen >= 6 {
+        } else if is_typo {
+            if (is_alwayson_typo && acc_alwayson_typo) || typo_seen >= 4 || budget.typo >= 24 {
                 continue;
             }
-            non_prefix_seen += 1;
-            *path_count += 1;
+            typo_seen += 1;
+            budget.typo += 1;
+        } else {
+            if exact_non_prefix_seen >= 6 {
+                continue;
+            }
+            if acc_typo {
+                if budget.typo >= 24 {
+                    continue;
+                }
+                budget.typo += 1;
+            } else {
+                if budget.exact >= 64 {
+                    continue;
+                }
+                budget.exact += 1;
+            }
+            exact_non_prefix_seen += 1;
         }
         syls.push(edge.syllable);
         bnds.push((edge.start, edge.end));
         let new_pen = acc_penalty + edge.penalty_q8 as i32;
-        let new_typo = acc_typo || edge.match_kind == MatchKind::Typo;
+        let new_typo = acc_typo || is_typo;
+        let new_alwayson_typo = acc_alwayson_typo || is_alwayson_typo;
         let new_prefix = acc_prefix || is_prefix;
         let new_speculative = acc_speculative_prefix || edge.is_speculative_prefix();
 
@@ -1058,12 +1107,14 @@ fn enum_paths<F>(
             new_speculative,
         );
 
-        if !is_prefix && *path_count < 64 {
+        let can_recurse = !is_prefix && if new_typo { budget.typo < 24 } else { budget.exact < 64 };
+        if can_recurse {
             enum_paths(
                 root_start,
                 edge.end as usize,
                 new_pen,
                 new_typo,
+                new_alwayson_typo,
                 new_prefix,
                 new_speculative,
                 raw_len,
@@ -1071,7 +1122,7 @@ fn enum_paths<F>(
                 apostrophes,
                 syls,
                 bnds,
-                path_count,
+                budget,
                 emit,
             );
         }
@@ -1889,5 +1940,76 @@ mod tests {
             "T9 7777 must surface single-char prefix fallback, got: {:?}",
             unseg.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn tiered_typo_recovers_prefix_masked_and_alwayson_swaps_without_displacing_valid_words() {
+        let mut b = DictBuilder::new();
+        b.add_entries([
+            entry("检查", &["jian", "cha"], 700_000.0),
+            entry("建设", &["jian", "she"], 680_000.0),
+            entry("生活", &["sheng", "huo"], 800_000.0),
+            entry("疑惑", &["yi", "huo"], 400_000.0),
+            entry("一伙", &["yi", "huo"], 120_000.0),
+            entry("以后", &["yi", "hou"], 850_000.0),
+            entry("见", &["jian"], 400_000.0),
+            entry("擦", &["ca"], 90_000.0),
+            entry("汗", &["han"], 80_000.0),
+            entry("色", &["se"], 200_000.0),
+            entry("和", &["he"], 900_000.0),
+            entry("生", &["sheng"], 500_000.0),
+            entry("后", &["hou"], 600_000.0),
+            entry("亦", &["yi"], 150_000.0),
+            entry("或", &["huo"], 220_000.0),
+        ]);
+        let sys = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let user = UserLexicon::in_memory();
+        let cfg = EngineConfig::default();
+
+        for (raw, expected) in [
+            ("jiancah", "检查"),
+            ("jianseh", "建设"),
+            ("shenghou", "生活"),
+        ] {
+            let out = LatticeDecoder::decode(
+                raw,
+                None,
+                &sys,
+                &user,
+                &cfg,
+                1_764_050_000_000,
+                480,
+                false,
+            );
+            assert_eq!(
+                out.candidates.first().map(|c| c.text.as_str()),
+                Some(expected),
+                "expected `{expected}` #1 for `{raw}`, got {:?}",
+                out.candidates.iter().take(5).map(|c| (&c.text, &c.comment)).collect::<Vec<_>>()
+            );
+            assert!(out.candidates[0].has_typo);
+            assert_eq!(out.candidates[0].comment, "纠错");
+        }
+
+        // Valid words must never be displaced by vowel-swap typo alternatives.
+        for (raw, expected) in [("yihuo", "疑惑"), ("yihou", "以后")] {
+            let out = LatticeDecoder::decode(
+                raw,
+                None,
+                &sys,
+                &user,
+                &cfg,
+                1_764_050_000_000,
+                480,
+                false,
+            );
+            assert_eq!(
+                out.candidates.first().map(|c| c.text.as_str()),
+                Some(expected),
+                "valid word `{expected}` displaced for `{raw}`: {:?}",
+                out.candidates.iter().take(5).map(|c| (&c.text, &c.comment)).collect::<Vec<_>>()
+            );
+            assert!(!out.candidates[0].has_typo);
+        }
     }
 }

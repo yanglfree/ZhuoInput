@@ -16,4 +16,7 @@ pub use syllable::{
     all_syllables, initial_letter_to_bit, is_nasal_syllable, lookup_syllable,
     normalize_pinyin_token, prefixes_of, Final, Initial, SyllableId, SyllableInfo,
 };
-pub use typo::typo_candidates;
+pub use typo::{
+    prefix_tail_typo_candidates, transposition_typo_candidates, typo_candidates,
+    valid_syllable_transpositions,
+};
