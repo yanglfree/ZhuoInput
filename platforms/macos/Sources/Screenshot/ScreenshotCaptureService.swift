@@ -47,12 +47,23 @@ public enum ScreenshotPermission {
 }
 
 public enum ScreenshotCaptureService {
+    @MainActor
     public static func capture(screen: NSScreen) async throws -> CapturedScreen {
-        guard ScreenshotPermission.isGranted else {
-            throw ScreenshotCaptureError.permissionDenied
-        }
         guard let displayID = screen.zhuoDisplayID else {
             throw ScreenshotCaptureError.displayNotFound
+        }
+        let pointSize = screen.frame.size
+        let scale = max(screen.backingScaleFactor, 1)
+        return try await capture(displayID: displayID, pointSize: pointSize, scale: scale)
+    }
+
+    public static func capture(
+        displayID: CGDirectDisplayID,
+        pointSize: CGSize,
+        scale: CGFloat
+    ) async throws -> CapturedScreen {
+        guard ScreenshotPermission.isGranted else {
+            throw ScreenshotCaptureError.permissionDenied
         }
 
         let content: SCShareableContent
@@ -68,9 +79,9 @@ public enum ScreenshotCaptureService {
 
         let filter = SCContentFilter(display: display, excludingWindows: [])
         let configuration = SCStreamConfiguration()
-        let scale = max(screen.backingScaleFactor, 1)
-        configuration.width = max(1, Int((screen.frame.width * scale).rounded()))
-        configuration.height = max(1, Int((screen.frame.height * scale).rounded()))
+        let effectiveScale = max(scale, 1)
+        configuration.width = max(1, Int((pointSize.width * effectiveScale).rounded()))
+        configuration.height = max(1, Int((pointSize.height * effectiveScale).rounded()))
         configuration.showsCursor = false
         configuration.scalesToFit = false
         configuration.captureResolution = .best
@@ -82,8 +93,8 @@ public enum ScreenshotCaptureService {
             )
             return CapturedScreen(
                 image: image,
-                pointSize: screen.frame.size,
-                scale: scale,
+                pointSize: pointSize,
+                scale: effectiveScale,
                 displayID: displayID
             )
         } catch {

@@ -179,8 +179,8 @@ public final class ScreenshotCoordinator {
                     prefs.config.screenshot_ink_width = Double(width)
                     prefs.saveAndSyncConfig()
                 }
-            ) { [weak self] result in
-                self?.handle(result)
+            ) { [weak coordinator = self] result in
+                coordinator?.handle(result)
             }
             self.session = session
             session.show()
