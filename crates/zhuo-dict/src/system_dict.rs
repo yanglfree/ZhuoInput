@@ -2,13 +2,175 @@ use crate::error::DictError;
 use crate::format::{
     get_i16, get_u16, get_u32, get_u64, hash_str, hash_syllables, pack_initials, ZdictHeader,
     BIGRAM_RECORD_SIZE, ENTRY_RECORD_SIZE, INITIALS_RECORD_SIZE, MULTI_RECORD_SIZE,
-    S2T_CHAR_RECORD_SIZE, S2T_PHRASE_RECORD_SIZE, SINGLE_SYL_SLOTS, ZDICT_HEADER_SIZE,
+    S2T_CHAR_RECORD_SIZE, S2T_PHRASE_RECORD_SIZE, SINGLE_SYL_SLOTS, TRIE_NODE_SIZE,
+    ZDICT_HEADER_SIZE,
 };
 use memmap2::Mmap;
+use std::collections::BinaryHeap;
 use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
-use zhuo_pinyin::SyllableId;
+use std::sync::OnceLock;
+use zhuo_pinyin::{all_syllables, t9_digit_letters, SyllableId};
+
+/// 512-bit syllable membership mask covering all canonical `SyllableId`s (`1..=511`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SyllableMask {
+    bits: [u64; 8],
+}
+
+impl SyllableMask {
+    #[inline]
+    pub const fn empty() -> Self {
+        Self { bits: [0; 8] }
+    }
+
+    #[inline]
+    pub fn insert(&mut self, id: SyllableId) {
+        let idx = id.0 as usize;
+        if idx > 0 && idx < SINGLE_SYL_SLOTS {
+            self.bits[idx >> 6] |= 1u64 << (idx & 63);
+        }
+    }
+
+    #[inline]
+    pub fn contains(&self, id: SyllableId) -> bool {
+        let idx = id.0 as usize;
+        idx > 0 && idx < SINGLE_SYL_SLOTS && ((self.bits[idx >> 6] >> (idx & 63)) & 1) != 0
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.bits.iter().all(|&w| w == 0)
+    }
+
+    #[inline]
+    pub fn union_with(&mut self, other: &Self) {
+        for (dst, &src) in self.bits.iter_mut().zip(other.bits.iter()) {
+            *dst |= src;
+        }
+    }
+
+    /// Cached mask of all canonical syllables starting with ASCII letter `ch` (`a..=z`).
+    #[inline]
+    pub fn from_initial_letter(ch: u8) -> Self {
+        static LETTER_MASKS: OnceLock<[SyllableMask; 26]> = OnceLock::new();
+        let masks = LETTER_MASKS.get_or_init(|| {
+            let mut tbl = [SyllableMask::empty(); 26];
+            for info in all_syllables() {
+                let b = info.initial_letter;
+                if b.is_ascii_lowercase() {
+                    tbl[(b - b'a') as usize].insert(info.id);
+                }
+            }
+            tbl
+        });
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() {
+            masks[(lower - b'a') as usize]
+        } else {
+            Self::empty()
+        }
+    }
+
+    /// Cached mask of all canonical syllables whose initial letter maps to T9 digit `'2'..='9'`.
+    #[inline]
+    pub fn from_t9_digit(digit: u8) -> Self {
+        static DIGIT_MASKS: OnceLock<[SyllableMask; 8]> = OnceLock::new();
+        let masks = DIGIT_MASKS.get_or_init(|| {
+            let mut tbl = [SyllableMask::empty(); 8];
+            for (idx, d) in (b'2'..=b'9').enumerate() {
+                let mut m = SyllableMask::empty();
+                for &ch in t9_digit_letters(d) {
+                    if !matches!(ch, b'i' | b'u' | b'v') {
+                        m.union_with(&SyllableMask::from_initial_letter(ch));
+                    }
+                }
+                tbl[idx] = m;
+            }
+            tbl
+        });
+        if (b'2'..=b'9').contains(&digit) {
+            masks[(digit - b'2') as usize]
+        } else {
+            Self::empty()
+        }
+    }
+
+    /// Mask of all canonical syllables whose text starts with `prefix` (e.g. `"s"`, `"sh"`).
+    pub fn from_prefix(prefix: &str) -> Self {
+        if prefix.len() == 1 {
+            return Self::from_initial_letter(prefix.as_bytes()[0]);
+        }
+        let mut mask = Self::empty();
+        if !prefix.is_empty() {
+            for info in all_syllables() {
+                if info.text.starts_with(prefix) {
+                    mask.insert(info.id);
+                }
+            }
+        }
+        mask
+    }
+
+    /// Mask built from an arbitrary iterator of canonical `SyllableId`s.
+    pub fn from_iter_ids<I: IntoIterator<Item = SyllableId>>(iter: I) -> Self {
+        let mut mask = Self::empty();
+        for id in iter {
+            mask.insert(id);
+        }
+        mask
+    }
+
+    /// Distinct ASCII initial letters (`a..=z`) represented by syllables in this mask.
+    pub fn initial_letters(&self) -> Vec<u8> {
+        let mut seen = [false; 26];
+        for info in all_syllables() {
+            if self.contains(info.id) {
+                let b = info.initial_letter;
+                if b.is_ascii_lowercase() {
+                    seen[(b - b'a') as usize] = true;
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (i, &present) in seen.iter().enumerate() {
+            if present {
+                out.push(b'a' + i as u8);
+            }
+        }
+        out
+    }
+}
+
+/// One syllable-position constraint in a `SyllableTrie` or `UserLexicon` pattern query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyllableStep {
+    /// Exact canonical syllable match (O(log C) binary search in `SyllableTrie`).
+    Exact(SyllableId),
+    /// Bitset match over any allowed syllable set (initial, prefix, T9 digit(s), fuzzy set).
+    Mask(SyllableMask),
+}
+
+impl SyllableStep {
+    #[inline]
+    pub fn matches(&self, id: SyllableId) -> bool {
+        match self {
+            SyllableStep::Exact(target) => *target == id,
+            SyllableStep::Mask(mask) => mask.contains(id),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TrieNodeRef {
+    syl_id: u16,
+    max_subtree_q8: i16,
+    child_start: u32,
+    child_count: u16,
+    entry_count: u16,
+    entry_start: u32,
+}
 
 #[derive(Debug)]
 enum DictBacking {
@@ -118,6 +280,7 @@ impl SystemDict {
         let bigrams_end = section_end(header.bigrams_offset, header.bigram_count, BIGRAM_RECORD_SIZE)?;
         let single_end = section_end(header.single_offset, SINGLE_SYL_SLOTS as u32, 8)?;
         let multi_end = section_end(header.multi_offset, header.multi_bucket_count, MULTI_RECORD_SIZE)?;
+        let trie_end = section_end(header.trie_offset, header.trie_node_count, TRIE_NODE_SIZE)?;
         let entries_end = section_end(header.entries_offset, header.entry_count, ENTRY_RECORD_SIZE)?;
         let initials_end = section_end(header.initials_offset, header.initials_count, INITIALS_RECORD_SIZE)?;
         let s2t_chars_end = section_end(header.s2t_chars_offset, header.s2t_char_count, S2T_CHAR_RECORD_SIZE)?;
@@ -132,6 +295,7 @@ impl SystemDict {
         if bigrams_end > expected_end
             || single_end > expected_end
             || multi_end > expected_end
+            || trie_end > expected_end
             || entries_end > expected_end
             || initials_end > expected_end
             || s2t_chars_end > expected_end
@@ -170,6 +334,79 @@ impl SystemDict {
 
     pub fn bigram_count(&self) -> u32 {
         self.header.bigram_count
+    }
+
+    pub fn format_version(&self) -> u32 {
+        self.header.version
+    }
+
+    pub fn has_syllable_trie(&self) -> bool {
+        self.header.trie_node_count > 0
+    }
+
+    #[inline]
+    fn read_trie_node(&self, node_id: u32) -> Option<TrieNodeRef> {
+        if node_id >= self.header.trie_node_count {
+            return None;
+        }
+        let buf = self.bytes();
+        let off = self.header.trie_offset as usize + node_id as usize * TRIE_NODE_SIZE;
+        Some(TrieNodeRef {
+            syl_id: get_u16(buf, off),
+            max_subtree_q8: get_i16(buf, off + 2),
+            child_start: get_u32(buf, off + 4),
+            child_count: get_u16(buf, off + 8),
+            entry_count: get_u16(buf, off + 10),
+            entry_start: get_u32(buf, off + 12),
+        })
+    }
+
+    #[inline]
+    fn trie_find_child(&self, parent: TrieNodeRef, target: SyllableId) -> Option<(u32, TrieNodeRef)> {
+        let count = parent.child_count as usize;
+        if count == 0 {
+            return None;
+        }
+        let base_idx = parent.child_start as usize;
+        let total = self.header.trie_node_count as usize;
+        if base_idx + count > total {
+            return None;
+        }
+        let buf = self.bytes();
+        let trie_base = self.header.trie_offset as usize;
+        let mut lo = 0usize;
+        let mut hi = count;
+        let want = target.0;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let off = trie_base + (base_idx + mid) * TRIE_NODE_SIZE;
+            let sid = get_u16(buf, off);
+            if sid < want {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo >= count {
+            return None;
+        }
+        let child_id = (base_idx + lo) as u32;
+        let node = self.read_trie_node(child_id)?;
+        if node.syl_id == want {
+            Some((child_id, node))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn trie_walk_exact(&self, syls: &[SyllableId]) -> Option<TrieNodeRef> {
+        let mut node = self.read_trie_node(0)?;
+        for &s in syls {
+            let (_, next) = self.trie_find_child(node, s)?;
+            node = next;
+        }
+        Some(node)
     }
 
     #[inline]
@@ -257,6 +494,17 @@ impl SystemDict {
             }
             return;
         }
+        if self.header.trie_node_count > 0 {
+            if let Some(node) = self.trie_walk_exact(syls) {
+                let take = (node.entry_count as usize).min(limit);
+                for i in 0..take {
+                    if let Some(e) = self.get_entry(node.entry_start + i as u32) {
+                        out.push(e);
+                    }
+                }
+            }
+            return;
+        }
         let target_key = (syls[0].0, syls.len() as u8, hash_syllables(syls));
         let buf = self.bytes();
         let total = self.header.multi_bucket_count as usize;
@@ -318,6 +566,17 @@ impl SystemDict {
                 if let Some(entry) = self.get_entry(start + i as u32) {
                     if entry.word == word {
                         return Some(entry.unigram_q8);
+                    }
+                }
+            }
+            return None;
+        }
+        if self.header.trie_node_count > 0 {
+            let node = self.trie_walk_exact(syls)?;
+            for i in 0..(node.entry_count as usize) {
+                if let Some(e) = self.get_entry(node.entry_start + i as u32) {
+                    if e.word == word {
+                        return Some(e.unigram_q8);
                     }
                 }
             }
@@ -401,6 +660,139 @@ impl SystemDict {
             pos += 1;
         }
         out
+    }
+
+    /// Best-first branch-and-bound pattern lookup over the v2 `SyllableTrie`.
+    ///
+    /// Matches entries whose syllable sequence has exact length `steps.len()` and satisfies each
+    /// [`SyllableStep`] (`Exact` or bitset `Mask`), returning up to `limit` entries ordered by
+    /// descending `unigram_q8`. Returns empty on v1 dictionaries that have no Trie section.
+    pub fn lookup_syllable_pattern(
+        &self,
+        steps: &[SyllableStep],
+        limit: usize,
+    ) -> Vec<DictEntryRef<'_>> {
+        if steps.len() < 2 || limit == 0 || self.header.trie_node_count == 0 {
+            return Vec::new();
+        }
+        // Fast path when every step is Exact.
+        if steps.iter().all(|s| matches!(s, SyllableStep::Exact(_))) {
+            let exact_syls: Vec<SyllableId> = steps
+                .iter()
+                .filter_map(|s| match s {
+                    SyllableStep::Exact(id) => Some(*id),
+                    SyllableStep::Mask(_) => None,
+                })
+                .collect();
+            return self.lookup_exact(&exact_syls, limit);
+        }
+        let Some(root) = self.read_trie_node(0) else {
+            return Vec::new();
+        };
+        let target_depth = steps.len();
+        // Max-heap ordered by admissible upper bound `max_subtree_q8` (tie-break deeper first).
+        let mut heap: BinaryHeap<(i16, u8, u32)> = BinaryHeap::with_capacity(64);
+        heap.push((root.max_subtree_q8, 0, 0));
+
+        let mut results: Vec<DictEntryRef<'_>> = Vec::with_capacity(limit + 1);
+        let mut expansions = 0usize;
+        const MAX_EXPANSIONS: usize = 512;
+
+        while let Some((bound_q8, depth, node_id)) = heap.pop() {
+            if results.len() >= limit {
+                let min_q8 = results[limit - 1].unigram_q8;
+                if bound_q8 <= min_q8 {
+                    break;
+                }
+            }
+            expansions += 1;
+            if expansions > MAX_EXPANSIONS {
+                break;
+            }
+            let Some(node) = self.read_trie_node(node_id) else {
+                continue;
+            };
+            let d = depth as usize;
+            if d == target_depth {
+                for i in 0..(node.entry_count as usize) {
+                    let Some(entry) = self.get_entry(node.entry_start + i as u32) else {
+                        break;
+                    };
+                    if results.len() >= limit && entry.unigram_q8 <= results[limit - 1].unigram_q8 {
+                        break;
+                    }
+                    // Insert keeping descending `unigram_q8` (tie-break by `entry_id`).
+                    let pos = results.partition_point(|existing| {
+                        existing.unigram_q8 > entry.unigram_q8
+                            || (existing.unigram_q8 == entry.unigram_q8
+                                && existing.entry_id < entry.entry_id)
+                    });
+                    if pos < limit {
+                        results.insert(pos, entry);
+                        if results.len() > limit {
+                            results.pop();
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let next_depth = (d + 1) as u8;
+            let is_leaf_step = d + 1 == target_depth;
+            let min_q8 = if results.len() >= limit {
+                Some(results[limit - 1].unigram_q8)
+            } else {
+                None
+            };
+
+            match steps[d] {
+                SyllableStep::Exact(sid) => {
+                    if let Some((child_id, child)) = self.trie_find_child(node, sid) {
+                        let viable = if is_leaf_step {
+                            child.entry_count > 0
+                        } else {
+                            child.child_count > 0
+                        };
+                        if viable && min_q8.is_none_or(|m| child.max_subtree_q8 > m) {
+                            heap.push((child.max_subtree_q8, next_depth, child_id));
+                        }
+                    }
+                }
+                SyllableStep::Mask(mask) => {
+                    let count = node.child_count as usize;
+                    let base = node.child_start;
+                    let total = self.header.trie_node_count;
+                    if (base as usize) + count > (total as usize) {
+                        continue;
+                    }
+                    let buf = self.bytes();
+                    let trie_base = self.header.trie_offset as usize;
+                    for i in 0..count {
+                        let child_id = base + i as u32;
+                        let off = trie_base + child_id as usize * TRIE_NODE_SIZE;
+                        let sid = SyllableId(get_u16(buf, off));
+                        if !mask.contains(sid) {
+                            continue;
+                        }
+                        let child_max_q8 = get_i16(buf, off + 2);
+                        if let Some(m) = min_q8 {
+                            if child_max_q8 <= m {
+                                continue;
+                            }
+                        }
+                        let viable = if is_leaf_step {
+                            get_u16(buf, off + 10) > 0
+                        } else {
+                            get_u16(buf, off + 8) > 0
+                        };
+                        if viable {
+                            heap.push((child_max_q8, next_depth, child_id));
+                        }
+                    }
+                }
+            }
+        }
+        results
     }
 
     pub fn bigram_bonus(&self, prev: &str, curr: &str) -> i16 {

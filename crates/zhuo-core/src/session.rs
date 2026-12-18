@@ -4530,4 +4530,218 @@ mod tests {
             assert_ne!(out.candidates[0].comment, "纠错");
         }
     }
+
+    #[test]
+    fn t9_and_full_pinyin_syllable_trie_recalls_mixed_and_prefix_words() {
+        let mut b = zhuo_dict::DictBuilder::new();
+        // Saturate the flat `ws` initials bucket with 20 higher-weight `wo/wei/wang/wu + s*`
+        // words so only the v2 SyllableTrie can recall `晚上` for `9267` / `wans`.
+        for (i, &(w, s1, s2)) in [
+            ("我是", "wo", "shi"),
+            ("我说", "wo", "shuo"),
+            ("网上", "wang", "shang"),
+            ("卫生", "wei", "sheng"),
+            ("无数", "wu", "shu"),
+            ("为啥", "wei", "sha"),
+            ("无视", "wu", "shi"),
+            ("往事", "wang", "shi"),
+            ("尾声", "wei", "sheng"),
+            ("卧室", "wo", "shi"),
+            ("微商", "wei", "shang"),
+            ("外省", "wai", "sheng"),
+            ("武术", "wu", "shu"),
+            ("物色", "wu", "se"),
+            ("无私", "wu", "si"),
+            ("文史", "wen", "shi"),
+            ("温室", "wen", "shi"),
+            ("稳缩", "wen", "suo"),
+            ("无所", "wu", "suo"),
+            ("往生", "wang", "sheng"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            b.add_entries([zhuo_dict::RawWordEntry {
+                word: w.into(),
+                syllables: vec![lookup_syllable(s1).unwrap(), lookup_syllable(s2).unwrap()],
+                weight: 500_000.0 - (i as f64) * 5_000.0,
+            }]);
+        }
+        b.add_entries([
+            zhuo_dict::RawWordEntry {
+                word: "要".into(),
+                syllables: vec![lookup_syllable("yao").unwrap()],
+                weight: 450_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "玩".into(),
+                syllables: vec![lookup_syllable("wan").unwrap()],
+                weight: 300_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "晚上".into(),
+                syllables: vec![lookup_syllable("wan").unwrap(), lookup_syllable("shang").unwrap()],
+                weight: 180_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "完善".into(),
+                syllables: vec![lookup_syllable("wan").unwrap(), lookup_syllable("shan").unwrap()],
+                weight: 90_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "工作".into(),
+                syllables: vec![lookup_syllable("gong").unwrap(), lookup_syllable("zuo").unwrap()],
+                weight: 220_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "为什么".into(),
+                syllables: vec![
+                    lookup_syllable("wei").unwrap(),
+                    lookup_syllable("shen").unwrap(),
+                    lookup_syllable("me").unwrap(),
+                ],
+                weight: 260_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "没有的".into(),
+                syllables: vec![
+                    lookup_syllable("mei").unwrap(),
+                    lookup_syllable("you").unwrap(),
+                    lookup_syllable("de").unwrap(),
+                ],
+                weight: 120_000.0,
+            },
+            zhuo_dict::RawWordEntry {
+                word: "延期".into(),
+                syllables: vec![lookup_syllable("yan").unwrap(), lookup_syllable("qi").unwrap()],
+                weight: 40_000.0,
+            },
+        ]);
+        let dict = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let eng = Arc::new(ZhuoEngineCore::new(
+            dict,
+            UserLexicon::in_memory(),
+            EngineConfig::default(),
+        ));
+        let mut s = eng.create_session();
+
+        // 1) Full Pinyin mixed & prefix inputs (`wans`, `wansh`, `weism`, `meiyde`)
+        for (raw, expected) in [
+            ("wans", "晚上"),
+            ("wansh", "晚上"),
+            ("weism", "为什么"),
+            ("meiyde", "没有的"),
+        ] {
+            s.reset_composition();
+            let out = type_chars(&mut s, raw);
+            assert_eq!(
+                out.candidates.first().map(|c| c.text.as_str()),
+                Some(expected),
+                "Full Pinyin `{raw}` expected `{expected}` #1, got {:?}",
+                out.candidates.iter().take(5).map(|c| c.text.as_str()).collect::<Vec<_>>()
+            );
+        }
+
+        // 2) T9 9-key progressive & mixed inputs (`9267`, `92674`, `46649`, `93476`)
+        s.reset_composition();
+        s.set_t9_mode(true);
+        let r_9267 = type_chars(&mut s, "9267");
+        assert_eq!(
+            r_9267.candidates.first().map(|c| c.text.as_str()),
+            Some("晚上"),
+            "T9 `9267` expected `晚上` #1, got {:?}",
+            r_9267.candidates.iter().take(7).map(|c| c.text.as_str()).collect::<Vec<_>>()
+        );
+        assert_eq!(r_9267.preedit_text, "wan's");
+
+        // Continuing to `92674` (`wan'sh*`) keeps `晚上` on Page 1 alongside exact `yan'qi` (`延期`).
+        s.reset_composition();
+        let r_92674 = type_chars(&mut s, "92674");
+        assert!(
+            r_92674.candidates.iter().take(7).any(|c| c.text == "晚上"),
+            "T9 `92674` must keep `晚上` on Page 1, got {:?}",
+            r_92674.candidates.iter().take(7).map(|c| c.text.as_str()).collect::<Vec<_>>()
+        );
+
+        s.reset_composition();
+        let r_46649 = type_chars(&mut s, "46649");
+        assert_eq!(
+            r_46649.candidates.first().map(|c| c.text.as_str()),
+            Some("工作"),
+            "T9 `46649` expected `工作` #1, got {:?}",
+            r_46649.candidates.iter().take(5).map(|c| c.text.as_str()).collect::<Vec<_>>()
+        );
+
+        s.reset_composition();
+        let r_93476 = type_chars(&mut s, "93476");
+        assert_eq!(
+            r_93476.candidates.first().map(|c| c.text.as_str()),
+            Some("为什么"),
+            "T9 `93476` expected `为什么` #1, got {:?}",
+            r_93476.candidates.iter().take(5).map(|c| c.text.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn real_system_dict_v2_t9_and_full_pinyin_mixed_recall() {
+        let sys_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/compiled/system.zdict");
+        if !sys_path.exists() {
+            return;
+        }
+        let sys = zhuo_dict::SystemDict::open_mmap(&sys_path).unwrap();
+        if !sys.has_syllable_trie() {
+            return;
+        }
+        let eng = Arc::new(ZhuoEngineCore::new(
+            sys,
+            UserLexicon::in_memory(),
+            EngineConfig::default(),
+        ));
+        let mut s = InputSession::new(eng);
+
+        // Full Pinyin mixed recall on the real 666k-entry v2 dictionary.
+        for (raw, expected) in [("wans", "晚上"), ("wansh", "晚上"), ("weism", "为什么")] {
+            s.reset_composition();
+            let out = type_chars(&mut s, raw);
+            let page1: Vec<&str> = out.candidates.iter().take(7).map(|c| c.text.as_str()).collect();
+            assert_eq!(
+                page1.first().copied(),
+                Some(expected),
+                "real-dict Full Pinyin `{raw}` expected `{expected}` #1, got {page1:?}"
+            );
+        }
+
+        // T9 9-key progressive/mixed recall on the real 666k-entry v2 dictionary.
+        s.reset_composition();
+        s.set_t9_mode(true);
+        for (digits, expected) in [
+            ("9267", "晚上"),
+            ("92674", "晚上"),
+            ("46649", "工作"),
+            ("93476", "为什么"),
+            ("644", "你好"),
+            ("946644", "中国"),
+        ] {
+            s.reset_composition();
+            let out = type_chars(&mut s, digits);
+            let page1: Vec<&str> = out.candidates.iter().take(7).map(|c| c.text.as_str()).collect();
+            assert!(
+                page1.contains(&expected),
+                "real-dict T9 `{digits}` must surface `{expected}` on Page 1 (preedit={:?}), got {page1:?}",
+                out.preedit_text
+            );
+        }
+
+        // Verify `9267` surfaces `晚上` in top 3 (not buried behind single chars `要`/`玩`).
+        s.reset_composition();
+        let r9267 = type_chars(&mut s, "9267");
+        let top3: Vec<&str> = r9267.candidates.iter().take(3).map(|c| c.text.as_str()).collect();
+        assert!(
+            top3.contains(&"晚上"),
+            "real-dict T9 `9267` must rank `晚上` in top 3 (preedit={:?}), got {:?}",
+            r9267.preedit_text,
+            r9267.candidates.iter().take(7).map(|c| c.text.as_str()).collect::<Vec<_>>()
+        );
+    }
 }

@@ -1,7 +1,8 @@
 use zhuo_pinyin::{initial_letter_to_bit, SyllableId};
 
 pub const ZDICT_MAGIC: [u8; 8] = *b"ZHDICT01";
-pub const ZDICT_VERSION: u32 = 1;
+pub const ZDICT_VERSION_V1: u32 = 1;
+pub const ZDICT_VERSION: u32 = 2;
 pub const ZDICT_HEADER_SIZE: usize = 96;
 pub const SINGLE_SYL_SLOTS: usize = 512;
 
@@ -27,6 +28,10 @@ pub struct ZdictHeader {
     pub syl_pool_len: u32,
     pub str_pool_offset: u32,
     pub str_pool_len: u32,
+    /// Offset of the v2 SyllableTrie node array (`0` in v1).
+    pub trie_offset: u32,
+    /// Number of 16-byte nodes in the v2 SyllableTrie (`0` in v1).
+    pub trie_node_count: u32,
 }
 
 impl ZdictHeader {
@@ -53,8 +58,8 @@ impl ZdictHeader {
         put_u32(out, 76, self.syl_pool_len);
         put_u32(out, 80, self.str_pool_offset);
         put_u32(out, 84, self.str_pool_len);
-        put_u32(out, 88, 0);
-        put_u32(out, 92, 0);
+        put_u32(out, 88, self.trie_offset);
+        put_u32(out, 92, self.trie_node_count);
     }
 
     pub fn read_from(buf: &[u8]) -> Option<Self> {
@@ -62,9 +67,14 @@ impl ZdictHeader {
             return None;
         }
         let version = get_u32(buf, 8);
-        if version != ZDICT_VERSION {
+        if version != ZDICT_VERSION_V1 && version != ZDICT_VERSION {
             return None;
         }
+        let (trie_offset, trie_node_count) = if version >= ZDICT_VERSION {
+            (get_u32(buf, 88), get_u32(buf, 92))
+        } else {
+            (0, 0)
+        };
         Some(Self {
             version,
             flags: get_u32(buf, 12),
@@ -86,6 +96,8 @@ impl ZdictHeader {
             syl_pool_len: get_u32(buf, 76),
             str_pool_offset: get_u32(buf, 80),
             str_pool_len: get_u32(buf, 84),
+            trie_offset,
+            trie_node_count,
         })
     }
 }
@@ -205,6 +217,7 @@ pub fn pack_initials(letters: &[u8]) -> u64 {
 }
 
 pub const MULTI_RECORD_SIZE: usize = 16;
+pub const TRIE_NODE_SIZE: usize = 16;
 pub const ENTRY_RECORD_SIZE: usize = 16;
 pub const INITIALS_RECORD_SIZE: usize = 16;
 pub const BIGRAM_RECORD_SIZE: usize = 12;

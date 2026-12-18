@@ -13,5 +13,5 @@ pub use importers::{
     parse_s2t_phrases, parse_scel_bytes, parse_sogou_userdict_words, parse_tsv_entries,
     CustomPhrase, ImportedLexicon, SogouUserDict, DEFAULT_MAX_CHARS, DEFAULT_MIN_CHARS,
 };
-pub use system_dict::{DictEntryRef, SystemDict};
+pub use system_dict::{DictEntryRef, SyllableMask, SyllableStep, SystemDict};
 pub use user_lexicon::{UserLexicon, UserLexiconStats, UserLookupHit};

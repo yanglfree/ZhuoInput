@@ -1,6 +1,7 @@
 use crate::error::DictError;
 use crate::format::{get_u32, get_u64, hash_str, put_u32, put_u64};
 use crate::importers::{parse_custom_phrases, CustomPhrase};
+use crate::system_dict::SyllableStep;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -513,6 +514,87 @@ impl UserLexicon {
             })
             .collect();
         out.sort_by(|a, b| b.boost.cmp(&a.boost));
+        out.truncate(limit);
+        out
+    }
+
+    /// Pattern lookup over user-learned / imported words using `SyllableStep` constraints
+    /// (`Exact` / `Mask`). Queries only the matching initial-letter buckets in `by_initials`, so
+    /// lookup remains O(matched buckets) even with large imported lexicons.
+    pub fn lookup_syllable_pattern(
+        &self,
+        steps: &[SyllableStep],
+        now_ms: u64,
+        limit: usize,
+    ) -> Vec<UserLookupHit> {
+        if self.by_initials.is_empty() || steps.len() < 2 || limit == 0 {
+            return Vec::new();
+        }
+        let mut step_letters: Vec<Vec<u8>> = Vec::with_capacity(steps.len());
+        let mut combos = 1usize;
+        for step in steps {
+            let letters = match step {
+                SyllableStep::Exact(sid) => vec![sid.initial_letter()],
+                SyllableStep::Mask(mask) => mask.initial_letters(),
+            };
+            if letters.is_empty() {
+                return Vec::new();
+            }
+            combos = combos.saturating_mul(letters.len());
+            step_letters.push(letters);
+        }
+        if combos > 64 {
+            return Vec::new();
+        }
+
+        let mut bucket_keys: Vec<String> = Vec::with_capacity(combos);
+        let mut cur = Vec::with_capacity(steps.len());
+        fn collect_keys(
+            idx: usize,
+            step_letters: &[Vec<u8>],
+            cur: &mut Vec<u8>,
+            out: &mut Vec<String>,
+        ) {
+            if idx == step_letters.len() {
+                if let Ok(s) = std::str::from_utf8(cur) {
+                    out.push(s.to_string());
+                }
+                return;
+            }
+            for &ch in &step_letters[idx] {
+                cur.push(ch);
+                collect_keys(idx + 1, step_letters, cur, out);
+                cur.pop();
+            }
+        }
+        collect_keys(0, &step_letters, &mut cur, &mut bucket_keys);
+
+        let mut out: Vec<UserLookupHit> = Vec::new();
+        for ikey in &bucket_keys {
+            let Some(entries) = self.by_initials.get(ikey.as_str()) else {
+                continue;
+            };
+            for (w, sk, cnt, ts, seq) in entries {
+                if self.suppressed.contains(w) {
+                    continue;
+                }
+                let syls = parse_syllable_key(sk);
+                if syls.len() != steps.len()
+                    || !steps.iter().zip(syls.iter()).all(|(st, &s)| st.matches(s))
+                {
+                    continue;
+                }
+                let boost = compute_user_boost(*cnt, *ts, *seq, self.commit_seq, now_ms);
+                out.push(UserLookupHit {
+                    word: w.clone(),
+                    syllables: syls,
+                    boost,
+                    is_used: *ts > 0,
+                    is_key_mru: false,
+                });
+            }
+        }
+        out.sort_by(|a, b| b.boost.cmp(&a.boost).then_with(|| a.word.cmp(&b.word)));
         out.truncate(limit);
         out
     }

@@ -3,7 +3,9 @@ use crate::macros::dynamic_macro_candidates;
 use crate::v_mode::evaluate_v_mode;
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
-use zhuo_dict::{hash_str, hash_two_word_ctx, DictEntryRef, SystemDict, UserLexicon};
+use zhuo_dict::{
+    hash_str, hash_two_word_ctx, DictEntryRef, SyllableMask, SyllableStep, SystemDict, UserLexicon,
+};
 use zhuo_pinyin::{
     build_syllable_dag_with_options, t9_digit_letters, t9_digits_to_dag, MatchKind, SyllableEdge,
     SyllableId, SyllableLattice,
@@ -499,7 +501,121 @@ impl LatticeDecoder {
             }
         }
         if config.enable_abbrev_pinyin && lattice.raw_len >= 2 && lattice.raw_len <= 10 {
+            let has_full_single_exact = lattice.edges.iter().any(|e| {
+                e.start == 0
+                    && e.end as usize == raw_tail.len()
+                    && e.match_kind == MatchKind::Exact
+                    && e.penalty_q8 == 0
+            });
+            let has_clean_full_exact = has_full_single_exact
+                || word_edges.iter().any(|we| {
+                    we.start == 0
+                        && we.end as usize == raw_tail.len()
+                        && !we.has_typo
+                        && !we.has_prefix
+                })
+                || full_paths.iter().any(|p| {
+                    p.segments.len() >= 2
+                        && p.segments.iter().all(|s| !s.has_typo && !s.has_prefix)
+                });
+
+            // 6a. v2 SyllableTrie mixed & progressive prefix recall:
+            //     Handles `Exact + Initial` (`wans`, T9 `9267` -> `晚上`), `Exact + Prefix`
+            //     (`wansh`, T9 `92674` -> `晚上`), and multi-segment mixed queries
+            //     (`weism` / T9 `93476` -> `为什么`, `meiyde` -> `没有的`) without flat
+            //     initials-bucket Top-16 truncation.
+            //     - Skipped when a single complete Exact syllable already covers `0..raw_len`
+            //       (protects `gang` -> `刚` and T9 `746` -> `pin`/`qin`).
+            //     - In Full Pinyin, also skipped when a clean exact full-span decode already exists
+            //       (protects exact sentences like `jinronggang` / `quanzhuan`).
+            let run_trie_patterns = system.has_syllable_trie()
+                && !has_full_single_exact
+                && (is_t9 || !has_clean_full_exact);
+            if run_trie_patterns {
+                let prev_hash = prev_committed.map(hash_str).unwrap_or(0);
+                let patterns = collect_trie_patterns(&lattice);
+                let full_bonus = tuning.full_span_bonus_q8 - tuning.segment_penalty_q8 + 400;
+                let coverage_bonus = (raw_tail.len() as i32) * tuning.coverage_weight_per_byte;
+                for pat in patterns {
+                    let mask_penalty = (pat.single_mask_count as i32) * 900
+                        + (pat.multi_prefix_count as i32) * 550;
+                    let len_bonus = (pat.steps.len() as i32) * 180;
+
+                    for hit in user.lookup_syllable_pattern(&pat.steps, now_ms, 8) {
+                        let sys_base = system
+                            .lookup_unigram_q8(&hit.syllables, &hit.word)
+                            .map(i32::from)
+                            .unwrap_or(-2200);
+                        let user_adj = if !hit.is_used {
+                            (hit.boost as i32).min(600) - UNKNOWN_USER_WORD_PENALTY_Q8
+                        } else {
+                            hit.boost as i32
+                        };
+                        let ctx_bi = if prev_hash != 0 {
+                            let wh = hash_str(&hit.word);
+                            (system.bigram_bonus_hashed(prev_hash, wh) as i32)
+                                .clamp(-tuning.max_sys_bigram_q8, tuning.max_sys_bigram_q8)
+                                + user.bigram_bonus_hashed(prev_hash, wh, now_ms) as i32
+                        } else {
+                            0
+                        };
+                        let score = sys_base
+                            + user_adj
+                            + ctx_bi
+                            - mask_penalty
+                            + full_bonus
+                            + coverage_bonus
+                            + len_bonus;
+                        candidates.push(Candidate {
+                            text: hit.word,
+                            comment: String::new(),
+                            consumed_bytes: raw_tail.len(),
+                            syllables: hit.syllables,
+                            boundaries: Vec::new(),
+                            score,
+                            source: CandidateSource::Abbrev,
+                            has_typo: false,
+                        });
+                    }
+
+                    for entry in system.lookup_syllable_pattern(&pat.steps, 8) {
+                        if user.is_suppressed(entry.word) {
+                            continue;
+                        }
+                        let ctx_bi = if prev_hash != 0 {
+                            let wh = hash_str(entry.word);
+                            (system.bigram_bonus_hashed(prev_hash, wh) as i32)
+                                .clamp(-tuning.max_sys_bigram_q8, tuning.max_sys_bigram_q8)
+                                + user.bigram_bonus_hashed(prev_hash, wh, now_ms) as i32
+                        } else {
+                            0
+                        };
+                        let score = entry.unigram_q8 as i32
+                            + ctx_bi
+                            - mask_penalty
+                            + full_bonus
+                            + coverage_bonus
+                            + len_bonus;
+                        candidates.push(Candidate {
+                            text: entry.word.to_string(),
+                            comment: String::new(),
+                            consumed_bytes: raw_tail.len(),
+                            syllables: entry.syllables(),
+                            boundaries: Vec::new(),
+                            score,
+                            source: CandidateSource::Abbrev,
+                            has_typo: false,
+                        });
+                    }
+                }
+            }
+
+            // 6b. Flat initials-index recall for pure all-initial abbreviations (`nh`, `sgsrf`,
+            //     T9 `476` -> `干什么`), and legacy v1 fallback for exact-constrained sequences.
             let mut abbrev_seqs = collect_abbrev_sequences(&lattice);
+            if run_trie_patterns {
+                abbrev_seqs.retain(|(_, exact_constraints, _)| exact_constraints.is_empty());
+            }
             if is_t9 && lattice.raw_len >= 3 {
                 let has_clean_full = candidates.iter().any(|c| {
                     c.consumed_bytes == raw_tail.len() && !c.has_typo
@@ -1540,6 +1656,212 @@ fn run_beam_viterbi<'a>(
 }
 
 type AbbrevSeq = (Vec<u8>, Vec<(usize, SyllableId)>, usize);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TriePattern {
+    steps: Vec<SyllableStep>,
+    exact_count: usize,
+    multi_prefix_count: usize,
+    single_mask_count: usize,
+}
+
+#[derive(Clone, Copy)]
+enum TrieStepChoice {
+    Exact { end: usize, syl: SyllableId },
+    MultiPrefix { end: usize, mask: SyllableMask },
+    SingleMask { end: usize, mask: SyllableMask },
+}
+
+/// Collect structured mixed/prefix syllable patterns covering `0..lattice.raw_len` for v2
+/// `SyllableTrie` lookup. Collapses all T9 digit letters and multi-byte trailing prefixes into
+/// single `SyllableMask` steps to avoid combinatorial fanout.
+fn collect_trie_patterns(lattice: &SyllableLattice) -> Vec<TriePattern> {
+    let n = lattice.raw_len;
+    if !(2..=10).contains(&n) {
+        return Vec::new();
+    }
+    let bytes = lattice.clean_chars.as_bytes();
+    let mut by_start: Vec<Vec<TrieStepChoice>> = vec![Vec::new(); n + 1];
+
+    // 1) Multi-byte Exact (and Fuzzy) syllables from the lattice.
+    for e in &lattice.edges {
+        if matches!(e.match_kind, MatchKind::Exact | MatchKind::Fuzzy) && e.end > e.start + 1 {
+            let start = e.start as usize;
+            let end = e.end as usize;
+            let list = &mut by_start[start];
+            let dup = list.iter().any(|c| {
+                matches!(c, TrieStepChoice::Exact { end: ce, syl } if *ce == end && *syl == e.syllable)
+            });
+            if !dup {
+                list.push(TrieStepChoice::Exact {
+                    end,
+                    syl: e.syllable,
+                });
+            }
+        }
+    }
+
+    // 2) Collapse all multi-byte trailing Prefix edges (`start..n`, len >= 2) into one mask per start.
+    for (start, slot) in by_start.iter_mut().enumerate().take(n) {
+        if n - start < 2 {
+            continue;
+        }
+        let mut mask = SyllableMask::empty();
+        for e in lattice.edges_from(start) {
+            if e.match_kind == MatchKind::Prefix && e.end as usize == n {
+                mask.insert(e.syllable);
+            }
+        }
+        if !mask.is_empty() {
+            slot.push(TrieStepChoice::MultiPrefix { end: n, mask });
+        }
+    }
+
+    // 3) Single-byte initial / T9-digit mask at each position.
+    for (pos, slot) in by_start.iter_mut().enumerate().take(n) {
+        if pos >= bytes.len() || bytes[pos] == b'\'' {
+            continue;
+        }
+        let mask = if lattice.is_t9 {
+            SyllableMask::from_t9_digit(bytes[pos])
+        } else if matches!(bytes[pos], b'i' | b'u' | b'v') {
+            SyllableMask::empty()
+        } else {
+            SyllableMask::from_initial_letter(bytes[pos])
+        };
+        if !mask.is_empty() {
+            slot.push(TrieStepChoice::SingleMask {
+                end: pos + 1,
+                mask,
+            });
+        }
+    }
+
+    // Prefer concrete longer spans first so bounded DFS explores Exact/MultiPrefix before wildcards.
+    for list in &mut by_start {
+        list.sort_by_key(|c| match *c {
+            TrieStepChoice::Exact { end, syl } => (0u8, std::cmp::Reverse(end), syl.0),
+            TrieStepChoice::MultiPrefix { end, .. } => (1u8, std::cmp::Reverse(end), 0),
+            TrieStepChoice::SingleMask { end, .. } => (2u8, std::cmp::Reverse(end), 0),
+        });
+    }
+
+    let mut results: Vec<TriePattern> = Vec::new();
+    let mut steps: Vec<SyllableStep> = Vec::with_capacity(6);
+
+    #[allow(clippy::too_many_arguments)]
+    fn dfs(
+        pos: usize,
+        target_end: usize,
+        by_start: &[Vec<TrieStepChoice>],
+        apostrophes: &[usize],
+        exact_count: usize,
+        multi_prefix_count: usize,
+        single_mask_count: usize,
+        steps: &mut Vec<SyllableStep>,
+        results: &mut Vec<TriePattern>,
+    ) {
+        if pos == target_end {
+            if steps.len() >= 2
+                && (exact_count + multi_prefix_count) >= 1
+                && (multi_prefix_count + single_mask_count) >= 1
+            {
+                results.push(TriePattern {
+                    steps: steps.clone(),
+                    exact_count,
+                    multi_prefix_count,
+                    single_mask_count,
+                });
+            }
+            return;
+        }
+        if steps.len() >= 6 || results.len() >= 64 {
+            return;
+        }
+        let next_pos = if apostrophes.contains(&pos) {
+            pos + 1
+        } else {
+            pos
+        };
+        if next_pos >= by_start.len() {
+            return;
+        }
+        for &choice in &by_start[next_pos] {
+            match choice {
+                TrieStepChoice::Exact { end, syl } => {
+                    steps.push(SyllableStep::Exact(syl));
+                    dfs(
+                        end,
+                        target_end,
+                        by_start,
+                        apostrophes,
+                        exact_count + 1,
+                        multi_prefix_count,
+                        single_mask_count,
+                        steps,
+                        results,
+                    );
+                    steps.pop();
+                }
+                TrieStepChoice::MultiPrefix { end, mask } => {
+                    steps.push(SyllableStep::Mask(mask));
+                    dfs(
+                        end,
+                        target_end,
+                        by_start,
+                        apostrophes,
+                        exact_count,
+                        multi_prefix_count + 1,
+                        single_mask_count,
+                        steps,
+                        results,
+                    );
+                    steps.pop();
+                }
+                TrieStepChoice::SingleMask { end, mask } => {
+                    // Limit consecutive single-byte masks to avoid wide multi-wildcard fanout.
+                    if single_mask_count >= 2 {
+                        continue;
+                    }
+                    steps.push(SyllableStep::Mask(mask));
+                    dfs(
+                        end,
+                        target_end,
+                        by_start,
+                        apostrophes,
+                        exact_count,
+                        multi_prefix_count,
+                        single_mask_count + 1,
+                        steps,
+                        results,
+                    );
+                    steps.pop();
+                }
+            }
+        }
+    }
+
+    dfs(
+        0,
+        n,
+        &by_start,
+        &lattice.apostrophes,
+        0,
+        0,
+        0,
+        &mut steps,
+        &mut results,
+    );
+
+    results.sort_by(|a, b| {
+        b.exact_count
+            .cmp(&a.exact_count)
+            .then_with(|| b.multi_prefix_count.cmp(&a.multi_prefix_count))
+            .then_with(|| a.steps.len().cmp(&b.steps.len()))
+    });
+    results.truncate(32);
+    results
+}
 
 #[derive(Clone, Copy)]
 enum AbbrevStep {
