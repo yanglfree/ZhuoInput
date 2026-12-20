@@ -1,5 +1,6 @@
 #include "../src/broker/AutoUpdater.h"
 #include "../src/broker/BrokerPipeServer.h"
+#include "../src/broker/FloatingStatusBarWindow.h"
 #include "../src/broker/ScreenshotOverlay.h"
 #include "../src/tip/TipBrokerClient.h"
 #include "ZhuoBrokerProtocol.h"
@@ -156,6 +157,45 @@ int RunWin32PlatformTests(const std::string& dict_path) {
     WIN_CHECK(!std::filesystem::exists(upd_tmp / "zhuo_tip64.dll.123.old"));
     WIN_CHECK(std::filesystem::exists(upd_tmp / "abc.bin"));
     std::filesystem::remove_all(upd_tmp, ec);
+
+    // 6) Floating status bar button clicks deliver callbacks
+    {
+        std::vector<StatusBarButtonId> clicks;
+        FloatingStatusBarWindow bar;
+        WIN_CHECK(bar.Create(
+            GetModuleHandleW(nullptr),
+            FloatingStatusBarWindow::Callbacks{
+                [&clicks](StatusBarButtonId id) { clicks.push_back(id); },
+                {},
+                {}
+            }
+        ));
+        WinAppConfig cfg;
+        cfg.show_status_bar = true;
+        StatusBarVisualState st;
+        st.screenshot_enabled = true;
+        bar.ShowOrUpdate(st, cfg);
+        WIN_CHECK(bar.IsVisible());
+
+        RECT rc{};
+        GetClientRect(bar.Hwnd(), &rc);
+        const float w = static_cast<float>(rc.right);
+        const float scale = (GetDpiForWindow(bar.Hwnd()) > 0) ? (static_cast<float>(GetDpiForWindow(bar.Hwnd())) / 96.0f) : 1.0f;
+        const int y = static_cast<int>(17.0f * scale);
+        auto click = [&](int x) {
+            const LPARAM pt = MAKELPARAM(x, y);
+            SendMessageW(bar.Hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, pt);
+            SendMessageW(bar.Hwnd(), WM_LBUTTONUP, 0, pt);
+        };
+        click(static_cast<int>(w - 48.0f * scale)); // Screenshot
+        click(static_cast<int>(w - 19.0f * scale)); // Preferences
+        WIN_CHECK(clicks.size() == 2);
+        if (clicks.size() == 2) {
+            WIN_CHECK(clicks[0] == StatusBarButtonId::Screenshot);
+            WIN_CHECK(clicks[1] == StatusBarButtonId::Preferences);
+        }
+        bar.Destroy();
+    }
 
     CoUninitialize();
     return g_win32_failures;

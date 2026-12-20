@@ -450,14 +450,16 @@ LRESULT FloatingStatusBarWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM l
         }
 
         case WM_LBUTTONUP: {
-            if (mouse_captured_) {
-                ReleaseCapture();
-                mouse_captured_ = false;
-            }
+            // Snapshot state before ReleaseCapture: it synchronously delivers
+            // WM_CAPTURECHANGED, which clears dragging_ and pressed_btn_.
             const bool was_dragging = dragging_;
             const StatusBarButtonId start_btn = pressed_btn_;
             dragging_ = false;
             pressed_btn_ = StatusBarButtonId::None;
+            if (mouse_captured_) {
+                mouse_captured_ = false;
+                ReleaseCapture();
+            }
 
             if (was_dragging) {
                 RECT wr{};

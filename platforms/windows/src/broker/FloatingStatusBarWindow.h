@@ -40,6 +40,7 @@ public:
     void ShowOrUpdate(const StatusBarVisualState& state, const WinAppConfig& cfg);
     void Hide();
     bool IsVisible() const { return visible_; }
+    HWND Hwnd() const { return hwnd_; }
 
 private:
     bool EnsureD2D();
