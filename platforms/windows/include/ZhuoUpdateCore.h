@@ -4,7 +4,7 @@
 #include <string>
 
 #ifndef ZHUO_APP_VERSION_STR
-#define ZHUO_APP_VERSION_STR "0.2.0"
+#define ZHUO_APP_VERSION_STR "0.2.1"
 #endif
 
 namespace zhuo::win {

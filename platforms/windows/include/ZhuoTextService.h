@@ -103,7 +103,13 @@ public:
     void SetComposition(ITfComposition* comp);
     void ClearCompositionRef();
     void UpdateModeStateFromResult(const KeyResultPayload& res);
-    void ReportCaretRectToBroker(const CaretRectDto& rect);
+    void ReportCaretRectToBroker(const CaretRectDto& rect, bool is_exact = true);
+    CaretRectDto QueryFallbackCaretRect() const;
+    bool HasExactCaret() const { return has_exact_caret_; }
+    void ClearLastExactCaret();
+    void ScheduleDeferredCaretQuery();
+    void CancelDeferredCaretQuery();
+    static bool IsPlausibleTextExtRect(ITfContextView* view, const RECT& rc);
 
 private:
     bool InitCallbackWindow();
@@ -117,9 +123,12 @@ private:
     void SyncOpenCloseCompartment();
     bool EnsureSessionOpened();
     bool IsContextDisabled(ITfContext* pic) const;
-    CaretRectDto QueryCaretRect(ITfContext* pic) const;
+    CaretRectDto QueryGuiCaretRect() const;
+    CaretRectDto QueryHudAnchorRect(ITfContext* pic);
+    CaretRectDto QueryCaretRect(ITfContext* pic);
     void ApplyResultAsync(ITfContext* pic, const KeyResultPayload& res);
     void PullAndApplyPendingResult();
+    void HandleDeferredCaretTimer();
     HRESULT HandleKeyPhase(ITfContext* pic, uint8_t kind, bool is_test, WPARAM wParam, LPARAM lParam, BOOL* pfEaten);
 
     static LRESULT CALLBACK CallbackWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -142,6 +151,9 @@ private:
     uint64_t session_id_ = 0;
     std::string app_id_;
     TwoPhaseKeyCache key_cache_{};
+    bool deferred_caret_timer_pending_ = false;
+    bool has_exact_caret_ = false;
+    CaretRectDto last_exact_caret_{};
     uint8_t input_mode_ = 0;
     uint8_t punctuation_mode_ = 0;
     uint8_t charset_mode_ = 0;

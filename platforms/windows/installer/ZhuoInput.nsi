@@ -13,6 +13,12 @@ Unicode True
   !define OUT_FILE "../../../build/windows/dist/ZhuoInputSetup-${WIN_ARCH}.exe"
 !endif
 
+!ifdef NSIS_WIN32_MAKENSIS
+  !define HOST_SEP "\"
+!else
+  !define HOST_SEP "/"
+!endif
+
 Name "卓输入法 (ZhuoInput ${APP_VERSION} ${WIN_ARCH})"
 OutFile "${OUT_FILE}"
 InstallDir "$PROGRAMFILES64\ZhuoInput"
@@ -115,7 +121,7 @@ Section "ZhuoInput Core" SecCore
   ; Gracefully stop any running broker before replacing binaries
   ${If} ${FileExists} "$INSTDIR\ZhuoBroker.exe"
     nsExec::ExecToLog '"$INSTDIR\ZhuoBroker.exe" --shutdown'
-    Sleep 350
+    Sleep 800
   ${EndIf}
 
   ; Sweep stale side-by-side .old DLL/EXE copies left behind by prior locked upgrades
@@ -129,17 +135,17 @@ Section "ZhuoInput Core" SecCore
   !insertmacro SafeMoveAsideIfLocked "$INSTDIR\system.zdict"
 
 !if "${WIN_ARCH}" == "arm64"
-  File /oname=ZhuoBroker.exe "${DIST_DIR}/ZhuoBroker-arm64.exe"
-  File "${DIST_DIR}/zhuo_tip_arm64.dll"
-  File "${DIST_DIR}/zhuo_tip32.dll"
-  File /oname=zhuo-cli.exe "${DIST_DIR}/zhuo-cli-arm64.exe"
-  File "${DIST_DIR}/system.zdict"
+  File /oname=ZhuoBroker.exe "${DIST_DIR}${HOST_SEP}ZhuoBroker-arm64.exe"
+  File "${DIST_DIR}${HOST_SEP}zhuo_tip_arm64.dll"
+  File "${DIST_DIR}${HOST_SEP}zhuo_tip32.dll"
+  File /oname=zhuo-cli.exe "${DIST_DIR}${HOST_SEP}zhuo-cli-arm64.exe"
+  File "${DIST_DIR}${HOST_SEP}system.zdict"
 !else
-  File "${DIST_DIR}/ZhuoBroker.exe"
-  File "${DIST_DIR}/zhuo_tip64.dll"
-  File "${DIST_DIR}/zhuo_tip32.dll"
-  File "${DIST_DIR}/zhuo-cli.exe"
-  File "${DIST_DIR}/system.zdict"
+  File "${DIST_DIR}${HOST_SEP}ZhuoBroker.exe"
+  File "${DIST_DIR}${HOST_SEP}zhuo_tip64.dll"
+  File "${DIST_DIR}${HOST_SEP}zhuo_tip32.dll"
+  File "${DIST_DIR}${HOST_SEP}zhuo-cli.exe"
+  File "${DIST_DIR}${HOST_SEP}system.zdict"
 !endif
 
   UserInfo::GetAccountType

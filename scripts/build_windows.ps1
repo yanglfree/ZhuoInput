@@ -10,7 +10,7 @@ $WinDir = Join-Path $RootDir "platforms\windows"
 $BuildRoot = Join-Path $RootDir "build\windows"
 $DistDir = Join-Path $BuildRoot "dist"
 $DictSrc = Join-Path $RootDir "data\compiled\system.zdict"
-$AppVersion = if ($env:ZHUO_VERSION) { $env:ZHUO_VERSION } else { "0.2.0" }
+$AppVersion = if ($env:ZHUO_VERSION) { $env:ZHUO_VERSION } else { "0.2.1" }
 
 if (-not (Test-Path $DictSrc)) {
     throw "Missing $DictSrc. Build system.zdict first with zhuo-cli build-dict."
@@ -35,6 +35,7 @@ cmake --build "$BuildRoot\x64" --config Release
 Write-Host "[windows] Building x86 WoW64 zhuo_tip32.dll..."
 cmake -S $WinDir -B "$BuildRoot\x86" -A Win32 `
     -DZHUO_WIN_ARCH=x86 `
+    -DZHUO_APP_VERSION="$AppVersion" `
     -DZHUO_BUILD_TIP=ON `
     -DZHUO_BUILD_BROKER=OFF
 cmake --build "$BuildRoot\x86" --config Release
@@ -55,7 +56,8 @@ Copy-Item $DictSrc "$DistDir\system.zdict" -Force
 
 if ($BuildInstaller) {
     Write-Host "[windows] Building NSIS installer..."
-    makensis "/DAPP_VERSION=$AppVersion" "/DDIST_DIR=$DistDir" "/DOUT_FILE=$DistDir\ZhuoInputSetup-x64.exe" "$WinDir\installer\ZhuoInput.nsi"
+    makensis "/INPUTCHARSET" "UTF8" "/DAPP_VERSION=$AppVersion" "/DDIST_DIR=$DistDir" "/DOUT_FILE=$DistDir\ZhuoInputSetup-x64.exe" "$WinDir\installer\ZhuoInput.nsi"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
 Write-Host "[windows] DONE: $DistDir"

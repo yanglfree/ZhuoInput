@@ -338,7 +338,7 @@ struct BrokerAppState {
     void ApplyUiEffects(const UiEffects& eff) {
         const WinAppConfig cfg = manager.GetConfig();
         if (eff.update_candidate) {
-            candidate_wnd.ShowOrUpdate(eff.candidate_result, eff.caret_rect, cfg);
+            candidate_wnd.ShowOrUpdate(eff.candidate_result, eff.expanded_grid, eff.caret_rect, cfg);
         } else if (eff.hide_candidate) {
             candidate_wnd.Hide();
         }
@@ -355,7 +355,9 @@ struct BrokerAppState {
         if (eff.trigger_update_check) {
             updater.CheckForUpdatesAsync(true);
         }
-        if (eff.open_preferences) {
+        if (eff.open_lexicon_import) {
+            prefs_wnd.ShowImportDialog();
+        } else if (eff.open_preferences) {
             prefs_wnd.Show(PrefTab::General);
         }
         if (eff.start_screenshot) {
@@ -496,20 +498,47 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     }
 
     const std::wstring mutex_name = BuildPerUserBrokerMutexNameWin32();
-    HANDLE singleton_mutex = CreateMutexW(nullptr, FALSE, mutex_name.c_str());
-    const bool already_running = (GetLastError() == ERROR_ALREADY_EXISTS);
+    HANDLE singleton_mutex = CreateMutexW(nullptr, TRUE, mutex_name.c_str());
+    bool owns_mutex = (singleton_mutex != nullptr) && (GetLastError() != ERROR_ALREADY_EXISTS);
 
-    if (already_running) {
+    if (!owns_mutex) {
         if (shutdown_only) {
-            SendControlToExistingBroker(BrokerControlKind::ShutdownBroker);
-        } else if (open_screenshot) {
+            if (SendControlToExistingBroker(BrokerControlKind::ShutdownBroker) && singleton_mutex) {
+                const DWORD wait_rc = WaitForSingleObject(singleton_mutex, 4000);
+                if (wait_rc == WAIT_OBJECT_0 || wait_rc == WAIT_ABANDONED) {
+                    ReleaseMutex(singleton_mutex);
+                }
+            }
+            if (singleton_mutex) CloseHandle(singleton_mutex);
+            CoUninitialize();
+            return 0;
+        }
+        if (!upgraded_version.empty() && singleton_mutex) {
+            const DWORD wait_rc = WaitForSingleObject(singleton_mutex, 5000);
+            if (wait_rc == WAIT_OBJECT_0 || wait_rc == WAIT_ABANDONED) {
+                owns_mutex = true;
+            }
+        } else if (activate_ime) {
+            if (!SendControlToExistingBroker(BrokerControlKind::ActivateIme) && singleton_mutex) {
+                const DWORD wait_rc = WaitForSingleObject(singleton_mutex, 5000);
+                if (wait_rc == WAIT_OBJECT_0 || wait_rc == WAIT_ABANDONED) {
+                    owns_mutex = true;
+                }
+            } else {
+                if (singleton_mutex) CloseHandle(singleton_mutex);
+                CoUninitialize();
+                return 0;
+            }
+        }
+    }
+
+    if (!owns_mutex) {
+        if (open_screenshot) {
             SendControlToExistingBroker(BrokerControlKind::BeginScreenshot);
         } else if (!import_path.empty()) {
             SendControlToExistingBroker(BrokerControlKind::ImportFile, import_path);
         } else if (open_prefs) {
             SendControlToExistingBroker(BrokerControlKind::OpenPreferences);
-        } else if (activate_ime) {
-            SendControlToExistingBroker(BrokerControlKind::ActivateIme);
         } else if (!daemon_mode) {
             // Launched manually from Start Menu without flags while daemon is running: show Preferences.
             SendControlToExistingBroker(BrokerControlKind::OpenPreferences);
@@ -520,7 +549,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     }
 
     if (shutdown_only) {
-        if (singleton_mutex) CloseHandle(singleton_mutex);
+        if (singleton_mutex) {
+            ReleaseMutex(singleton_mutex);
+            CloseHandle(singleton_mutex);
+        }
         CoUninitialize();
         return 0;
     }
@@ -538,7 +570,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             L"\u5353\u8F93\u5165\u6CD5 (ZhuoBroker)",
             MB_OK | MB_ICONERROR
         );
-        if (singleton_mutex) CloseHandle(singleton_mutex);
+        if (singleton_mutex) {
+            ReleaseMutex(singleton_mutex);
+            CloseHandle(singleton_mutex);
+        }
         CoUninitialize();
         return 1;
     }
@@ -576,16 +611,48 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     app.candidate_wnd.Create(
         hInstance,
-        [&app](uint32_t idx) {
-            UiEffects eff{};
-            if (app.manager.OnCandidateClicked(idx, eff)) {
-                app.ApplyUiEffects(eff);
-            }
-        },
-        [&app](bool forward) {
-            UiEffects eff{};
-            if (app.manager.OnPageStep(forward, eff)) {
-                app.ApplyUiEffects(eff);
+        CandidateWindow::Callbacks{
+            [&app](uint32_t idx) {
+                UiEffects eff{};
+                if (app.manager.OnCandidateClicked(idx, eff)) {
+                    app.ApplyUiEffects(eff);
+                }
+            },
+            [&app](bool forward) {
+                UiEffects eff{};
+                if (app.manager.OnPageStep(forward, eff)) {
+                    app.ApplyUiEffects(eff);
+                }
+            },
+            [&app]() {
+                UiEffects eff{};
+                if (app.manager.OnToggleExpandGrid(eff)) {
+                    app.ApplyUiEffects(eff);
+                }
+            },
+            [&app](CandidateGridFilter filter) {
+                UiEffects eff{};
+                if (app.manager.OnChangeExpandGridFilter(filter, eff)) {
+                    app.ApplyUiEffects(eff);
+                }
+            },
+            [&app](uint32_t global_idx) {
+                UiEffects eff{};
+                if (app.manager.OnExpandedCandidateClicked(global_idx, eff)) {
+                    app.ApplyUiEffects(eff);
+                }
+            },
+            [&app](int32_t delta_rows) {
+                UiEffects eff{};
+                if (app.manager.OnExpandedGridScroll(delta_rows, eff)) {
+                    app.ApplyUiEffects(eff);
+                }
+            },
+            [&app](int32_t target_row) {
+                UiEffects eff{};
+                if (app.manager.OnExpandedGridScrollToRow(target_row, eff)) {
+                    app.ApplyUiEffects(eff);
+                }
             }
         }
     );
@@ -650,6 +717,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             },
             [&app](const std::string& toast) {
                 app.hud_wnd.ShowBottomToast(toast);
+            },
+            [&app](const std::string& hex_color, double ink_width) {
+                WinAppConfig cfg = app.manager.GetConfig();
+                cfg.screenshot_ink_color = hex_color;
+                cfg.screenshot_ink_width = ink_width;
+                app.manager.UpdateConfigAndSync(cfg);
             }
         }
     );
@@ -680,6 +753,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         PreferencesWindow::Callbacks{
             [&app](const WinAppConfig& cfg) {
                 app.screenshot.ApplyHotkeyConfig(cfg);
+                app.candidate_wnd.RefreshAppearanceIfVisible(cfg);
                 app.RefreshTrayAndStatusBar();
             },
             [&app]() {
@@ -801,7 +875,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     }
     app.manager.Shutdown();
 
-    if (singleton_mutex) CloseHandle(singleton_mutex);
+    if (singleton_mutex) {
+        ReleaseMutex(singleton_mutex);
+        CloseHandle(singleton_mutex);
+    }
     CoUninitialize();
     return 0;
 }

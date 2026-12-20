@@ -12,7 +12,10 @@ enum LangBarMenuId : UINT {
     ID_LANGBAR_TOGGLE_MODE = 1001,
     ID_LANGBAR_TOGGLE_CHARSET = 1002,
     ID_LANGBAR_TOGGLE_PUNCT = 1003,
-    ID_LANGBAR_PREFERENCES = 1004,
+    ID_LANGBAR_TOGGLE_ORIENT = 1004,
+    ID_LANGBAR_SCREENSHOT = 1005,
+    ID_LANGBAR_IMPORT_LEXICON = 1006,
+    ID_LANGBAR_PREFERENCES = 1007,
 };
 
 } // namespace
@@ -100,12 +103,19 @@ HRESULT STDMETHODCALLTYPE ZhuoTextService::InitMenu(ITfMenu* pMenu) {
     const wchar_t* mode_lbl = (input_mode_ == 0) ? L"\u5207\u6362\u4E3A\u82F1\u6587 (Shift)" : L"\u5207\u6362\u4E3A\u4E2D\u6587 (Shift)";
     const wchar_t* charset_lbl = (charset_mode_ == 1) ? L"\u5207\u6362\u4E3A\u7B80\u4F53 (Ctrl+Shift+F)" : L"\u5207\u6362\u4E3A\u7E41\u4F53 (Ctrl+Shift+F)";
     const wchar_t* punct_lbl = (punctuation_mode_ == 0) ? L"\u5207\u6362\u4E3A\u82F1\u6587\u6807\u70B9 (Ctrl+.)" : L"\u5207\u6362\u4E3A\u4E2D\u6587\u6807\u70B9 (Ctrl+.)";
+    const wchar_t* orient_lbl = L"\u5019\u9009\u7A97\uFF1A\u5207\u6362\u6A2A\u6392 / \u7AD6\u6392";
+    const wchar_t* shot_lbl = L"\u622A\u56FE (\u4EFF\u5FAE\u4FE1)";
+    const wchar_t* import_lbl = L"\u5BFC\u5165\u641C\u72D7\u7EC6\u80DE\u8BCD\u5E93 (.scel) / Rime \u8BCD\u5E93...";
     const wchar_t* prefs_lbl = L"\u5353\u8F93\u5165\u6CD5\u504F\u597D\u8BBE\u7F6E...";
 
     pMenu->AddMenuItem(ID_LANGBAR_TOGGLE_MODE, 0, nullptr, nullptr, mode_lbl, static_cast<ULONG>(wcslen(mode_lbl)), nullptr);
     pMenu->AddMenuItem(ID_LANGBAR_TOGGLE_CHARSET, 0, nullptr, nullptr, charset_lbl, static_cast<ULONG>(wcslen(charset_lbl)), nullptr);
     pMenu->AddMenuItem(ID_LANGBAR_TOGGLE_PUNCT, 0, nullptr, nullptr, punct_lbl, static_cast<ULONG>(wcslen(punct_lbl)), nullptr);
+    pMenu->AddMenuItem(ID_LANGBAR_TOGGLE_ORIENT, 0, nullptr, nullptr, orient_lbl, static_cast<ULONG>(wcslen(orient_lbl)), nullptr);
     pMenu->AddMenuItem(0, TF_LBMENUF_SEPARATOR, nullptr, nullptr, L"", 0, nullptr);
+    pMenu->AddMenuItem(ID_LANGBAR_SCREENSHOT, 0, nullptr, nullptr, shot_lbl, static_cast<ULONG>(wcslen(shot_lbl)), nullptr);
+    pMenu->AddMenuItem(0, TF_LBMENUF_SEPARATOR, nullptr, nullptr, L"", 0, nullptr);
+    pMenu->AddMenuItem(ID_LANGBAR_IMPORT_LEXICON, 0, nullptr, nullptr, import_lbl, static_cast<ULONG>(wcslen(import_lbl)), nullptr);
     pMenu->AddMenuItem(ID_LANGBAR_PREFERENCES, 0, nullptr, nullptr, prefs_lbl, static_cast<ULONG>(wcslen(prefs_lbl)), nullptr);
     return S_OK;
 }
@@ -116,11 +126,20 @@ HRESULT STDMETHODCALLTYPE ZhuoTextService::OnMenuSelect(UINT wID) {
         broker_->SendControlCommand(BrokerControlKind::OpenPreferences);
         return S_OK;
     }
+    if (wID == ID_LANGBAR_IMPORT_LEXICON) {
+        broker_->SendControlCommand(BrokerControlKind::OpenPreferences, "lexicon");
+        return S_OK;
+    }
+    if (wID == ID_LANGBAR_SCREENSHOT) {
+        broker_->SendControlCommand(BrokerControlKind::BeginScreenshot);
+        return S_OK;
+    }
     if (!EnsureSessionOpened()) return S_OK;
 
     ToggleCommandKind kind = ToggleCommandKind::InputMode;
     if (wID == ID_LANGBAR_TOGGLE_CHARSET) kind = ToggleCommandKind::Charset;
     else if (wID == ID_LANGBAR_TOGGLE_PUNCT) kind = ToggleCommandKind::Punctuation;
+    else if (wID == ID_LANGBAR_TOGGLE_ORIENT) kind = ToggleCommandKind::Orientation;
     else if (wID != ID_LANGBAR_TOGGLE_MODE) return S_OK;
 
     KeyResultPayload res{};

@@ -42,14 +42,17 @@ public:
     bool IsVisible() const { return visible_; }
     HWND Hwnd() const { return hwnd_; }
 
+    StatusBarLayoutResult ComputeDWriteLayout(const StatusBarVisualState& state) const;
+    void PaintTarget(ID2D1RenderTarget* rt, const CandidatePalette& palette);
+
 private:
     bool EnsureD2D();
     void RenderAndPresent(bool keep_current_position);
-    void PaintTarget(ID2D1RenderTarget* rt, const CandidatePalette& palette);
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
 
     HWND hwnd_ = nullptr;
+    HWND tooltip_hwnd_ = nullptr;
     ID2D1Factory* d2d_factory_ = nullptr;
     IDWriteFactory* dwrite_factory_ = nullptr;
     ID2D1DCRenderTarget* dc_target_ = nullptr;
@@ -63,10 +66,12 @@ private:
     bool visible_ = false;
     StatusBarButtonId hover_btn_ = StatusBarButtonId::None;
     StatusBarButtonId pressed_btn_ = StatusBarButtonId::None;
+    StatusBarButtonId tooltip_btn_ = StatusBarButtonId::None;
     bool mouse_captured_ = false;
     bool dragging_ = false;
     POINT drag_start_cursor_{};
     POINT drag_start_wnd_{};
+    void UpdateTooltipForHover(StatusBarButtonId btn);
 };
 
 } // namespace zhuo::win

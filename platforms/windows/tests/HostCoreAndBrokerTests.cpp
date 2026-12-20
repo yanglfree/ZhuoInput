@@ -13,7 +13,7 @@
 #include <vector>
 
 #ifdef ZHUO_WIN32_PLATFORM_TESTS
-int RunWin32PlatformTests(const std::string& dict_path);
+int RunWin32PlatformTests(const std::string& dict_path, const std::string& dump_ui_dir);
 #endif
 
 namespace {
@@ -122,6 +122,15 @@ void TestTranslatorAndAntiStuckShiftTwoPhaseCache() {
     CHECK(d_shift.has_side_effects);
     CHECK(!cache.ConsumeOnKey(ZHUO_KEY_UP, ZHUO_VK_LSHIFT, 0x2A).has_value());
 
+    // CapsLock KeyDown maps to ZHUO_FLAGS_CHANGED while KeyUp stays ZHUO_KEY_UP (no double HUD badge)
+    auto ev_caps_down = TranslateWin32KeyEvent(ZHUO_KEY_DOWN, ZHUO_VK_CAPITAL, 0, false, false, false, false, true, 1000, 480);
+    auto ev_caps_up = TranslateWin32KeyEvent(ZHUO_KEY_UP, ZHUO_VK_CAPITAL, 0, false, false, false, false, true, 1050, 480);
+    CHECK_EQ(ev_caps_down.kind, uint8_t(ZHUO_FLAGS_CHANGED));
+    CHECK_EQ(ev_caps_up.kind, uint8_t(ZHUO_KEY_UP));
+    const auto d_caps = cache.EvaluateTestResult(ZHUO_KEY_DOWN, ZHUO_VK_CAPITAL, 0x3A, shift_res);
+    CHECK(!d_caps.should_eat_test_key);
+    CHECK(d_caps.has_side_effects);
+
     // Normal consumed letter IS eaten on TestKeyDown and consumed once on OnKeyDown
     KeyResultPayload letter_res{};
     letter_res.consumed = true;
@@ -221,6 +230,55 @@ void TestCandidateLayoutAndMultiMonitorClamping() {
         layout.next_page_rect.y + 2.0f
     );
     CHECK_EQ(static_cast<int>(hit_next.type), static_cast<int>(LayoutHitType::NextPage));
+
+    const auto hit_expand = HitTestCandidateLayout(
+        layout,
+        layout.expand_btn_rect.x + 2.0f,
+        layout.expand_btn_rect.y + 2.0f
+    );
+    CHECK_EQ(static_cast<int>(hit_expand.type), static_cast<int>(LayoutHitType::ExpandToggle));
+
+    // Expanded grid layout, single-char filter & hit testing
+    ExpandedGridState grid_state;
+    grid_state.active = true;
+    grid_state.columns = 5;
+    grid_state.filter = CandidateGridFilter::All;
+    for (uint32_t i = 0; i < 32; ++i) {
+        ExpandedCandidateItem it;
+        it.global_index = i;
+        it.text = (i == 0) ? "\xE4\xBA\x8B\xE9\xA1\xB9" : ((i == 1) ? "shixiang" : "\xE6\x97\xB6");
+        it.comment = (i == 1) ? "\xE8\x8B\xB1\xE6\x96\x87" : "";
+        grid_state.all_candidates.push_back(std::move(it));
+    }
+    grid_state.highlighted_display_index = 6; // Row 1, Col 1
+    const auto exp_all = ComputeExpandedGridLayout(res, grid_state, 15.0f);
+    CHECK(exp_all.show_filter_tabs);
+    CHECK(exp_all.show_scrollbar);
+    CHECK_EQ(exp_all.cells.size(), size_t(32));
+    CHECK(!exp_all.cells[0].active_row);
+    CHECK(exp_all.cells[6].active_row);
+    CHECK(exp_all.cells[6].highlighted);
+    CHECK_EQ(exp_all.cells[6].index_label, std::string("2"));
+
+    const auto hit_filter_single = HitTestExpandedGridLayout(
+        exp_all,
+        exp_all.filter_single_rect.x + 4.0f,
+        exp_all.filter_single_rect.y + 4.0f
+    );
+    CHECK_EQ(static_cast<int>(hit_filter_single.type), static_cast<int>(ExpandedGridHitType::FilterSingle));
+
+    const auto hit_cell_6 = HitTestExpandedGridLayout(
+        exp_all,
+        exp_all.cells[6].rect.x + 4.0f,
+        exp_all.cells[6].rect.y + 4.0f
+    );
+    CHECK_EQ(static_cast<int>(hit_cell_6.type), static_cast<int>(ExpandedGridHitType::Cell));
+    CHECK_EQ(hit_cell_6.global_index, uint32_t(6));
+
+    grid_state.filter = CandidateGridFilter::SingleChar;
+    grid_state.highlighted_display_index = 0;
+    const auto exp_single = ComputeExpandedGridLayout(res, grid_state, 15.0f);
+    CHECK_EQ(exp_single.cells.size(), size_t(30)); // Excludes multi-char item 0 and English item 1
 
     const PixelRect work{0, 0, 1920, 1040};
     const CaretRectDto near_br{1860, 1000, 1862, 1020, true};
@@ -485,7 +543,190 @@ void TestBrokerSessionManagerEndToEnd(const std::string& dict_path) {
     CHECK(!mgr.IsImeSelected());
     CHECK(eff.refresh_status_bar);
 
-    // 10) PID disconnect cleanup
+    // 10) Expanded multi-row candidate grid navigation, filtering & async mouse selection
+    CHECK(mgr.HandleFrame(1001, "notepad.exe", EncodeOpenSessionRequest({1001, 0x1234, "notepad.exe"}, 3), rep, eff));
+    OpenSessionReply grid_orep{};
+    CHECK(DecodeOpenSessionReply(rep.data(), rep.size(), grid_orep));
+    const uint64_t gsid = grid_orep.session_id;
+    auto send_grid_key = [&](uint32_t ch, uint32_t vk, uint8_t kind = ZHUO_KEY_DOWN, uint32_t mods = 0) -> KeyResultPayload {
+        ProcessKeyRequest pk{};
+        pk.session_id = gsid;
+        pk.kind = kind;
+        pk.vk_code = vk;
+        pk.unicode = ch;
+        pk.modifiers = mods;
+        pk.timestamp_ms = 1764050000100ULL;
+        pk.tz_offset_minutes = 480;
+        pk.caret_rect = CaretRectDto{300, 400, 302, 420, true};
+        CHECK(mgr.HandleFrame(1001, "notepad.exe", EncodeProcessKeyRequest(pk), rep, eff));
+        KeyResultPayload out{};
+        CHECK(DecodeKeyResultReply(rep.data(), rep.size(), out));
+        return out;
+    };
+    for (char ch : std::string("shi")) {
+        send_grid_key(static_cast<uint32_t>(ch), static_cast<uint32_t>(ch - 'a' + 'A'));
+    }
+    CHECK(eff.candidate_result.total_pages > 1);
+    {
+        // Down Arrow opens expanded grid on row 2
+        const auto down_res = send_grid_key(0, 0x28);
+        CHECK(down_res.consumed);
+        CHECK(eff.update_candidate);
+        CHECK(eff.expanded_grid.active);
+        CHECK_EQ(eff.expanded_grid.highlighted_display_index, eff.expanded_grid.columns);
+        CHECK(eff.expanded_grid.all_candidates.size() >= 70);
+        bool found_shi_char = false;
+        for (const auto& c : eff.expanded_grid.all_candidates) {
+            if (c.text == "\xE5\xB1\x8E") { // "屎"
+                found_shi_char = true;
+                break;
+            }
+        }
+        CHECK(found_shi_char);
+
+        // KeyUp of Down Arrow must NOT collapse the expanded grid
+        send_grid_key(0, 0x28, ZHUO_KEY_UP);
+        CHECK(eff.expanded_grid.active);
+
+        // Escape collapses grid without clearing preedit
+        const auto esc_grid = send_grid_key(0, 0x1B);
+        CHECK(esc_grid.consumed);
+        CHECK(!eff.expanded_grid.active);
+        CHECK_EQ(esc_grid.preedit_text, std::string("shi"));
+        send_grid_key(0, 0x1B); // Second Escape clears preedit
+
+        // shixiang: Tab opens expanded grid; second Tab toggles SingleChar filter where "屎" is listed;
+        // Down Arrow moves to row 2 and digit '1' commits/locks first item of row 2
+        for (char ch : std::string("shixiang")) {
+            send_grid_key(static_cast<uint32_t>(ch), static_cast<uint32_t>(ch - 'a' + 'A'));
+        }
+        send_grid_key('\t', 0x09);
+        CHECK(eff.expanded_grid.active);
+        CHECK_EQ(static_cast<int>(eff.expanded_grid.filter), static_cast<int>(CandidateGridFilter::All));
+        const size_t singles = CountSingleCharCandidates(eff.expanded_grid.all_candidates);
+        CHECK(singles > 0 && singles < eff.expanded_grid.all_candidates.size());
+        send_grid_key('\t', 0x09);
+        CHECK(eff.expanded_grid.active);
+        CHECK_EQ(static_cast<int>(eff.expanded_grid.filter), static_cast<int>(CandidateGridFilter::SingleChar));
+        const auto single_list = FilterExpandedCandidates(eff.expanded_grid.all_candidates, eff.expanded_grid.filter);
+        bool single_has_shi = false;
+        for (const auto& c : single_list) {
+            if (c.text == "\xE5\xB1\x8E") {
+                single_has_shi = true;
+                break;
+            }
+        }
+        CHECK(single_has_shi);
+
+        send_grid_key(0, 0x28); // Down Arrow -> row 2
+        const int32_t cols = eff.expanded_grid.columns;
+        const std::string expected_pick = single_list.size() > static_cast<size_t>(cols) ? single_list[cols].text : single_list[0].text;
+        const auto pick_res = send_grid_key('1', '1');
+        CHECK(!eff.expanded_grid.active);
+        CHECK(pick_res.preedit_text.rfind(expected_pick, 0) == 0);
+        send_grid_key(0, 0x1B); // clear remaining preedit
+
+        // Mouse click inside expanded grid triggers async pull commit
+        for (char ch : std::string("shi")) {
+            send_grid_key(static_cast<uint32_t>(ch), static_cast<uint32_t>(ch - 'a' + 'A'));
+        }
+        send_grid_key('\t', 0x09);
+        CHECK(eff.expanded_grid.active);
+        const uint32_t pick_global = eff.expanded_grid.all_candidates.front().global_index;
+        CHECK(mgr.OnExpandedCandidateClicked(pick_global, eff));
+        CHECK(!eff.expanded_grid.active);
+        CHECK_EQ(eff.notify_hwnd, uint64_t(0x1234));
+        CHECK(mgr.HandleFrame(1001, "notepad.exe", EncodePullPendingRequest({gsid}), rep, eff));
+        PullPendingReply grid_pull{};
+        CHECK(DecodePullPendingReply(rep.data(), rep.size(), grid_pull));
+        CHECK(grid_pull.has_result);
+        CHECK(grid_pull.result.has_commit);
+    }
+
+    // 10b) PreeditCaret mode mid-string navigation & editing
+    {
+        auto c2 = mgr.GetConfig();
+        c2.arrow_keys_mode = "preedit_caret";
+        CHECK(mgr.UpdateConfigAndSync(c2));
+        for (char ch : std::string("nihao")) {
+            send_grid_key(static_cast<uint32_t>(ch), static_cast<uint32_t>(ch - 'a' + 'A'));
+        }
+        CHECK_EQ(eff.candidate_result.preedit_text, std::string("ni'hao"));
+        CHECK_EQ(eff.candidate_result.preedit_caret_utf16, uint32_t(6));
+        const auto left_res = send_grid_key(0, 0x25); // Left by syllable -> caret 3
+        CHECK_EQ(left_res.preedit_caret_utf16, uint32_t(3));
+        send_grid_key(0, 0x08); // Backspace deletes 'i'
+        send_grid_key('i', 'I'); // Re-insert 'i' at caret
+        CHECK_EQ(eff.candidate_result.preedit_text, std::string("ni'hao"));
+        CHECK_EQ(eff.candidate_result.candidates.front().text, std::string("\xE4\xBD\xA0\xE5\xA5\xBD"));
+        const auto commit_caret = send_grid_key(' ', 0x20);
+        CHECK_EQ(commit_caret.commit_text, std::string("\xE4\xBD\xA0\xE5\xA5\xBD"));
+        c2.arrow_keys_mode = "candidate_highlight";
+        CHECK(mgr.UpdateConfigAndSync(c2));
+    }
+
+    // 10c) Anti-flicker caret stability:
+    //   - Focus-time ActivateSession rect anchors HUD only and must NOT flash candidate at stale/corner pos
+    //   - Invalid caret on first ProcessKey holds candidate popup until UpdateCaretRect arrives
+    //   - KeyUp with fallback rect must NOT overwrite exact caret
+    //   - Duplicate UpdateCaretRect with unchanged (left, top, bottom) does NOT emit redundant repaint
+    {
+        CHECK(mgr.HandleFrame(1001, "wechat.exe", EncodeOpenSessionRequest({1001, 0x2222, "wechat.exe"}, 5), rep, eff));
+        OpenSessionReply wc_rep{};
+        CHECK(DecodeOpenSessionReply(rep.data(), rep.size(), wc_rep));
+        const uint64_t wsid = wc_rep.session_id;
+
+        const CaretRectDto corner_focus_rect{124, 148, 126, 166, true};
+        CHECK(mgr.HandleFrame(1001, "wechat.exe", EncodeActivateSessionRequest({wsid, corner_focus_rect, "wechat.exe"}, 5), rep, eff));
+
+        ProcessKeyRequest pk{};
+        pk.session_id = wsid;
+        pk.kind = ZHUO_KEY_DOWN;
+        pk.vk_code = 'N';
+        pk.unicode = 'n';
+        pk.caret_rect = CaretRectDto{}; // invalid (no GetTextExt yet before composition)
+        CHECK(mgr.HandleFrame(1001, "wechat.exe", EncodeProcessKeyRequest(pk), rep, eff));
+        CHECK(!eff.update_candidate); // Must NOT flash at (0,0) or focus-time corner_focus_rect!
+
+        // TipEditSession reports real GetTextExt caret
+        const CaretRectDto real_caret{820, 910, 822, 932, true};
+        CHECK(mgr.HandleFrame(1001, "wechat.exe", EncodeUpdateCaretRectRequest({wsid, real_caret}, 6), rep, eff));
+        CHECK(eff.update_candidate);
+        CHECK_EQ(eff.caret_rect.left, 820);
+        CHECK_EQ(eff.caret_rect.top, 910);
+
+        // KeyUp carrying a bogus corner rect must NOT overwrite real_caret
+        pk.kind = ZHUO_KEY_UP;
+        pk.caret_rect = corner_focus_rect;
+        CHECK(mgr.HandleFrame(1001, "wechat.exe", EncodeProcessKeyRequest(pk), rep, eff));
+        if (eff.update_candidate) {
+            CHECK_EQ(eff.caret_rect.left, 820);
+            CHECK_EQ(eff.caret_rect.top, 910);
+        }
+
+        // Next keystroke 'i' has valid exact caret -> updates immediately
+        pk.kind = ZHUO_KEY_DOWN;
+        pk.vk_code = 'I';
+        pk.unicode = 'i';
+        pk.caret_rect = real_caret;
+        CHECK(mgr.HandleFrame(1001, "wechat.exe", EncodeProcessKeyRequest(pk), rep, eff));
+        CHECK(eff.update_candidate);
+        CHECK_EQ(eff.caret_rect.left, 820);
+
+        // Follow-up UpdateCaretRect where only right edge grew (preedit "ni" wider than "n") must NOT double-paint
+        const CaretRectDto wider_caret{820, 910, 840, 932, true};
+        CHECK(mgr.HandleFrame(1001, "wechat.exe", EncodeUpdateCaretRectRequest({wsid, wider_caret}, 7), rep, eff));
+        CHECK(!eff.update_candidate);
+
+        CHECK(mgr.HandleFrame(1001, "wechat.exe", EncodeCloseSessionRequest({wsid}), rep, eff));
+    }
+
+    // 11) ControlCommand "lexicon" opens lexicon import effect
+    CHECK(mgr.HandleFrame(1001, "notepad.exe", EncodeControlCommandRequest({BrokerControlKind::OpenPreferences, "lexicon"}, 4), rep, eff));
+    CHECK(eff.open_lexicon_import);
+
+    // 12) Close sessions & PID disconnect cleanup
+    CHECK(mgr.HandleFrame(1001, "notepad.exe", EncodeCloseSessionRequest({gsid}), rep, eff));
     mgr.RemoveSessionsForPid(2002, eff);
     mgr.Shutdown();
     std::filesystem::remove_all(tmp_dir, ec);
@@ -495,9 +736,12 @@ void TestBrokerSessionManagerEndToEnd(const std::string& dict_path) {
 
 int main(int argc, char** argv) {
     std::string dict_path;
+    std::string dump_ui_dir;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--dict" && i + 1 < argc) {
             dict_path = argv[++i];
+        } else if (std::string(argv[i]) == "--dump-ui" && i + 1 < argc) {
+            dump_ui_dir = argv[++i];
         }
     }
     if (dict_path.empty()) {
@@ -535,7 +779,7 @@ int main(int argc, char** argv) {
     TestBrokerSessionManagerEndToEnd(dict_path);
 
 #ifdef ZHUO_WIN32_PLATFORM_TESTS
-    g_failures += RunWin32PlatformTests(dict_path);
+    g_failures += RunWin32PlatformTests(dict_path, dump_ui_dir);
 #endif
 
     if (g_failures == 0) {

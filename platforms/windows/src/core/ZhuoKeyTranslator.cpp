@@ -22,9 +22,10 @@ ZhuoKeyEvent TranslateWin32KeyEvent(
     if (caps_lock) mods |= ZHUO_MOD_CAPS_LOCK;
 
     // Map bare Shift press/release (VK_SHIFT=0x10, VK_LSHIFT=0xA0, VK_RSHIFT=0xA1)
-    // and Caps Lock (VK_CAPITAL=0x14) into ZHUO_FLAGS_CHANGED.
+    // and Caps Lock KeyDown (VK_CAPITAL=0x14) into ZHUO_FLAGS_CHANGED.
+    // Keep Caps Lock KeyUp as ZHUO_KEY_UP so session state ignores the key release.
     uint8_t normalized_kind = kind;
-    if (IsShiftVirtualKey(vk_code) || IsCapsLockVirtualKey(vk_code)) {
+    if (IsShiftVirtualKey(vk_code) || (IsCapsLockVirtualKey(vk_code) && kind != ZHUO_KEY_UP)) {
         normalized_kind = ZHUO_FLAGS_CHANGED;
     }
 

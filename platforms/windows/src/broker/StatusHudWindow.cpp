@@ -1,7 +1,25 @@
 #include "StatusHudWindow.h"
 
+#include <dwmapi.h>
+
 #include <algorithm>
 #include <cmath>
+
+#ifndef DWMWA_TRANSITIONS_FORCEDISABLED
+#define DWMWA_TRANSITIONS_FORCEDISABLED 3
+#endif
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+#ifndef DWMWCP_DONOTROUND
+#define DWMWCP_DONOTROUND 1
+#endif
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_COLOR_NONE
+#define DWMWA_COLOR_NONE 0xFFFFFFFEu
+#endif
 
 namespace zhuo::win {
 
@@ -36,6 +54,12 @@ bool StatusHudWindow::Create(HINSTANCE hInstance) {
         this
     );
     if (!hwnd_) return false;
+    const DWORD corner = DWMWCP_DONOTROUND;
+    DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    const DWORD no_border = DWMWA_COLOR_NONE;
+    DwmSetWindowAttribute(hwnd_, DWMWA_BORDER_COLOR, &no_border, sizeof(no_border));
+    const BOOL disable_transitions = TRUE;
+    DwmSetWindowAttribute(hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED, &disable_transitions, sizeof(disable_transitions));
     EnsureD2D();
     return true;
 }
@@ -112,7 +136,19 @@ void StatusHudWindow::Present(const std::string& text, const CaretRectDto& caret
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(mon, &mi);
 
-    const UINT dpi = GetDpiForWindow(hwnd_);
+    const UINT dpi = [this, mon]() -> UINT {
+        using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+        static HMODULE shcore = LoadLibraryW(L"shcore.dll");
+        if (shcore) {
+            if (auto fn = reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor"))) {
+                UINT dx = 96, dy = 96;
+                if (SUCCEEDED(fn(mon, 0 /*MDT_EFFECTIVE_DPI*/, &dx, &dy)) && dx > 0) {
+                    return dx;
+                }
+            }
+        }
+        return GetDpiForWindow(hwnd_);
+    }();
     const float scale = dpi > 0 ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
 
     const std::wstring w = Utf8ToWide(text);
@@ -141,15 +177,23 @@ void StatusHudWindow::Present(const std::string& text, const CaretRectDto& caret
 
     const float dip_w = std::max(36.0f, text_w + 22.0f);
     const float dip_h = 30.0f;
-    const int32_t px_w = static_cast<int32_t>(std::ceil(dip_w * scale));
-    const int32_t px_h = static_cast<int32_t>(std::ceil(dip_h * scale));
+    const float shadow_pad = 6.0f;
+    const float shadow_pad_bottom = 9.0f;
+    const int32_t hud_px_w = static_cast<int32_t>(std::ceil(dip_w * scale));
+    const int32_t hud_px_h = static_cast<int32_t>(std::ceil(dip_h * scale));
+    const int32_t pad_px = static_cast<int32_t>(std::lround(shadow_pad * scale));
+    const int32_t pad_bot_px = static_cast<int32_t>(std::lround(shadow_pad_bottom * scale));
+    const int32_t px_w = hud_px_w + pad_px * 2;
+    const int32_t px_h = hud_px_h + pad_px + pad_bot_px;
 
     const PixelRect work{mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom};
     CaretRectDto anchor = caret_rect;
     if (bottom_toast) {
         anchor.valid = false;
     }
-    const PixelRect target = ClampHudToWorkArea(px_w, px_h, anchor, work, scale);
+    const PixelRect target = ClampHudToWorkArea(hud_px_w, hud_px_h, anchor, work, scale);
+    const int32_t wnd_x = target.left - pad_px;
+    const int32_t wnd_y = target.top - pad_px;
 
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -170,23 +214,53 @@ void StatusHudWindow::Present(const std::string& text, const CaretRectDto& caret
         dc_target_->SetDpi(96.0f * scale, 96.0f * scale);
         dc_target_->BeginDraw();
         dc_target_->Clear(D2D1::ColorF(0, 0, 0, 0));
+        dc_target_->SetTransform(D2D1::Matrix3x2F::Translation(shadow_pad, shadow_pad));
+
+        const struct {
+            float spread;
+            float dy;
+            float alpha;
+        } shadow_layers[] = {
+            {4.5f, 2.5f, 0.04f},
+            {2.5f, 1.5f, 0.08f},
+        };
+        for (const auto& sl : shadow_layers) {
+            ID2D1SolidColorBrush* sb = nullptr;
+            if (SUCCEEDED(dc_target_->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, sl.alpha), &sb)) && sb) {
+                dc_target_->FillRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(-sl.spread, -sl.spread + sl.dy, dip_w + sl.spread, dip_h + sl.spread + sl.dy), 8.0f + sl.spread * 0.5f, 8.0f + sl.spread * 0.5f),
+                    sb
+                );
+                sb->Release();
+            }
+        }
 
         ID2D1SolidColorBrush* bg = nullptr;
-        if (SUCCEEDED(dc_target_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.44f, 0.85f, 0.94f), &bg)) && bg) {
+        if (SUCCEEDED(dc_target_->CreateSolidColorBrush(D2D1::ColorF(0.04f, 0.52f, 1.0f, 0.92f), &bg)) && bg) {
             dc_target_->FillRoundedRectangle(
                 D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, dip_w - 0.5f, dip_h - 0.5f), 8.0f, 8.0f),
                 bg
             );
             bg->Release();
         }
+        ID2D1SolidColorBrush* rim = nullptr;
+        if (SUCCEEDED(dc_target_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 0.22f), &rim)) && rim) {
+            dc_target_->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, dip_w - 0.5f, dip_h - 0.5f), 8.0f, 8.0f),
+                rim,
+                1.0f
+            );
+            rim->Release();
+        }
         ID2D1SolidColorBrush* fg = nullptr;
         if (fmt && SUCCEEDED(dc_target_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &fg)) && fg) {
             dc_target_->DrawTextW(w.c_str(), static_cast<UINT32>(w.size()), fmt, D2D1::RectF(0, 0, dip_w, dip_h), fg);
             fg->Release();
         }
+        dc_target_->SetTransform(D2D1::Matrix3x2F::Identity());
         dc_target_->EndDraw();
 
-        POINT dst{target.left, target.top};
+        POINT dst{wnd_x, wnd_y};
         SIZE sz{px_w, px_h};
         POINT src{0, 0};
         BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
@@ -198,7 +272,7 @@ void StatusHudWindow::Present(const std::string& text, const CaretRectDto& caret
     if (mem_dc) DeleteDC(mem_dc);
     if (screen_dc) ReleaseDC(nullptr, screen_dc);
 
-    SetWindowPos(hwnd_, HWND_TOPMOST, target.left, target.top, px_w, px_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     SetTimer(hwnd_, kHudDismissTimerId, duration_ms, nullptr);
 }
 

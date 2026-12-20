@@ -217,10 +217,17 @@ void ZhuoTextService::SetComposition(ITfComposition* comp) {
 }
 
 void ZhuoTextService::ClearCompositionRef() {
+    CancelDeferredCaretQuery();
     if (composition_) {
         composition_->Release();
         composition_ = nullptr;
     }
+    ClearLastExactCaret();
+}
+
+void ZhuoTextService::ClearLastExactCaret() {
+    has_exact_caret_ = false;
+    last_exact_caret_ = CaretRectDto{};
 }
 
 void ZhuoTextService::UpdateModeStateFromResult(const KeyResultPayload& res) {
@@ -317,11 +324,90 @@ HRESULT STDMETHODCALLTYPE ZhuoTextService::OnChange(REFGUID rguid) {
     return S_OK;
 }
 
-void ZhuoTextService::ReportCaretRectToBroker(const CaretRectDto& rect) {
+void ZhuoTextService::ReportCaretRectToBroker(const CaretRectDto& rect, bool is_exact) {
+    if (rect.valid && is_exact) {
+        last_exact_caret_ = rect;
+        has_exact_caret_ = true;
+    }
     if (broker_ && session_id_ != 0 && rect.valid) {
         broker_->UpdateCaretRect(session_id_, rect);
     }
 }
+
+namespace {
+
+class TipReadCaretSession final : public ITfEditSession {
+public:
+    TipReadCaretSession(ZhuoTextService* service, ITfContext* context)
+        : service_(service), context_(context) {
+        if (service_) service_->AddRef();
+        if (context_) context_->AddRef();
+    }
+    ~TipReadCaretSession() {
+        if (context_) context_->Release();
+        if (service_) service_->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObj) override {
+        if (!ppvObj) return E_INVALIDARG;
+        *ppvObj = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+            *ppvObj = static_cast<ITfEditSession*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return ref_count_.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG next = ref_count_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (next == 0) delete this;
+        return next;
+    }
+
+    HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie ec) override {
+        if (!context_) return E_FAIL;
+        ITfContextView* view = nullptr;
+        if (FAILED(context_->GetActiveView(&view)) || !view) return E_FAIL;
+
+        ITfRange* target_range = nullptr;
+        if (service_ && service_->Composition()) {
+            service_->Composition()->GetRange(&target_range);
+        }
+        if (!target_range) {
+            TF_SELECTION sel{};
+            ULONG fetched = 0;
+            if (SUCCEEDED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched >= 1 && sel.range) {
+                target_range = sel.range;
+            }
+        }
+
+        if (target_range) {
+            RECT rc{};
+            BOOL clipped = FALSE;
+            if (SUCCEEDED(view->GetTextExt(ec, target_range, &rc, &clipped)) &&
+                ZhuoTextService::IsPlausibleTextExtRect(view, rc)) {
+                if (rc.bottom <= rc.top) rc.bottom = rc.top + 18;
+                rect_ = CaretRectDto{rc.left, rc.top, rc.right, rc.bottom, true};
+            }
+            target_range->Release();
+        }
+        view->Release();
+        return S_OK;
+    }
+
+    const CaretRectDto& Rect() const { return rect_; }
+
+private:
+    std::atomic<ULONG> ref_count_{1};
+    ZhuoTextService* service_ = nullptr;
+    ITfContext* context_ = nullptr;
+    CaretRectDto rect_{};
+};
+
+} // namespace
 
 bool ZhuoTextService::InitCallbackWindow() {
     if (callback_hwnd_) return true;
@@ -357,8 +443,56 @@ bool ZhuoTextService::InitCallbackWindow() {
     return callback_hwnd_ != nullptr;
 }
 
+void ZhuoTextService::ScheduleDeferredCaretQuery() {
+    if (!callback_hwnd_ || deferred_caret_timer_pending_) return;
+    if (SetTimer(callback_hwnd_, 1 /*kDeferredCaretTimerId*/, 25, nullptr) != 0) {
+        deferred_caret_timer_pending_ = true;
+    }
+}
+
+void ZhuoTextService::CancelDeferredCaretQuery() {
+    deferred_caret_timer_pending_ = false;
+    if (!callback_hwnd_) return;
+    KillTimer(callback_hwnd_, 1 /*kDeferredCaretTimerId*/);
+}
+
+void ZhuoTextService::HandleDeferredCaretTimer() {
+    CancelDeferredCaretQuery();
+    if (!composition_ || has_exact_caret_ || !thread_mgr_) return;
+
+    ITfDocumentMgr* doc = nullptr;
+    if (SUCCEEDED(thread_mgr_->GetFocus(&doc)) && doc) {
+        ITfContext* ctx = nullptr;
+        if (SUCCEEDED(doc->GetTop(&ctx)) && ctx) {
+            auto* read_sess = new (std::nothrow) TipReadCaretSession(this, ctx);
+            if (read_sess) {
+                HRESULT hr_sess = S_OK;
+                if (SUCCEEDED(ctx->RequestEditSession(client_id_, read_sess, TF_ES_SYNC | TF_ES_READ, &hr_sess)) &&
+                    SUCCEEDED(hr_sess) && read_sess->Rect().valid) {
+                    ReportCaretRectToBroker(read_sess->Rect(), true);
+                    read_sess->Release();
+                    ctx->Release();
+                    doc->Release();
+                    return;
+                }
+                read_sess->Release();
+            }
+            ctx->Release();
+        }
+        doc->Release();
+    }
+
+    if (!has_exact_caret_) {
+        const CaretRectDto fb = QueryFallbackCaretRect();
+        if (fb.valid) {
+            ReportCaretRectToBroker(fb, false);
+        }
+    }
+}
+
 void ZhuoTextService::DestroyCallbackWindow() {
     if (callback_hwnd_) {
+        CancelDeferredCaretQuery();
         DestroyWindow(callback_hwnd_);
         callback_hwnd_ = nullptr;
     }
@@ -373,6 +507,10 @@ LRESULT CALLBACK ZhuoTextService::CallbackWndProc(HWND hwnd, UINT msg, WPARAM wP
     auto* self = reinterpret_cast<ZhuoTextService*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (self && msg == self->wm_pull_pending_) {
         self->PullAndApplyPendingResult();
+        return 0;
+    }
+    if (self && msg == WM_TIMER && wParam == 1) {
+        self->HandleDeferredCaretTimer();
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -424,23 +562,132 @@ bool ZhuoTextService::IsContextDisabled(ITfContext* pic) const {
     return disabled;
 }
 
-CaretRectDto ZhuoTextService::QueryCaretRect(ITfContext* /*pic*/) const {
+bool ZhuoTextService::IsPlausibleTextExtRect(ITfContextView* view, const RECT& rc) {
+    if (rc.right < rc.left || rc.bottom < rc.top) return false;
+    if (rc.right == rc.left && rc.bottom == rc.top) return false;
+    if (rc.left <= -16000 || rc.top <= -16000 || rc.right >= 32000 || rc.bottom >= 32000) return false;
+
+    HWND wnd = nullptr;
+    if (view) {
+        view->GetWnd(&wnd);
+    }
+    if (!wnd) {
+        GUITHREADINFO gti{};
+        gti.cbSize = sizeof(gti);
+        if (GetGUIThreadInfo(GetCurrentThreadId(), &gti)) {
+            wnd = gti.hwndFocus;
+        }
+    }
+    if (wnd && IsWindowVisible(wnd)) {
+        RECT wr{};
+        if (GetWindowRect(wnd, &wr) && (wr.right - wr.left) >= 32 && (wr.bottom - wr.top) >= 32) {
+            if (rc.left == 0 && rc.top == 0 && (wr.left > 16 || wr.top > 16)) {
+                return false;
+            }
+            if (rc.right < wr.left - 64 || rc.left > wr.right + 64 ||
+                rc.bottom < wr.top - 64 || rc.top > wr.bottom + 64) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+CaretRectDto ZhuoTextService::QueryGuiCaretRect() const {
     GUITHREADINFO gti{};
     gti.cbSize = sizeof(gti);
-    if (GetGUIThreadInfo(GetCurrentThreadId(), &gti) && gti.hwndCaret) {
-        POINT tl{gti.rcCaret.left, gti.rcCaret.top};
-        POINT br{gti.rcCaret.right, gti.rcCaret.bottom};
-        ClientToScreen(gti.hwndCaret, &tl);
-        ClientToScreen(gti.hwndCaret, &br);
-        if (br.y <= tl.y) br.y = tl.y + 18;
-        return CaretRectDto{tl.x, tl.y, br.x, br.y, true};
+    if (!GetGUIThreadInfo(GetCurrentThreadId(), &gti) || !gti.hwndCaret) {
+        return CaretRectDto{};
     }
-    if (gti.hwndFocus) {
+    if (!IsWindowVisible(gti.hwndCaret)) {
+        return CaretRectDto{};
+    }
+    if (gti.rcCaret.right < gti.rcCaret.left || gti.rcCaret.bottom < gti.rcCaret.top) {
+        return CaretRectDto{};
+    }
+    if (gti.rcCaret.right == gti.rcCaret.left && gti.rcCaret.bottom == gti.rcCaret.top) {
+        return CaretRectDto{};
+    }
+    if ((gti.flags & GUI_CARETBLINKING) == 0 && gti.rcCaret.left <= 2 && gti.rcCaret.top <= 2) {
+        return CaretRectDto{};
+    }
+    POINT tl{gti.rcCaret.left, gti.rcCaret.top};
+    POINT br{gti.rcCaret.right, gti.rcCaret.bottom};
+    ClientToScreen(gti.hwndCaret, &tl);
+    ClientToScreen(gti.hwndCaret, &br);
+    if (br.y <= tl.y) br.y = tl.y + 18;
+    return CaretRectDto{tl.x, tl.y, br.x, br.y, true};
+}
+
+CaretRectDto ZhuoTextService::QueryFallbackCaretRect() const {
+    const CaretRectDto gui_caret = QueryGuiCaretRect();
+    if (gui_caret.valid) {
+        return gui_caret;
+    }
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &gti) && gti.hwndFocus) {
         RECT wr{};
         if (GetWindowRect(gti.hwndFocus, &wr)) {
             return CaretRectDto{wr.left + 24, wr.top + 48, wr.left + 26, wr.top + 66, true};
         }
     }
+    POINT pt{};
+    if (GetCursorPos(&pt)) {
+        return CaretRectDto{pt.x, pt.y, pt.x + 2, pt.y + 18, true};
+    }
+    return CaretRectDto{};
+}
+
+CaretRectDto ZhuoTextService::QueryHudAnchorRect(ITfContext* pic) {
+    if (pic) {
+        auto* read_sess = new (std::nothrow) TipReadCaretSession(this, pic);
+        if (read_sess) {
+            HRESULT hr_sess = S_OK;
+            if (SUCCEEDED(pic->RequestEditSession(client_id_, read_sess, TF_ES_SYNC | TF_ES_READ, &hr_sess)) &&
+                SUCCEEDED(hr_sess) && read_sess->Rect().valid) {
+                const CaretRectDto rc = read_sess->Rect();
+                read_sess->Release();
+                return rc;
+            }
+            read_sess->Release();
+        }
+    }
+    return QueryFallbackCaretRect();
+}
+
+CaretRectDto ZhuoTextService::QueryCaretRect(ITfContext* pic) {
+    if (composition_ && pic) {
+        auto* read_sess = new (std::nothrow) TipReadCaretSession(this, pic);
+        if (read_sess) {
+            HRESULT hr_sess = S_OK;
+            if (SUCCEEDED(pic->RequestEditSession(client_id_, read_sess, TF_ES_SYNC | TF_ES_READ, &hr_sess)) &&
+                SUCCEEDED(hr_sess) && read_sess->Rect().valid) {
+                last_exact_caret_ = read_sess->Rect();
+                has_exact_caret_ = true;
+                read_sess->Release();
+                return last_exact_caret_;
+            }
+            read_sess->Release();
+        }
+    }
+    if (has_exact_caret_ && last_exact_caret_.valid) {
+        return last_exact_caret_;
+    }
+    const CaretRectDto gui_caret = QueryGuiCaretRect();
+    if (gui_caret.valid) {
+        GUITHREADINFO gti{};
+        gti.cbSize = sizeof(gti);
+        if (GetGUIThreadInfo(GetCurrentThreadId(), &gti) &&
+            (gti.rcCaret.left > 4 || gti.rcCaret.top > 4)) {
+            last_exact_caret_ = gui_caret;
+            has_exact_caret_ = true;
+            return last_exact_caret_;
+        }
+    }
+    // Before composition starts in custom-drawn apps (Qt/WeChat/Chromium), do not query
+    // collapsed TF_DEFAULT_SELECTION GetTextExt or fall back to GetWindowRect(hwndFocus):
+    // TipEditSession will compute the exact caret from the non-empty composition range.
     return CaretRectDto{};
 }
 
@@ -481,6 +728,7 @@ HRESULT STDMETHODCALLTYPE ZhuoTextService::OnUninitDocumentMgr(ITfDocumentMgr* /
 
 HRESULT STDMETHODCALLTYPE ZhuoTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumentMgr* pdimPrevFocus) {
     key_cache_.Clear();
+    ClearLastExactCaret();
     if (!broker_) return S_OK;
 
     if (!pdimFocus) {
@@ -512,7 +760,7 @@ HRESULT STDMETHODCALLTYPE ZhuoTextService::OnSetFocus(ITfDocumentMgr* pdimFocus,
     ITfContext* top_ctx = nullptr;
     CaretRectDto rect{};
     if (SUCCEEDED(pdimFocus->GetTop(&top_ctx)) && top_ctx) {
-        rect = QueryCaretRect(top_ctx);
+        rect = QueryHudAnchorRect(top_ctx);
         top_ctx->Release();
     }
 
@@ -535,6 +783,7 @@ HRESULT STDMETHODCALLTYPE ZhuoTextService::OnPopContext(ITfContext* /*pic*/) {
 HRESULT STDMETHODCALLTYPE ZhuoTextService::OnSetFocus(BOOL fForeground) {
     if (!fForeground) {
         key_cache_.Clear();
+        ClearLastExactCaret();
         if (broker_ && session_id_ != 0) {
             DeactivateSessionReply drep{};
             broker_->DeactivateSession(session_id_, drep);
@@ -642,10 +891,14 @@ HRESULT ZhuoTextService::HandleKeyPhase(
     if (!broker_->ProcessKey(req, res)) {
         session_id_ = 0;
         key_cache_.Clear();
+        ClearLastExactCaret();
         return S_OK;
     }
 
     UpdateModeStateFromResult(res);
+    if (res.preedit_text.empty() && !composition_) {
+        ClearLastExactCaret();
+    }
     const auto decision = key_cache_.EvaluateTestResult(kind, vk, scan, res);
     *pfEaten = decision.should_eat_test_key ? TRUE : FALSE;
 

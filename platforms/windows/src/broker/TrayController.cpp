@@ -2,6 +2,9 @@
 
 #include "ZhuoBrokerProtocol.h"
 
+#include <d2d1.h>
+#include <dwrite.h>
+
 #include <cstring>
 
 namespace zhuo::win {
@@ -27,36 +30,85 @@ HICON TrayController::CreateModeBadgeIcon(bool is_chinese) {
     HBITMAP mask_bmp = CreateBitmap(size, size, 1, 1, nullptr);
     HICON icon = nullptr;
 
-    if (color_bmp && mask_bmp && mem) {
+    if (color_bmp && mask_bmp && mem && bits) {
         HGDIOBJ old_bmp = SelectObject(mem, color_bmp);
-        const COLORREF bg_rgb = is_chinese ? RGB(26, 115, 232) : RGB(84, 96, 112);
-        HBRUSH bg_brush = CreateSolidBrush(bg_rgb);
-        HPEN null_pen = static_cast<HPEN>(GetStockObject(NULL_PEN));
-        HGDIOBJ old_br = SelectObject(mem, bg_brush);
-        HGDIOBJ old_pen = SelectObject(mem, null_pen);
-        RoundRect(mem, 1, 1, size - 1, size - 1, 9, 9);
-        SelectObject(mem, old_pen);
-        SelectObject(mem, old_br);
-        DeleteObject(bg_brush);
+        bool drew_d2d = false;
 
-        SetBkMode(mem, TRANSPARENT);
-        SetTextColor(mem, RGB(255, 255, 255));
-        HFONT font = CreateFontW(
-            20, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI"
-        );
-        HGDIOBJ old_font = font ? SelectObject(mem, font) : nullptr;
-        RECT rc{0, 0, size, size};
-        DrawTextW(mem, is_chinese ? L"\u4E2D" : L"En", -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        if (old_font) SelectObject(mem, old_font);
-        if (font) DeleteObject(font);
+        ID2D1Factory* d2d = nullptr;
+        IDWriteFactory* dwrite = nullptr;
+        if (SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d)) && d2d &&
+            SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwrite))) && dwrite) {
+            D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+                D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                96.0f,
+                96.0f
+            );
+            ID2D1DCRenderTarget* rt = nullptr;
+            if (SUCCEEDED(d2d->CreateDCRenderTarget(&props, &rt)) && rt) {
+                RECT bind_rc{0, 0, size, size};
+                if (SUCCEEDED(rt->BindDC(mem, &bind_rc))) {
+                    rt->BeginDraw();
+                    rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+                    const D2D1_COLOR_F bg_col = is_chinese
+                        ? D2D1::ColorF(0.06f, 0.45f, 0.92f, 1.0f)
+                        : D2D1::ColorF(0.32f, 0.37f, 0.44f, 1.0f);
+                    ID2D1SolidColorBrush* bg = nullptr;
+                    if (SUCCEEDED(rt->CreateSolidColorBrush(bg_col, &bg)) && bg) {
+                        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(1.0f, 1.0f, 31.0f, 31.0f), 7.0f, 7.0f), bg);
+                        bg->Release();
+                    }
+                    IDWriteTextFormat* fmt = nullptr;
+                    if (SUCCEEDED(dwrite->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, is_chinese ? 19.0f : 17.5f, L"zh-CN", &fmt)) && fmt) {
+                        fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                        fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        ID2D1SolidColorBrush* fg = nullptr;
+                        if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &fg)) && fg) {
+                            const wchar_t* glyph = is_chinese ? L"\u4E2D" : L"En";
+                            rt->DrawTextW(glyph, static_cast<UINT32>(wcslen(glyph)), fmt, D2D1::RectF(0.0f, 0.0f, 32.0f, 32.0f), fg);
+                            fg->Release();
+                        }
+                        fmt->Release();
+                    }
+                    if (SUCCEEDED(rt->EndDraw())) {
+                        drew_d2d = true;
+                    }
+                }
+                rt->Release();
+            }
+        }
+        if (dwrite) dwrite->Release();
+        if (d2d) d2d->Release();
 
-        // Set alpha channel to opaque for drawn pixels
-        auto* px = static_cast<uint32_t*>(bits);
-        for (int i = 0; i < size * size; ++i) {
-            if ((px[i] & 0x00FFFFFFu) != 0) {
-                px[i] |= 0xFF000000u;
+        if (!drew_d2d) {
+            const COLORREF bg_rgb = is_chinese ? RGB(26, 115, 232) : RGB(84, 96, 112);
+            HBRUSH bg_brush = CreateSolidBrush(bg_rgb);
+            HPEN null_pen = static_cast<HPEN>(GetStockObject(NULL_PEN));
+            HGDIOBJ old_br = SelectObject(mem, bg_brush);
+            HGDIOBJ old_pen = SelectObject(mem, null_pen);
+            RoundRect(mem, 1, 1, size - 1, size - 1, 9, 9);
+            SelectObject(mem, old_pen);
+            SelectObject(mem, old_br);
+            DeleteObject(bg_brush);
+
+            SetBkMode(mem, TRANSPARENT);
+            SetTextColor(mem, RGB(255, 255, 255));
+            HFONT font = CreateFontW(
+                20, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI"
+            );
+            HGDIOBJ old_font = font ? SelectObject(mem, font) : nullptr;
+            RECT rc{0, 0, size, size};
+            DrawTextW(mem, is_chinese ? L"\u4E2D" : L"En", -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            if (old_font) SelectObject(mem, old_font);
+            if (font) DeleteObject(font);
+
+            auto* px = static_cast<uint32_t*>(bits);
+            for (int i = 0; i < size * size; ++i) {
+                if ((px[i] & 0x00FFFFFFu) != 0) {
+                    px[i] |= 0xFF000000u;
+                }
             }
         }
         SelectObject(mem, old_bmp);

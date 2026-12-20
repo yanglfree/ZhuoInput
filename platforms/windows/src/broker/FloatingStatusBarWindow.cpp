@@ -2,22 +2,37 @@
 
 #include "CandidateWindow.h"
 
+#include <commctrl.h>
 #include <dwmapi.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 
+#ifndef DWMWA_TRANSITIONS_FORCEDISABLED
+#define DWMWA_TRANSITIONS_FORCEDISABLED 3
+#endif
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
 #endif
-#ifndef DWMWCP_ROUND
-#define DWMWCP_ROUND 2
+#ifndef DWMWCP_DONOTROUND
+#define DWMWCP_DONOTROUND 1
+#endif
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_COLOR_NONE
+#define DWMWA_COLOR_NONE 0xFFFFFFFEu
 #endif
 
 namespace zhuo::win {
 
 namespace {
+
+constexpr float kBarShadowPadLeft = 7.0f;
+constexpr float kBarShadowPadTop = 5.0f;
+constexpr float kBarShadowPadRight = 7.0f;
+constexpr float kBarShadowPadBottom = 9.0f;
 
 D2D1_COLOR_F ToD2D(ColorRgba c) {
     return D2D1::ColorF(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f);
@@ -93,6 +108,58 @@ void DrawStatusString(
     fmt->Release();
 }
 
+void DrawGearIcon(ID2D1RenderTarget* rt, RectF r, ColorRgba color) {
+    if (!rt) return;
+    ID2D1SolidColorBrush* brush = nullptr;
+    if (FAILED(rt->CreateSolidColorBrush(ToD2D(color), &brush)) || !brush) return;
+
+    const float cx = r.x + r.width * 0.5f;
+    const float cy = r.y + r.height * 0.5f;
+    const float outer_r = 6.2f;
+    const float inner_r = 4.3f;
+
+    for (int i = 0; i < 8; ++i) {
+        const float angle = static_cast<float>(i) * (3.14159265f / 4.0f);
+        const float x0 = cx + inner_r * std::cos(angle);
+        const float y0 = cy + inner_r * std::sin(angle);
+        const float x1 = cx + outer_r * std::cos(angle);
+        const float y1 = cy + outer_r * std::sin(angle);
+        rt->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), brush, 1.8f);
+    }
+    rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 4.0f, 4.0f), brush, 1.6f);
+    rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 1.4f, 1.4f), brush, 1.2f);
+    brush->Release();
+}
+
+void DrawScreenshotViewfinderIcon(ID2D1RenderTarget* rt, RectF r, ColorRgba color) {
+    if (!rt) return;
+    ID2D1SolidColorBrush* brush = nullptr;
+    if (FAILED(rt->CreateSolidColorBrush(ToD2D(color), &brush)) || !brush) return;
+    const float cx = r.x + r.width * 0.5f;
+    const float cy = r.y + r.height * 0.5f;
+    const float half = 5.5f;
+    const float leg = 3.2f;
+    const float x0 = cx - half, x1 = cx + half;
+    const float y0 = cy - half, y1 = cy + half;
+
+    // 4 viewfinder corners
+    rt->DrawLine(D2D1::Point2F(x0, y0 + leg), D2D1::Point2F(x0, y0), brush, 1.5f);
+    rt->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x0 + leg, y0), brush, 1.5f);
+
+    rt->DrawLine(D2D1::Point2F(x1 - leg, y0), D2D1::Point2F(x1, y0), brush, 1.5f);
+    rt->DrawLine(D2D1::Point2F(x1, y0), D2D1::Point2F(x1, y0 + leg), brush, 1.5f);
+
+    rt->DrawLine(D2D1::Point2F(x0, y1 - leg), D2D1::Point2F(x0, y1), brush, 1.5f);
+    rt->DrawLine(D2D1::Point2F(x0, y1), D2D1::Point2F(x0 + leg, y1), brush, 1.5f);
+
+    rt->DrawLine(D2D1::Point2F(x1 - leg, y1), D2D1::Point2F(x1, y1), brush, 1.5f);
+    rt->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x1, y1 - leg), brush, 1.5f);
+
+    // Inner lens / target dot
+    rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 2.1f, 2.1f), brush, 1.4f);
+    brush->Release();
+}
+
 } // namespace
 
 FloatingStatusBarWindow::~FloatingStatusBarWindow() {
@@ -127,13 +194,47 @@ bool FloatingStatusBarWindow::Create(HINSTANCE hInstance, Callbacks callbacks) {
     );
     if (!hwnd_) return false;
 
-    const DWORD corner = DWMWCP_ROUND;
+    const DWORD corner = DWMWCP_DONOTROUND;
     DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    const DWORD no_border = DWMWA_COLOR_NONE;
+    DwmSetWindowAttribute(hwnd_, DWMWA_BORDER_COLOR, &no_border, sizeof(no_border));
+    const BOOL disable_transitions = TRUE;
+    DwmSetWindowAttribute(hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED, &disable_transitions, sizeof(disable_transitions));
+
+    tooltip_hwnd_ = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        TOOLTIPS_CLASSW,
+        nullptr,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        hwnd_,
+        nullptr,
+        hInstance,
+        nullptr
+    );
+    if (tooltip_hwnd_) {
+        TOOLINFOW ti{};
+        ti.cbSize = sizeof(ti);
+        ti.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
+        ti.hwnd = hwnd_;
+        ti.uId = reinterpret_cast<UINT_PTR>(hwnd_);
+        ti.lpszText = const_cast<wchar_t*>(L"");
+        SendMessageW(tooltip_hwnd_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+        SendMessageW(tooltip_hwnd_, TTM_SETDELAYTIME, TTDT_INITIAL, 450);
+    }
+
     EnsureD2D();
     return true;
 }
 
 void FloatingStatusBarWindow::Destroy() {
+    if (tooltip_hwnd_) {
+        DestroyWindow(tooltip_hwnd_);
+        tooltip_hwnd_ = nullptr;
+    }
     if (dc_target_) {
         dc_target_->Release();
         dc_target_ = nullptr;
@@ -197,13 +298,52 @@ void FloatingStatusBarWindow::Hide() {
     dragging_ = false;
     hover_btn_ = StatusBarButtonId::None;
     pressed_btn_ = StatusBarButtonId::None;
+    UpdateTooltipForHover(StatusBarButtonId::None);
     ShowWindow(hwnd_, SW_HIDE);
     visible_ = false;
 }
 
+void FloatingStatusBarWindow::UpdateTooltipForHover(StatusBarButtonId btn) {
+    if (!tooltip_hwnd_ || btn == tooltip_btn_) return;
+    tooltip_btn_ = btn;
+    const wchar_t* tip = L"";
+    switch (btn) {
+        case StatusBarButtonId::BrandGrip:
+            tip = L"\u5353\u8F93\u5165\u6CD5 (\u62D6\u62FD\u79FB\u52A8 / \u70B9\u51FB\u6253\u5F00\u83DC\u5355)";
+            break;
+        case StatusBarButtonId::InputMode:
+            tip = L"\u4E2D / \u82F1\u6587\u5207\u6362 (Shift)";
+            break;
+        case StatusBarButtonId::Charset:
+            tip = L"\u7B80 / \u7E41\u4F53\u5207\u6362 (Ctrl+Shift+F)";
+            break;
+        case StatusBarButtonId::Punctuation:
+            tip = L"\u4E2D / \u82F1\u6587\u6807\u70B9\u5207\u6362 (Ctrl+.)";
+            break;
+        case StatusBarButtonId::Screenshot:
+            tip = L"\u622A\u56FE (\u4EFF\u5FAE\u4FE1)";
+            break;
+        case StatusBarButtonId::Preferences:
+            tip = L"\u5353\u8F93\u5165\u6CD5\u504F\u597D\u8BBE\u7F6E";
+            break;
+        case StatusBarButtonId::UpdateAction:
+            tip = L"\u65E0\u611F\u5347\u7EA7\u5230\u6700\u65B0\u7248\u672C";
+            break;
+        case StatusBarButtonId::None:
+        default:
+            tip = L"";
+            break;
+    }
+    TOOLINFOW ti{};
+    ti.cbSize = sizeof(ti);
+    ti.hwnd = hwnd_;
+    ti.uId = reinterpret_cast<UINT_PTR>(hwnd_);
+    ti.lpszText = const_cast<wchar_t*>(tip);
+    SendMessageW(tooltip_hwnd_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+}
+
 void FloatingStatusBarWindow::PaintTarget(ID2D1RenderTarget* rt, const CandidatePalette& palette) {
     if (!rt) return;
-    rt->Clear(D2D1::ColorF(0, 0, 0, 0));
 
     const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
         D2D1::RectF(0.5f, 0.5f, layout_.width - 0.5f, layout_.height - 0.5f),
@@ -263,6 +403,11 @@ void FloatingStatusBarWindow::PaintTarget(ID2D1RenderTarget* rt, const Candidate
 
         if (is_brand) {
             ColorRgba badge = palette.highlight_fill;
+            if (is_hover) {
+                badge.r = static_cast<uint8_t>(std::min(255, badge.r + 14));
+                badge.g = static_cast<uint8_t>(std::min(255, badge.g + 14));
+                badge.b = static_cast<uint8_t>(std::min(255, badge.b + 14));
+            }
             ID2D1SolidColorBrush* bb = nullptr;
             if (SUCCEEDED(rt->CreateSolidColorBrush(ToD2D(badge), &bb)) && bb) {
                 rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(btn.rect.x, btn.rect.y, btn.rect.x + btn.rect.width, btn.rect.y + btn.rect.height), 6.0f, 6.0f), bb);
@@ -282,9 +427,24 @@ void FloatingStatusBarWindow::PaintTarget(ID2D1RenderTarget* rt, const Candidate
             }
         }
 
-        const ColorRgba txt_color = btn.accent ? palette.index_text : palette.primary_text;
-        DrawStatusString(rt, dwrite_factory_, btn.label, btn.rect, 12.0f, btn.accent, txt_color);
+        const ColorRgba txt_color = btn.accent ? palette.highlight_fill : palette.primary_text;
+        if (btn.id == StatusBarButtonId::Preferences) {
+            DrawGearIcon(rt, btn.rect, txt_color);
+        } else if (btn.id == StatusBarButtonId::Screenshot) {
+            DrawScreenshotViewfinderIcon(rt, btn.rect, txt_color);
+        } else {
+            DrawStatusString(rt, dwrite_factory_, btn.label, btn.rect, 12.0f, btn.accent, txt_color);
+        }
     }
+}
+
+StatusBarLayoutResult FloatingStatusBarWindow::ComputeDWriteLayout(const StatusBarVisualState& state) const {
+    return ComputeStatusBarLayout(
+        state,
+        [this](const std::string& utf8, float fsz, bool bold, bool mono) {
+            return MeasureStatusTextDip(dwrite_factory_, utf8, fsz, bold, mono);
+        }
+    );
 }
 
 void FloatingStatusBarWindow::RenderAndPresent(bool keep_current_position) {
@@ -293,21 +453,25 @@ void FloatingStatusBarWindow::RenderAndPresent(bool keep_current_position) {
     const UINT dpi = GetDpiForWindow(hwnd_);
     dpi_scale_ = dpi > 0 ? (static_cast<float>(dpi) / 96.0f) : 1.0f;
 
-    layout_ = ComputeStatusBarLayout(
-        state_,
-        [this](const std::string& utf8, float fsz, bool bold, bool mono) {
-            return MeasureStatusTextDip(dwrite_factory_, utf8, fsz, bold, mono);
-        }
-    );
+    layout_ = ComputeDWriteLayout(state_);
 
-    const int32_t px_w = std::max(1, static_cast<int32_t>(std::ceil(layout_.width * dpi_scale_)));
-    const int32_t px_h = std::max(1, static_cast<int32_t>(std::ceil(layout_.height * dpi_scale_)));
+    const int32_t bar_px_w = std::max(1, static_cast<int32_t>(std::ceil(layout_.width * dpi_scale_)));
+    const int32_t bar_px_h = std::max(1, static_cast<int32_t>(std::ceil(layout_.height * dpi_scale_)));
+    const int32_t pad_left_px = static_cast<int32_t>(std::lround(kBarShadowPadLeft * dpi_scale_));
+    const int32_t pad_top_px = static_cast<int32_t>(std::lround(kBarShadowPadTop * dpi_scale_));
+    const int32_t pad_right_px = static_cast<int32_t>(std::lround(kBarShadowPadRight * dpi_scale_));
+    const int32_t pad_bottom_px = static_cast<int32_t>(std::lround(kBarShadowPadBottom * dpi_scale_));
 
-    PixelRect target{};
+    const int32_t total_px_w = bar_px_w + pad_left_px + pad_right_px;
+    const int32_t total_px_h = bar_px_h + pad_top_px + pad_bottom_px;
+
+    int32_t wnd_x = 0;
+    int32_t wnd_y = 0;
     if (keep_current_position) {
         RECT cur_rc{};
         GetWindowRect(hwnd_, &cur_rc);
-        target = PixelRect{cur_rc.left, cur_rc.top, cur_rc.left + px_w, cur_rc.top + px_h};
+        wnd_x = cur_rc.left;
+        wnd_y = cur_rc.top;
     } else {
         POINT anchor{0, 0};
         if (config_.status_bar_x >= 0 && config_.status_bar_y >= 0) {
@@ -320,13 +484,15 @@ void FloatingStatusBarWindow::RenderAndPresent(bool keep_current_position) {
         mi.cbSize = sizeof(mi);
         GetMonitorInfoW(mon, &mi);
         const PixelRect work{mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom};
-        target = ClampStatusBarToWorkArea(px_w, px_h, config_.status_bar_x, config_.status_bar_y, work, dpi_scale_);
+        const PixelRect bar_target = ClampStatusBarToWorkArea(bar_px_w, bar_px_h, config_.status_bar_x, config_.status_bar_y, work, dpi_scale_);
+        wnd_x = bar_target.left - pad_left_px;
+        wnd_y = bar_target.top - pad_top_px;
     }
 
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = px_w;
-    bmi.bmiHeader.biHeight = -px_h;
+    bmi.bmiHeader.biWidth = total_px_w;
+    bmi.bmiHeader.biHeight = -total_px_h;
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -337,18 +503,22 @@ void FloatingStatusBarWindow::RenderAndPresent(bool keep_current_position) {
     HBITMAP dib = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
     if (dib && mem_dc) {
         HGDIOBJ old_bmp = SelectObject(mem_dc, dib);
-        RECT bind_rc{0, 0, px_w, px_h};
+        RECT bind_rc{0, 0, total_px_w, total_px_h};
         dc_target_->BindDC(mem_dc, &bind_rc);
         dc_target_->SetDpi(96.0f * dpi_scale_, 96.0f * dpi_scale_);
         dc_target_->BeginDraw();
+        dc_target_->Clear(D2D1::ColorF(0, 0, 0, 0));
+        dc_target_->SetTransform(D2D1::Matrix3x2F::Translation(kBarShadowPadLeft, kBarShadowPadTop));
 
+        CandidateWindow::DrawSoftShadow(dc_target_, layout_.width, layout_.height, layout_.corner_radius);
         const CandidatePalette palette = GetCandidatePalette(config_.candidate_theme, IsWindowsSystemDarkMode());
         PaintTarget(dc_target_, palette);
 
+        dc_target_->SetTransform(D2D1::Matrix3x2F::Identity());
         dc_target_->EndDraw();
 
-        POINT dst_pt{target.left, target.top};
-        SIZE wnd_sz{px_w, px_h};
+        POINT dst_pt{wnd_x, wnd_y};
+        SIZE wnd_sz{total_px_w, total_px_h};
         POINT src_pt{0, 0};
         BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         UpdateLayeredWindow(hwnd_, screen_dc, &dst_pt, &wnd_sz, mem_dc, &src_pt, 0, &bf, ULW_ALPHA);
@@ -359,16 +529,18 @@ void FloatingStatusBarWindow::RenderAndPresent(bool keep_current_position) {
     if (mem_dc) DeleteDC(mem_dc);
     if (screen_dc) ReleaseDC(nullptr, screen_dc);
 
-    SetWindowPos(
-        hwnd_,
-        HWND_TOPMOST,
-        target.left,
-        target.top,
-        px_w,
-        px_h,
-        SWP_NOACTIVATE | SWP_SHOWWINDOW
-    );
-    visible_ = true;
+    if (!visible_) {
+        SetWindowPos(
+            hwnd_,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+        );
+        visible_ = true;
+    }
 }
 
 LRESULT CALLBACK FloatingStatusBarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -387,20 +559,33 @@ LRESULT FloatingStatusBarWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM l
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
 
+        case WM_SETCURSOR:
+            if (LOWORD(lParam) == HTCLIENT) {
+                if (dragging_) {
+                    SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+                } else if (hover_btn_ != StatusBarButtonId::None) {
+                    SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                } else {
+                    SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                }
+                return TRUE;
+            }
+            break;
+
         case WM_MOUSEMOVE: {
             if (mouse_captured_) {
                 POINT cur{};
                 GetCursorPos(&cur);
                 const int dx = cur.x - drag_start_cursor_.x;
                 const int dy = cur.y - drag_start_cursor_.y;
-                if (!dragging_ && (std::abs(dx) > 4 || std::abs(dy) > 4 || pressed_btn_ == StatusBarButtonId::BrandGrip)) {
+                if (!dragging_ && (std::abs(dx) > 4 || std::abs(dy) > 4)) {
                     dragging_ = true;
                 }
                 if (dragging_) {
-                    RECT cur_wr{};
-                    GetWindowRect(hwnd_, &cur_wr);
-                    const int w = cur_wr.right - cur_wr.left;
-                    const int h = cur_wr.bottom - cur_wr.top;
+                    const int32_t pad_left_px = static_cast<int32_t>(std::lround(kBarShadowPadLeft * dpi_scale_));
+                    const int32_t pad_top_px = static_cast<int32_t>(std::lround(kBarShadowPadTop * dpi_scale_));
+                    const int32_t bar_px_w = static_cast<int32_t>(std::ceil(layout_.width * dpi_scale_));
+                    const int32_t bar_px_h = static_cast<int32_t>(std::ceil(layout_.height * dpi_scale_));
                     int nx = drag_start_wnd_.x + dx;
                     int ny = drag_start_wnd_.y + dy;
 
@@ -408,17 +593,18 @@ LRESULT FloatingStatusBarWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM l
                     MONITORINFO mi{};
                     mi.cbSize = sizeof(mi);
                     GetMonitorInfoW(mon, &mi);
-                    nx = std::clamp<int>(nx, mi.rcWork.left, std::max<int>(mi.rcWork.left, mi.rcWork.right - w));
-                    ny = std::clamp<int>(ny, mi.rcWork.top, std::max<int>(mi.rcWork.top, mi.rcWork.bottom - h));
+                    const int32_t bar_x = std::clamp<int32_t>(nx + pad_left_px, mi.rcWork.left, std::max<int32_t>(mi.rcWork.left, mi.rcWork.right - bar_px_w));
+                    const int32_t bar_y = std::clamp<int32_t>(ny + pad_top_px, mi.rcWork.top, std::max<int32_t>(mi.rcWork.top, mi.rcWork.bottom - bar_px_h));
 
-                    SetWindowPos(hwnd_, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                    SetWindowPos(hwnd_, HWND_TOPMOST, bar_x - pad_left_px, bar_y - pad_top_px, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
                 }
                 return 0;
             }
 
-            const float dip_x = static_cast<float>(static_cast<short>(LOWORD(lParam))) / dpi_scale_;
-            const float dip_y = static_cast<float>(static_cast<short>(HIWORD(lParam))) / dpi_scale_;
+            const float dip_x = static_cast<float>(static_cast<short>(LOWORD(lParam))) / dpi_scale_ - kBarShadowPadLeft;
+            const float dip_y = static_cast<float>(static_cast<short>(HIWORD(lParam))) / dpi_scale_ - kBarShadowPadTop;
             const StatusBarButtonId next_hover = HitTestStatusBarLayout(layout_, dip_x, dip_y);
+            UpdateTooltipForHover(next_hover);
             if (next_hover != hover_btn_) {
                 hover_btn_ = next_hover;
                 RenderAndPresent(true);
@@ -429,6 +615,7 @@ LRESULT FloatingStatusBarWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM l
         }
 
         case WM_MOUSELEAVE:
+            UpdateTooltipForHover(StatusBarButtonId::None);
             if (!mouse_captured_ && hover_btn_ != StatusBarButtonId::None) {
                 hover_btn_ = StatusBarButtonId::None;
                 RenderAndPresent(true);
@@ -436,8 +623,8 @@ LRESULT FloatingStatusBarWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM l
             return 0;
 
         case WM_LBUTTONDOWN: {
-            const float dip_x = static_cast<float>(static_cast<short>(LOWORD(lParam))) / dpi_scale_;
-            const float dip_y = static_cast<float>(static_cast<short>(HIWORD(lParam))) / dpi_scale_;
+            const float dip_x = static_cast<float>(static_cast<short>(LOWORD(lParam))) / dpi_scale_ - kBarShadowPadLeft;
+            const float dip_y = static_cast<float>(static_cast<short>(HIWORD(lParam))) / dpi_scale_ - kBarShadowPadTop;
             pressed_btn_ = HitTestStatusBarLayout(layout_, dip_x, dip_y);
             dragging_ = false;
             GetCursorPos(&drag_start_cursor_);
@@ -464,16 +651,24 @@ LRESULT FloatingStatusBarWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM l
             if (was_dragging) {
                 RECT wr{};
                 GetWindowRect(hwnd_, &wr);
-                config_.status_bar_x = wr.left;
-                config_.status_bar_y = wr.top;
+                const int32_t bar_x = wr.left + static_cast<int32_t>(std::lround(kBarShadowPadLeft * dpi_scale_));
+                const int32_t bar_y = wr.top + static_cast<int32_t>(std::lround(kBarShadowPadTop * dpi_scale_));
+                config_.status_bar_x = bar_x;
+                config_.status_bar_y = bar_y;
                 if (callbacks_.on_position_saved) {
-                    callbacks_.on_position_saved(wr.left, wr.top);
+                    callbacks_.on_position_saved(bar_x, bar_y);
                 }
             } else {
-                const float dip_x = static_cast<float>(static_cast<short>(LOWORD(lParam))) / dpi_scale_;
-                const float dip_y = static_cast<float>(static_cast<short>(HIWORD(lParam))) / dpi_scale_;
+                const float dip_x = static_cast<float>(static_cast<short>(LOWORD(lParam))) / dpi_scale_ - kBarShadowPadLeft;
+                const float dip_y = static_cast<float>(static_cast<short>(HIWORD(lParam))) / dpi_scale_ - kBarShadowPadTop;
                 const StatusBarButtonId release_btn = HitTestStatusBarLayout(layout_, dip_x, dip_y);
-                if (release_btn != StatusBarButtonId::None && release_btn == start_btn && callbacks_.on_button_clicked) {
+                if (release_btn == StatusBarButtonId::BrandGrip && start_btn == StatusBarButtonId::BrandGrip) {
+                    if (callbacks_.on_context_menu) {
+                        POINT pt{};
+                        GetCursorPos(&pt);
+                        callbacks_.on_context_menu(pt);
+                    }
+                } else if (release_btn != StatusBarButtonId::None && release_btn == start_btn && callbacks_.on_button_clicked) {
                     callbacks_.on_button_clicked(release_btn);
                 }
             }
@@ -498,6 +693,7 @@ LRESULT FloatingStatusBarWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM l
         default:
             return DefWindowProcW(hwnd_, msg, wParam, lParam);
     }
+    return DefWindowProcW(hwnd_, msg, wParam, lParam);
 }
 
 } // namespace zhuo::win

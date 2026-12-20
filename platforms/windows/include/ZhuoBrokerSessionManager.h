@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ZhuoBrokerProtocol.h"
+#include "ZhuoCandidateLayout.h"
 #include "ZhuoWinConfig.h"
 #include "zhuo_ffi.h"
 
@@ -16,6 +17,7 @@ struct UiEffects {
     bool update_candidate = false;
     bool hide_candidate = false;
     KeyResultPayload candidate_result{};
+    ExpandedGridState expanded_grid{};
     CaretRectDto caret_rect{};
     uint64_t target_session_id = 0;
 
@@ -27,6 +29,7 @@ struct UiEffects {
     bool activate_ime = false;
     bool trigger_update_check = false;
     bool open_preferences = false;
+    bool open_lexicon_import = false;
     bool start_screenshot = false;
     bool quit_broker = false;
 };
@@ -68,6 +71,11 @@ public:
 
     bool OnCandidateClicked(uint32_t index_in_page, UiEffects& out_effects);
     bool OnPageStep(bool forward, UiEffects& out_effects);
+    bool OnToggleExpandGrid(UiEffects& out_effects);
+    bool OnChangeExpandGridFilter(CandidateGridFilter filter, UiEffects& out_effects);
+    bool OnExpandedCandidateClicked(uint32_t global_index, UiEffects& out_effects);
+    bool OnExpandedGridScroll(int32_t delta_rows, UiEffects& out_effects);
+    bool OnExpandedGridScrollToRow(int32_t target_row, UiEffects& out_effects);
     bool ToggleActiveMode(ToggleCommandKind kind, UiEffects& out_effects);
 
     WinAppConfig GetConfig() const;
@@ -95,15 +103,22 @@ private:
         uint64_t callback_hwnd = 0;
         std::string app_id;
         CaretRectDto caret_rect{};
+        CaretRectDto last_hud_rect{};
+        bool candidate_shown_for_compose = false;
         KeyResultPayload last_result{};
+        ExpandedGridState expanded_grid{};
         bool has_pending_async = false;
         KeyResultPayload pending_async{};
     };
 
     static KeyResultPayload ConvertFFIResult(const ZhuoKeyResult& r);
     void SyncConfigLocked();
+    static void CollapseGridLocked(SessionEntry& entry);
+    static void EnsureGridScrollVisibleLocked(ExpandedGridState& grid);
+    bool ExpandSessionGridLocked(SessionEntry& entry, bool jump_to_second_row);
+    bool HandleExpandedGridKeyDownLocked(SessionEntry& entry, const ProcessKeyRequest& req, KeyResultPayload& out_res);
     void UpdateUiEffectsFromResultLocked(
-        const SessionEntry& entry,
+        SessionEntry& entry,
         const KeyResultPayload& res,
         bool is_active,
         UiEffects& out_effects

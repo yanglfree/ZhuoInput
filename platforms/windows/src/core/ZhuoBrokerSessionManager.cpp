@@ -106,8 +106,211 @@ void BrokerSessionManager::SyncConfigLocked() {
     zhuo_engine_set_config_json(engine_, json.c_str());
 }
 
+void BrokerSessionManager::CollapseGridLocked(SessionEntry& entry) {
+    entry.expanded_grid = ExpandedGridState{};
+}
+
+void BrokerSessionManager::EnsureGridScrollVisibleLocked(ExpandedGridState& grid) {
+    if (!grid.active) return;
+    const auto filtered = FilterExpandedCandidates(grid.all_candidates, grid.filter);
+    const int32_t cols = std::clamp(grid.columns, 5, 9);
+    const int32_t count = static_cast<int32_t>(filtered.size());
+    if (count <= 0) {
+        grid.highlighted_display_index = 0;
+        grid.scroll_row_offset = 0;
+        return;
+    }
+    grid.highlighted_display_index = std::clamp(grid.highlighted_display_index, 0, count - 1);
+    const int32_t row_count = (count + cols - 1) / cols;
+    const int32_t active_row = grid.highlighted_display_index / cols;
+    const int32_t max_scroll = std::max(0, row_count - 5);
+    if (active_row < grid.scroll_row_offset) {
+        grid.scroll_row_offset = active_row;
+    } else if (active_row >= grid.scroll_row_offset + 5) {
+        grid.scroll_row_offset = active_row - 4;
+    }
+    grid.scroll_row_offset = std::clamp(grid.scroll_row_offset, 0, max_scroll);
+}
+
+bool BrokerSessionManager::ExpandSessionGridLocked(SessionEntry& entry, bool jump_to_second_row) {
+    if (!entry.session || entry.last_result.total_pages <= 1 || entry.last_result.preedit_text.empty()) {
+        return false;
+    }
+    uint32_t count = 0;
+    const ZhuoCandidateC* ptr = zhuo_session_peek_candidates(entry.session, 0, 256, &count);
+    if (!ptr || count <= 1) {
+        return false;
+    }
+
+    ExpandedGridState g;
+    g.active = true;
+    g.filter = CandidateGridFilter::All;
+    g.columns = std::clamp(config_.page_size, 5, 9);
+    g.all_candidates.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        ExpandedCandidateItem item;
+        item.global_index = i;
+        if (ptr[i].text) item.text = ptr[i].text;
+        if (ptr[i].comment) item.comment = ptr[i].comment;
+        g.all_candidates.push_back(std::move(item));
+    }
+    if (jump_to_second_row) {
+        g.highlighted_display_index = std::min<int32_t>(g.columns, static_cast<int32_t>(count) - 1);
+    } else {
+        const int32_t current_global = static_cast<int32_t>(entry.last_result.page_index) * g.columns
+            + static_cast<int32_t>(entry.last_result.highlighted_index);
+        g.highlighted_display_index = std::clamp(current_global, 0, static_cast<int32_t>(count) - 1);
+    }
+    EnsureGridScrollVisibleLocked(g);
+    entry.expanded_grid = std::move(g);
+    return true;
+}
+
+bool BrokerSessionManager::HandleExpandedGridKeyDownLocked(
+    SessionEntry& entry,
+    const ProcessKeyRequest& req,
+    KeyResultPayload& out_res
+) {
+    if (req.kind != ZHUO_KEY_DOWN || entry.last_result.preedit_text.empty()) {
+        return false;
+    }
+
+    const bool has_disqualifying_mods = (req.modifiers & (ZHUO_MOD_SHIFT | ZHUO_MOD_CONTROL | ZHUO_MOD_ALT | ZHUO_MOD_META)) != 0;
+    const uint32_t vk = req.vk_code;
+
+    auto keep_open_reply = [&]() {
+        out_res = entry.last_result;
+        out_res.consumed = true;
+        out_res.has_commit = false;
+        out_res.commit_text.clear();
+        out_res.has_hud_badge = false;
+        out_res.hud_badge.clear();
+        return true;
+    };
+
+    if (!entry.expanded_grid.active) {
+        if (has_disqualifying_mods ||
+            config_.candidate_orientation != CandidateOrientationPref::Horizontal ||
+            entry.last_result.total_pages <= 1) {
+            return false;
+        }
+        if (vk == 0x28 /* VK_DOWN */) {
+            if (ExpandSessionGridLocked(entry, true)) {
+                return keep_open_reply();
+            }
+        } else if (vk == 0x09 /* VK_TAB */) {
+            if (ExpandSessionGridLocked(entry, false)) {
+                return keep_open_reply();
+            }
+        }
+        return false;
+    }
+
+    if (has_disqualifying_mods || vk == 0x10 || vk == 0xA0 || vk == 0xA1 || vk == 0x14) {
+        CollapseGridLocked(entry);
+        return false;
+    }
+
+    const auto items = FilterExpandedCandidates(entry.expanded_grid.all_candidates, entry.expanded_grid.filter);
+    const int32_t cols = std::clamp(entry.expanded_grid.columns, 5, 9);
+    const int32_t count = static_cast<int32_t>(items.size());
+    if (count <= 0) {
+        CollapseGridLocked(entry);
+        return false;
+    }
+    entry.expanded_grid.highlighted_display_index = std::clamp(entry.expanded_grid.highlighted_display_index, 0, count - 1);
+
+    if (vk == 0x1B /* VK_ESCAPE */) {
+        CollapseGridLocked(entry);
+        return keep_open_reply();
+    }
+    if (vk == 0x26 /* VK_UP */) {
+        if (entry.expanded_grid.highlighted_display_index < cols) {
+            CollapseGridLocked(entry);
+        } else {
+            entry.expanded_grid.highlighted_display_index -= cols;
+            EnsureGridScrollVisibleLocked(entry.expanded_grid);
+        }
+        return keep_open_reply();
+    }
+    if (vk == 0x28 /* VK_DOWN */) {
+        entry.expanded_grid.highlighted_display_index = std::min(count - 1, entry.expanded_grid.highlighted_display_index + cols);
+        EnsureGridScrollVisibleLocked(entry.expanded_grid);
+        return keep_open_reply();
+    }
+    if (vk == 0x25 /* VK_LEFT */) {
+        entry.expanded_grid.highlighted_display_index = std::max(0, entry.expanded_grid.highlighted_display_index - 1);
+        EnsureGridScrollVisibleLocked(entry.expanded_grid);
+        return keep_open_reply();
+    }
+    if (vk == 0x27 /* VK_RIGHT */) {
+        entry.expanded_grid.highlighted_display_index = std::min(count - 1, entry.expanded_grid.highlighted_display_index + 1);
+        EnsureGridScrollVisibleLocked(entry.expanded_grid);
+        return keep_open_reply();
+    }
+    if (vk == 0x09 /* VK_TAB */) {
+        const size_t singles = CountSingleCharCandidates(entry.expanded_grid.all_candidates);
+        if (singles > 0 && singles < entry.expanded_grid.all_candidates.size()) {
+            entry.expanded_grid.filter = (entry.expanded_grid.filter == CandidateGridFilter::All)
+                ? CandidateGridFilter::SingleChar
+                : CandidateGridFilter::All;
+            entry.expanded_grid.highlighted_display_index = 0;
+            entry.expanded_grid.scroll_row_offset = 0;
+        } else {
+            CollapseGridLocked(entry);
+        }
+        return keep_open_reply();
+    }
+    if (vk == 0x20 /* VK_SPACE */) {
+        const uint32_t target_global = items[entry.expanded_grid.highlighted_display_index].global_index;
+        CollapseGridLocked(entry);
+        ZhuoKeyResult ffi_res{};
+        if (zhuo_session_select_candidate_at(entry.session, target_global, &ffi_res)) {
+            out_res = ConvertFFIResult(ffi_res);
+            entry.last_result = out_res;
+            return true;
+        }
+        return false;
+    }
+    if (vk == 0x21 /* VK_PRIOR */ || req.unicode == '-' || req.unicode == '[' || vk == 0xBD || vk == 0xDB) {
+        entry.expanded_grid.highlighted_display_index = std::max(0, entry.expanded_grid.highlighted_display_index - cols * 5);
+        EnsureGridScrollVisibleLocked(entry.expanded_grid);
+        return keep_open_reply();
+    }
+    if (vk == 0x22 /* VK_NEXT */ || req.unicode == '=' || req.unicode == ']' || vk == 0xBB || vk == 0xDD) {
+        entry.expanded_grid.highlighted_display_index = std::min(count - 1, entry.expanded_grid.highlighted_display_index + cols * 5);
+        EnsureGridScrollVisibleLocked(entry.expanded_grid);
+        return keep_open_reply();
+    }
+
+    uint32_t digit_ch = req.unicode;
+    if (digit_ch == 0 && vk >= '1' && vk <= '9') {
+        digit_ch = vk;
+    }
+    if (digit_ch >= '1' && digit_ch <= '9') {
+        const int32_t digit = static_cast<int32_t>(digit_ch - '0');
+        if (digit >= 1 && digit <= cols) {
+            const int32_t row_start = (entry.expanded_grid.highlighted_display_index / cols) * cols;
+            const int32_t pick_idx = row_start + (digit - 1);
+            if (pick_idx < count) {
+                const uint32_t target_global = items[pick_idx].global_index;
+                CollapseGridLocked(entry);
+                ZhuoKeyResult ffi_res{};
+                if (zhuo_session_select_candidate_at(entry.session, target_global, &ffi_res)) {
+                    out_res = ConvertFFIResult(ffi_res);
+                    entry.last_result = out_res;
+                    return true;
+                }
+            }
+        }
+    }
+
+    CollapseGridLocked(entry);
+    return false;
+}
+
 void BrokerSessionManager::UpdateUiEffectsFromResultLocked(
-    const SessionEntry& entry,
+    SessionEntry& entry,
     const KeyResultPayload& res,
     bool is_active,
     UiEffects& out_effects
@@ -115,18 +318,24 @@ void BrokerSessionManager::UpdateUiEffectsFromResultLocked(
     if (res.has_hud_badge && !res.hud_badge.empty() && config_.show_hud_badge) {
         out_effects.show_hud = true;
         out_effects.hud_badge = res.hud_badge;
-        out_effects.caret_rect = entry.caret_rect;
+        out_effects.caret_rect = entry.caret_rect.valid ? entry.caret_rect : entry.last_hud_rect;
         out_effects.target_session_id = entry.id;
     }
 
     if (!res.preedit_text.empty() || !res.candidates.empty()) {
-        out_effects.update_candidate = true;
-        out_effects.candidate_result = res;
-        out_effects.caret_rect = entry.caret_rect;
-        out_effects.target_session_id = entry.id;
+        if (entry.caret_rect.valid) {
+            out_effects.update_candidate = true;
+            out_effects.candidate_result = res;
+            out_effects.expanded_grid = entry.expanded_grid;
+            out_effects.caret_rect = entry.caret_rect;
+            out_effects.target_session_id = entry.id;
+            entry.candidate_shown_for_compose = true;
+        }
     } else if (res.consumed || res.has_commit || is_active) {
         out_effects.hide_candidate = true;
         out_effects.target_session_id = entry.id;
+        entry.candidate_shown_for_compose = false;
+        entry.caret_rect = CaretRectDto{};
     }
 }
 
@@ -187,12 +396,15 @@ bool BrokerSessionManager::HandleFrame(
             auto it = sessions_.find(req.session_id);
             if (it == sessions_.end()) return false;
             SessionEntry& entry = it->second;
-            if (req.caret_rect.valid) entry.caret_rect = req.caret_rect;
+            entry.caret_rect = CaretRectDto{};
+            if (req.caret_rect.valid) entry.last_hud_rect = req.caret_rect;
+            entry.candidate_shown_for_compose = false;
             if (!req.app_id.empty()) entry.app_id = req.app_id;
             else if (entry.app_id.empty() && !resolved_process_name.empty()) entry.app_id = resolved_process_name;
 
             active_session_id_ = entry.id;
             ime_selected_ = true;
+            CollapseGridLocked(entry);
             ZhuoKeyResult ffi_res{};
             zhuo_session_activate(entry.session, entry.app_id.c_str(), &ffi_res);
             entry.last_result = ConvertFFIResult(ffi_res);
@@ -214,6 +426,9 @@ bool BrokerSessionManager::HandleFrame(
                 return !out_reply_bytes.empty();
             }
             SessionEntry& entry = it->second;
+            CollapseGridLocked(entry);
+            entry.caret_rect = CaretRectDto{};
+            entry.candidate_shown_for_compose = false;
             DeactivateSessionReply rep{};
             if (char* flushed = zhuo_session_deactivate(entry.session)) {
                 rep.has_flushed = (flushed[0] != '\0');
@@ -261,7 +476,22 @@ bool BrokerSessionManager::HandleFrame(
             SessionEntry& entry = it->second;
             active_session_id_ = entry.id;
             ime_selected_ = true;
-            if (req.caret_rect.valid) entry.caret_rect = req.caret_rect;
+            if (req.caret_rect.valid && (req.kind != ZHUO_KEY_UP || !entry.caret_rect.valid)) {
+                entry.caret_rect = req.caret_rect;
+                entry.last_hud_rect = req.caret_rect;
+            }
+
+            KeyResultPayload grid_res{};
+            if (HandleExpandedGridKeyDownLocked(entry, req, grid_res)) {
+                UpdateUiEffectsFromResultLocked(entry, grid_res, true, out_effects);
+                out_effects.refresh_status_bar = true;
+                out_reply_bytes = EncodeKeyResultReply(BrokerMessageType::ProcessKey, grid_res, hdr.request_seq);
+                return !out_reply_bytes.empty();
+            }
+
+            if (req.kind == ZHUO_KEY_DOWN) {
+                CollapseGridLocked(entry);
+            }
 
             ZhuoKeyEvent ev{};
             ev.platform = ZHUO_PLATFORM_WINDOWS;
@@ -278,6 +508,9 @@ bool BrokerSessionManager::HandleFrame(
             }
             KeyResultPayload res = ConvertFFIResult(ffi_res);
             entry.last_result = res;
+            if (res.preedit_text.empty()) {
+                CollapseGridLocked(entry);
+            }
             UpdateUiEffectsFromResultLocked(entry, res, true, out_effects);
             out_effects.refresh_status_bar = true;
             out_reply_bytes = EncodeKeyResultReply(BrokerMessageType::ProcessKey, res, hdr.request_seq);
@@ -292,6 +525,7 @@ bool BrokerSessionManager::HandleFrame(
             SessionEntry& entry = it->second;
             active_session_id_ = entry.id;
             ime_selected_ = true;
+            CollapseGridLocked(entry);
 
             ZhuoKeyResult ffi_res{};
             if (!zhuo_session_select_candidate(entry.session, req.index_in_page, &ffi_res)) {
@@ -313,6 +547,7 @@ bool BrokerSessionManager::HandleFrame(
             SessionEntry& entry = it->second;
             active_session_id_ = entry.id;
             ime_selected_ = true;
+            CollapseGridLocked(entry);
 
             ZhuoKeyResult ffi_res{};
             if (!zhuo_session_step_page(entry.session, req.forward, &ffi_res)) {
@@ -331,13 +566,22 @@ bool BrokerSessionManager::HandleFrame(
             if (!DecodeUpdateCaretRectRequest(request_bytes.data(), request_bytes.size(), req)) return false;
             auto it = sessions_.find(req.session_id);
             if (it != sessions_.end() && req.caret_rect.valid) {
+                const CaretRectDto& prev = it->second.caret_rect;
+                const bool anchor_changed = !prev.valid ||
+                    prev.left != req.caret_rect.left ||
+                    prev.top != req.caret_rect.top ||
+                    prev.bottom != req.caret_rect.bottom;
                 it->second.caret_rect = req.caret_rect;
+                it->second.last_hud_rect = req.caret_rect;
                 if (active_session_id_ == it->first &&
+                    (anchor_changed || !it->second.candidate_shown_for_compose) &&
                     (!it->second.last_result.preedit_text.empty() || !it->second.last_result.candidates.empty())) {
                     out_effects.update_candidate = true;
                     out_effects.candidate_result = it->second.last_result;
+                    out_effects.expanded_grid = it->second.expanded_grid;
                     out_effects.caret_rect = it->second.caret_rect;
                     out_effects.target_session_id = it->first;
+                    it->second.candidate_shown_for_compose = true;
                 }
             }
             out_reply_bytes = EncodeAckReply(BrokerMessageType::UpdateCaretRect, true, hdr.request_seq);
@@ -366,6 +610,7 @@ bool BrokerSessionManager::HandleFrame(
             SessionEntry& entry = it->second;
             active_session_id_ = entry.id;
             ime_selected_ = true;
+            CollapseGridLocked(entry);
 
             ZhuoKeyResult ffi_res{};
             bool ok = false;
@@ -409,7 +654,11 @@ bool BrokerSessionManager::HandleFrame(
             ControlCommandReply rep{};
             rep.ok = true;
             if (req.cmd == BrokerControlKind::OpenPreferences) {
-                out_effects.open_preferences = true;
+                if (req.arg_path == "lexicon") {
+                    out_effects.open_lexicon_import = true;
+                } else {
+                    out_effects.open_preferences = true;
+                }
                 rep.message = "ok";
             } else if (req.cmd == BrokerControlKind::BeginScreenshot) {
                 out_effects.start_screenshot = true;
@@ -452,6 +701,7 @@ bool BrokerSessionManager::OnCandidateClicked(uint32_t index_in_page, UiEffects&
     auto it = sessions_.find(active_session_id_);
     if (it == sessions_.end() || !it->second.session) return false;
     SessionEntry& entry = it->second;
+    CollapseGridLocked(entry);
 
     ZhuoKeyResult ffi_res{};
     if (!zhuo_session_select_candidate(entry.session, index_in_page, &ffi_res)) {
@@ -473,6 +723,7 @@ bool BrokerSessionManager::OnPageStep(bool forward, UiEffects& out_effects) {
     auto it = sessions_.find(active_session_id_);
     if (it == sessions_.end() || !it->second.session) return false;
     SessionEntry& entry = it->second;
+    CollapseGridLocked(entry);
 
     ZhuoKeyResult ffi_res{};
     if (!zhuo_session_step_page(entry.session, forward, &ffi_res)) {
@@ -482,6 +733,86 @@ bool BrokerSessionManager::OnPageStep(bool forward, UiEffects& out_effects) {
     entry.last_result = res;
     UpdateUiEffectsFromResultLocked(entry, res, true, out_effects);
     out_effects.refresh_status_bar = true;
+    return true;
+}
+
+bool BrokerSessionManager::OnToggleExpandGrid(UiEffects& out_effects) {
+    out_effects = UiEffects{};
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = sessions_.find(active_session_id_);
+    if (it == sessions_.end() || !it->second.session) return false;
+    SessionEntry& entry = it->second;
+    if (entry.expanded_grid.active) {
+        CollapseGridLocked(entry);
+    } else if (!ExpandSessionGridLocked(entry, false)) {
+        return false;
+    }
+    UpdateUiEffectsFromResultLocked(entry, entry.last_result, true, out_effects);
+    return true;
+}
+
+bool BrokerSessionManager::OnChangeExpandGridFilter(CandidateGridFilter filter, UiEffects& out_effects) {
+    out_effects = UiEffects{};
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = sessions_.find(active_session_id_);
+    if (it == sessions_.end() || !it->second.expanded_grid.active) return false;
+    SessionEntry& entry = it->second;
+    entry.expanded_grid.filter = filter;
+    entry.expanded_grid.highlighted_display_index = 0;
+    entry.expanded_grid.scroll_row_offset = 0;
+    UpdateUiEffectsFromResultLocked(entry, entry.last_result, true, out_effects);
+    return true;
+}
+
+bool BrokerSessionManager::OnExpandedCandidateClicked(uint32_t global_index, UiEffects& out_effects) {
+    out_effects = UiEffects{};
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = sessions_.find(active_session_id_);
+    if (it == sessions_.end() || !it->second.session) return false;
+    SessionEntry& entry = it->second;
+    CollapseGridLocked(entry);
+
+    ZhuoKeyResult ffi_res{};
+    if (!zhuo_session_select_candidate_at(entry.session, global_index, &ffi_res)) {
+        return false;
+    }
+    KeyResultPayload res = ConvertFFIResult(ffi_res);
+    entry.last_result = res;
+    entry.pending_async = res;
+    entry.has_pending_async = true;
+    out_effects.notify_hwnd = entry.callback_hwnd;
+    UpdateUiEffectsFromResultLocked(entry, res, true, out_effects);
+    out_effects.refresh_status_bar = true;
+    return true;
+}
+
+bool BrokerSessionManager::OnExpandedGridScroll(int32_t delta_rows, UiEffects& out_effects) {
+    out_effects = UiEffects{};
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = sessions_.find(active_session_id_);
+    if (it == sessions_.end() || !it->second.expanded_grid.active) return false;
+    SessionEntry& entry = it->second;
+    const auto items = FilterExpandedCandidates(entry.expanded_grid.all_candidates, entry.expanded_grid.filter);
+    const int32_t cols = std::clamp(entry.expanded_grid.columns, 5, 9);
+    const int32_t row_count = items.empty() ? 0 : (static_cast<int32_t>(items.size()) + cols - 1) / cols;
+    const int32_t max_scroll = std::max(0, row_count - 5);
+    entry.expanded_grid.scroll_row_offset = std::clamp(entry.expanded_grid.scroll_row_offset + delta_rows, 0, max_scroll);
+    UpdateUiEffectsFromResultLocked(entry, entry.last_result, true, out_effects);
+    return true;
+}
+
+bool BrokerSessionManager::OnExpandedGridScrollToRow(int32_t target_row, UiEffects& out_effects) {
+    out_effects = UiEffects{};
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = sessions_.find(active_session_id_);
+    if (it == sessions_.end() || !it->second.expanded_grid.active) return false;
+    SessionEntry& entry = it->second;
+    const auto items = FilterExpandedCandidates(entry.expanded_grid.all_candidates, entry.expanded_grid.filter);
+    const int32_t cols = std::clamp(entry.expanded_grid.columns, 5, 9);
+    const int32_t row_count = items.empty() ? 0 : (static_cast<int32_t>(items.size()) + cols - 1) / cols;
+    const int32_t max_scroll = std::max(0, row_count - 5);
+    entry.expanded_grid.scroll_row_offset = std::clamp(target_row, 0, max_scroll);
+    UpdateUiEffectsFromResultLocked(entry, entry.last_result, true, out_effects);
     return true;
 }
 
@@ -496,6 +827,7 @@ bool BrokerSessionManager::ToggleActiveMode(ToggleCommandKind kind, UiEffects& o
         SaveWinAppConfigToDir(user_data_dir_, config_);
         auto it = sessions_.find(active_session_id_);
         if (it != sessions_.end()) {
+            CollapseGridLocked(it->second);
             UpdateUiEffectsFromResultLocked(it->second, it->second.last_result, true, out_effects);
         }
         out_effects.refresh_status_bar = true;
@@ -532,6 +864,7 @@ bool BrokerSessionManager::ToggleActiveMode(ToggleCommandKind kind, UiEffects& o
     }
 
     SessionEntry& entry = it->second;
+    CollapseGridLocked(entry);
     const bool had_preedit = !entry.last_result.preedit_text.empty();
     ZhuoKeyResult ffi_res{};
     bool ok = false;

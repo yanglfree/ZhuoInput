@@ -53,15 +53,25 @@ void TipEditSession::ApplyDisplayAttribute(TfEditCookie ec, ITfRange* range) {
 
 void TipEditSession::ReportCaretExtents(TfEditCookie ec, ITfRange* range) {
     if (!service_ || !context_ || !range) return;
+    bool reported = false;
     ITfContextView* view = nullptr;
     if (SUCCEEDED(context_->GetActiveView(&view)) && view) {
         RECT rc{};
         BOOL clipped = FALSE;
-        if (SUCCEEDED(view->GetTextExt(ec, range, &rc, &clipped)) && (rc.right > rc.left || rc.bottom > rc.top)) {
+        if (SUCCEEDED(view->GetTextExt(ec, range, &rc, &clipped)) &&
+            ZhuoTextService::IsPlausibleTextExtRect(view, rc)) {
+            if (rc.bottom <= rc.top) rc.bottom = rc.top + 18;
             CaretRectDto dto{rc.left, rc.top, rc.right, rc.bottom, true};
-            service_->ReportCaretRectToBroker(dto);
+            service_->CancelDeferredCaretQuery();
+            service_->ReportCaretRectToBroker(dto, true);
+            reported = true;
         }
         view->Release();
+    }
+    if (!reported && !service_->HasExactCaret()) {
+        // Give async-layout hosts (Qt/Chromium/Electron) one paint frame (~25 ms) to compute
+        // GetTextExt on the newly inserted composition before falling back to window heuristics.
+        service_->ScheduleDeferredCaretQuery();
     }
 }
 
@@ -157,7 +167,6 @@ HRESULT STDMETHODCALLTYPE TipEditSession::DoEditSession(TfEditCookie ec) {
             if (SUCCEEDED(comp->GetRange(&comp_range)) && comp_range) {
                 comp_range->SetText(ec, 0, wpreedit.c_str(), static_cast<LONG>(wpreedit.size()));
                 ApplyDisplayAttribute(ec, comp_range);
-                ReportCaretExtents(ec, comp_range);
 
                 ITfRange* caret_range = nullptr;
                 if (SUCCEEDED(comp_range->Clone(&caret_range)) && caret_range) {
@@ -175,6 +184,7 @@ HRESULT STDMETHODCALLTYPE TipEditSession::DoEditSession(TfEditCookie ec) {
                     context_->SetSelection(ec, 1, &sel);
                     caret_range->Release();
                 }
+                ReportCaretExtents(ec, comp_range);
                 comp_range->Release();
             }
         }

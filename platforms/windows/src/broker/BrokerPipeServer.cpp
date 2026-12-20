@@ -231,7 +231,8 @@ void BrokerPipeServer::ClientWorker(HANDLE pipe_handle) {
 
         if (ui_callback_ && (effects.update_candidate || effects.hide_candidate || effects.show_hud ||
                              effects.refresh_status_bar || effects.activate_ime || effects.trigger_update_check ||
-                             effects.open_preferences || effects.start_screenshot || effects.quit_broker)) {
+                             effects.open_preferences || effects.open_lexicon_import ||
+                             effects.start_screenshot || effects.quit_broker)) {
             ui_callback_(std::move(effects));
         }
 

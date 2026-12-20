@@ -155,7 +155,7 @@ CandidateLayoutResult ComputeCandidateLayout(
     }
 
     const float row_h = std::ceil(clamped_font * 1.4f) + item_pad_y * 2.0f;
-    const float pager_w = layout.show_pager ? 44.0f : 0.0f;
+    const float pager_w = layout.show_pager ? 64.0f : 0.0f;
 
     float body_w = 0.0f;
     if (orientation == CandidateOrientationPref::Horizontal) {
@@ -192,6 +192,7 @@ CandidateLayoutResult ComputeCandidateLayout(
             cur_x += 6.0f;
             layout.prev_page_rect = RectF{cur_x, cur_y, 20.0f, row_h};
             layout.next_page_rect = RectF{cur_x + 22.0f, cur_y, 20.0f, row_h};
+            layout.expand_btn_rect = RectF{cur_x + 44.0f, cur_y, 20.0f, row_h};
             cur_x += pager_w;
         }
         body_w = cur_x - pad_x;
@@ -232,7 +233,8 @@ CandidateLayoutResult ComputeCandidateLayout(
             cur_y += 4.0f;
             const float pager_h = 20.0f;
             layout.prev_page_rect = RectF{pad_x + body_w - pager_w, cur_y, 20.0f, pager_h};
-            layout.next_page_rect = RectF{pad_x + body_w - 20.0f, cur_y, 20.0f, pager_h};
+            layout.next_page_rect = RectF{pad_x + body_w - 42.0f, cur_y, 20.0f, pager_h};
+            layout.expand_btn_rect = RectF{pad_x + body_w - 20.0f, cur_y, 20.0f, pager_h};
             cur_y += pager_h;
         }
     }
@@ -247,7 +249,8 @@ CandidateLayoutResult ComputeCandidateLayout(
         }
         if (layout.show_pager) {
             layout.prev_page_rect.x = pad_x + content_w - pager_w;
-            layout.next_page_rect.x = pad_x + content_w - 20.0f;
+            layout.next_page_rect.x = pad_x + content_w - 42.0f;
+            layout.expand_btn_rect.x = pad_x + content_w - 20.0f;
         }
     }
 
@@ -273,6 +276,9 @@ LayoutHitTest HitTestCandidateLayout(const CandidateLayoutResult& layout, float 
         if (layout.next_page_rect.Contains(dip_x, dip_y)) {
             return LayoutHitTest{LayoutHitType::NextPage, 0};
         }
+        if (layout.expand_btn_rect.Contains(dip_x, dip_y)) {
+            return LayoutHitTest{LayoutHitType::ExpandToggle, 0};
+        }
     }
     for (const auto& item : layout.items) {
         if (item.pill_rect.Contains(dip_x, dip_y)) {
@@ -280,6 +286,269 @@ LayoutHitTest HitTestCandidateLayout(const CandidateLayoutResult& layout, float 
         }
     }
     return LayoutHitTest{};
+}
+
+size_t Utf8CodepointCount(const std::string& utf8) {
+    size_t count = 0;
+    for (unsigned char ch : utf8) {
+        if ((ch & 0xC0u) != 0x80u) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+namespace {
+
+bool IsSingleCharGridCandidate(const ExpandedCandidateItem& item) {
+    return Utf8CodepointCount(item.text) == 1 && item.comment != "\xE8\x8B\xB1\xE6\x96\x87";
+}
+
+} // namespace
+
+size_t CountSingleCharCandidates(const std::vector<ExpandedCandidateItem>& all) {
+    size_t count = 0;
+    for (const auto& item : all) {
+        if (IsSingleCharGridCandidate(item)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::vector<ExpandedCandidateItem> FilterExpandedCandidates(
+    const std::vector<ExpandedCandidateItem>& all,
+    CandidateGridFilter filter
+) {
+    if (filter == CandidateGridFilter::All) {
+        return all;
+    }
+    std::vector<ExpandedCandidateItem> singles;
+    singles.reserve(all.size());
+    for (const auto& item : all) {
+        if (IsSingleCharGridCandidate(item)) {
+            singles.push_back(item);
+        }
+    }
+    return singles.empty() ? all : singles;
+}
+
+ExpandedGridLayoutResult ComputeExpandedGridLayout(
+    const KeyResultPayload& res,
+    const ExpandedGridState& state,
+    float font_size,
+    const TextWidthMeasureFn& measure
+) {
+    const TextWidthMeasureFn measurer = measure ? measure : EstimateTextWidthDip;
+    const float clamped_font = std::clamp(font_size, 12.0f, 22.0f);
+    const float preedit_font = std::max(11.0f, clamped_font - 2.0f);
+    const float index_font = std::max(10.0f, clamped_font - 4.0f);
+    const float pill_font = 10.0f;
+
+    const float pad_x = 10.0f;
+    const float pad_y = 8.0f;
+    const float cell_gap = 4.0f;
+
+    ExpandedGridLayoutResult layout;
+    layout.corner_radius = 10.0f;
+    layout.columns = std::clamp(state.columns, 5, 9);
+    layout.charset_badge_text = (res.charset_mode == 1) ? "\xE7\xB9\x81" : "\xE7\xAE\x80";
+
+    const std::vector<ExpandedCandidateItem> items = FilterExpandedCandidates(state.all_candidates, state.filter);
+    const size_t all_count = state.all_candidates.size();
+    const size_t single_count = CountSingleCharCandidates(state.all_candidates);
+    layout.show_filter_tabs = (single_count > 0 && single_count < all_count);
+
+    float cur_y = pad_y;
+    const float pre_w = res.preedit_text.empty() ? 0.0f : measurer(res.preedit_text, preedit_font, true, true);
+    const float pre_h = std::ceil(preedit_font * 1.35f);
+    layout.preedit_rect = RectF{pad_x, cur_y, pre_w, pre_h};
+    if (!res.preedit_text.empty()) {
+        const std::u16string u16 = Utf8ToUtf16(res.preedit_text);
+        const size_t caret_u16 = std::min<size_t>(res.preedit_caret_utf16, u16.size());
+        const std::string prefix_utf8 = Utf16ToUtf8(u16.substr(0, caret_u16));
+        layout.preedit_caret_x = pad_x + measurer(prefix_utf8, preedit_font, true, true);
+    }
+
+    if (layout.show_filter_tabs) {
+        layout.filter_all_label = "\xE5\x85\xA8\xE9\x83\xA8 " + std::to_string(all_count);
+        layout.filter_single_label = "\xE5\x8D\x95\xE5\xAD\x97 " + std::to_string(single_count);
+    } else {
+        layout.count_badge_label = "\xE5\x85\xB1 " + std::to_string(all_count) + " \xE9\xA1\xB9";
+    }
+
+    const float filter_all_w = layout.show_filter_tabs ? (measurer(layout.filter_all_label, pill_font, state.filter == CandidateGridFilter::All, false) + 12.0f) : 0.0f;
+    const float filter_single_w = layout.show_filter_tabs ? (measurer(layout.filter_single_label, pill_font, state.filter == CandidateGridFilter::SingleChar, false) + 12.0f) : 0.0f;
+    const float count_badge_w = layout.show_filter_tabs ? 0.0f : (measurer(layout.count_badge_label, pill_font, false, false) + 10.0f);
+    const float charset_w = measurer(layout.charset_badge_text, pill_font, true, false) + 10.0f;
+    const float collapse_w = 22.0f;
+
+    float header_right_w = charset_w + 6.0f + collapse_w;
+    if (layout.show_filter_tabs) {
+        header_right_w += filter_all_w + 6.0f + filter_single_w + 6.0f;
+    } else {
+        header_right_w += count_badge_w + 6.0f;
+    }
+    const float header_w = pre_w + 16.0f + header_right_w;
+    cur_y += pre_h + 6.0f;
+
+    bool all_single_codepoint = !items.empty();
+    for (const auto& it : items) {
+        if (Utf8CodepointCount(it.text) != 1) {
+            all_single_codepoint = false;
+            break;
+        }
+    }
+    const bool single_mode = (state.filter == CandidateGridFilter::SingleChar) || all_single_codepoint;
+    const float cell_w = single_mode ? std::max(46.0f, clamped_font * 2.8f) : std::max(68.0f, clamped_font * 4.2f);
+    const float row_h = std::max(30.0f, clamped_font + 14.0f);
+
+    const int32_t cols = layout.columns;
+    const int32_t item_count = static_cast<int32_t>(items.size());
+    const int32_t row_count = item_count == 0 ? 0 : (item_count + cols - 1) / cols;
+    const int32_t hi = item_count == 0 ? 0 : std::clamp(state.highlighted_display_index, 0, item_count - 1);
+    const int32_t active_row = item_count == 0 ? 0 : (hi / cols);
+    const int32_t visible_rows = std::min(std::max(row_count, 1), 5);
+    const int32_t max_scroll = std::max(0, row_count - visible_rows);
+    const int32_t scroll_row = std::clamp(state.scroll_row_offset, 0, max_scroll);
+
+    layout.total_rows = row_count;
+    layout.visible_rows = visible_rows;
+    layout.scroll_row_offset = scroll_row;
+    layout.show_scrollbar = (row_count > visible_rows);
+
+    const float grid_w = static_cast<float>(cols) * cell_w + static_cast<float>(cols - 1) * cell_gap;
+    const float scrollbar_area_w = 10.0f;
+    const float scroll_h = static_cast<float>(visible_rows) * (row_h + cell_gap) + 4.0f;
+    layout.viewport_rect = RectF{pad_x, cur_y, grid_w + scrollbar_area_w, scroll_h};
+
+    if (layout.show_scrollbar) {
+        const float track_x = pad_x + grid_w + 4.0f;
+        const float track_y = cur_y + 2.0f;
+        const float track_h = std::max(12.0f, scroll_h - 4.0f);
+        layout.scrollbar_track_rect = RectF{track_x, track_y, 5.0f, track_h};
+        const float thumb_h = std::max(18.0f, track_h * (static_cast<float>(visible_rows) / static_cast<float>(row_count)));
+        const float thumb_travel = std::max(0.0f, track_h - thumb_h);
+        const float thumb_y = max_scroll > 0
+            ? track_y + thumb_travel * (static_cast<float>(scroll_row) / static_cast<float>(max_scroll))
+            : track_y;
+        layout.scrollbar_thumb_rect = RectF{track_x, thumb_y, 5.0f, thumb_h};
+    }
+
+    for (int32_t idx = 0; idx < item_count; ++idx) {
+        const int32_t r = idx / cols;
+        const int32_t c = idx % cols;
+        const float cy = cur_y + 2.0f + static_cast<float>(r - scroll_row) * (row_h + cell_gap);
+        const float cx = pad_x + static_cast<float>(c) * (cell_w + cell_gap);
+
+        ExpandedGridCellLayout cell;
+        cell.display_index = static_cast<uint32_t>(idx);
+        cell.global_index = items[idx].global_index;
+        cell.row = r;
+        cell.col = c;
+        cell.rect = RectF{cx, cy, cell_w, row_h};
+        cell.active_row = (r == active_row);
+        cell.highlighted = (idx == hi);
+        cell.text = items[idx].text;
+
+        const float txt_w = std::min(cell_w - 8.0f, measurer(cell.text, clamped_font, cell.highlighted, false));
+        if (cell.active_row) {
+            cell.index_label = std::to_string(c + 1);
+            const float idx_w = measurer(cell.index_label, index_font, true, false);
+            const float inner_gap = 4.5f;
+            const float total_inner = idx_w + inner_gap + txt_w;
+            const float start_x = cx + std::max(4.0f, (cell_w - total_inner) * 0.5f);
+            cell.index_rect = RectF{start_x, cy, idx_w, row_h};
+            cell.text_rect = RectF{start_x + idx_w + inner_gap, cy, std::max(8.0f, cx + cell_w - (start_x + idx_w + inner_gap) - 4.0f), row_h};
+        } else {
+            cell.text_rect = RectF{cx + 4.0f, cy, cell_w - 8.0f, row_h};
+        }
+        layout.cells.push_back(std::move(cell));
+    }
+
+    cur_y += scroll_h + 6.0f;
+
+    layout.footer_hint_text =
+        "\xE2\x86\x91\xE2\x86\x93\xE2\x86\x90\xE2\x86\x92 \xE5\xAF\xBC\xE8\x88\xAA \xC2\xB7 1-" +
+        std::to_string(cols) +
+        " \xE9\x80\x89\xE9\xAB\x98\xE4\xBA\xAE\xE8\xA1\x8C \xC2\xB7 -/= \xE7\xBF\xBB\xE5\xB1\x8F \xC2\xB7 Tab \xE5\x8D\x95\xE5\xAD\x97 \xC2\xB7 Esc \xE6\x94\xB6\xE8\xB5\xB7";
+    layout.footer_count_text = item_count > 0 ? (std::to_string(hi + 1) + "/" + std::to_string(item_count)) : "0/0";
+
+    const float hint_w = measurer(layout.footer_hint_text, 10.0f, false, false);
+    const float count_w = measurer(layout.footer_count_text, 10.0f, true, true);
+    const float footer_w = hint_w + 10.0f + count_w;
+
+    const float content_w = std::max({header_w, layout.viewport_rect.width, footer_w});
+    layout.width = std::ceil(content_w + pad_x * 2.0f);
+    layout.viewport_rect.width = content_w;
+    if (layout.show_scrollbar) {
+        layout.scrollbar_track_rect.x = pad_x + content_w - 5.0f;
+        layout.scrollbar_thumb_rect.x = layout.scrollbar_track_rect.x;
+    }
+
+    const float header_y = pad_y;
+    const float pill_h = 18.0f;
+    const float pill_y = header_y + std::max(0.0f, (pre_h - pill_h) * 0.5f);
+    float rx = pad_x + content_w;
+
+    rx -= collapse_w;
+    layout.collapse_btn_rect = RectF{rx, pill_y, collapse_w, pill_h};
+    rx -= 6.0f + charset_w;
+    layout.charset_badge_rect = RectF{rx, pill_y, charset_w, pill_h};
+    if (layout.show_filter_tabs) {
+        rx -= 6.0f + filter_single_w;
+        layout.filter_single_rect = RectF{rx, pill_y, filter_single_w, pill_h};
+        rx -= 6.0f + filter_all_w;
+        layout.filter_all_rect = RectF{rx, pill_y, filter_all_w, pill_h};
+    } else {
+        rx -= 6.0f + count_badge_w;
+        layout.count_badge_rect = RectF{rx, pill_y, count_badge_w, pill_h};
+    }
+
+    const float footer_h = 16.0f;
+    layout.footer_hint_rect = RectF{pad_x, cur_y, hint_w, footer_h};
+    layout.footer_count_rect = RectF{pad_x + content_w - count_w, cur_y, count_w, footer_h};
+    cur_y += footer_h;
+
+    layout.height = std::ceil(cur_y + pad_y);
+    return layout;
+}
+
+ExpandedGridHitTest HitTestExpandedGridLayout(
+    const ExpandedGridLayoutResult& layout,
+    float dip_x,
+    float dip_y
+) {
+    if (layout.collapse_btn_rect.Contains(dip_x, dip_y)) {
+        return ExpandedGridHitTest{ExpandedGridHitType::Collapse, 0, 0, 0};
+    }
+    if (layout.show_filter_tabs) {
+        if (layout.filter_all_rect.Contains(dip_x, dip_y)) {
+            return ExpandedGridHitTest{ExpandedGridHitType::FilterAll, 0, 0, 0};
+        }
+        if (layout.filter_single_rect.Contains(dip_x, dip_y)) {
+            return ExpandedGridHitTest{ExpandedGridHitType::FilterSingle, 0, 0, 0};
+        }
+    }
+    if (layout.show_scrollbar) {
+        RectF hit_track = layout.scrollbar_track_rect;
+        hit_track.x -= 3.0f;
+        hit_track.width += 6.0f;
+        if (hit_track.Contains(dip_x, dip_y)) {
+            const float rel = std::clamp((dip_y - layout.scrollbar_track_rect.y) / std::max(1.0f, layout.scrollbar_track_rect.height), 0.0f, 1.0f);
+            const int32_t max_scroll = std::max(0, layout.total_rows - layout.visible_rows);
+            const int32_t target = static_cast<int32_t>(std::lround(rel * static_cast<float>(max_scroll)));
+            return ExpandedGridHitTest{ExpandedGridHitType::ScrollbarTrack, 0, 0, target};
+        }
+    }
+    if (layout.viewport_rect.Contains(dip_x, dip_y)) {
+        for (const auto& cell : layout.cells) {
+            if (cell.rect.Contains(dip_x, dip_y)) {
+                return ExpandedGridHitTest{ExpandedGridHitType::Cell, cell.display_index, cell.global_index, 0};
+            }
+        }
+    }
+    return ExpandedGridHitTest{};
 }
 
 PixelRect ClampPopupToWorkArea(

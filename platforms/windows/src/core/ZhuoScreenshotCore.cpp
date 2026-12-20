@@ -153,24 +153,24 @@ bool ValidateScreenshotHotkey(ScreenshotHotkeySpec spec, std::string* out_error)
     if (spec.modifiers & ZHUO_HOTKEY_MOD_WIN) ++mod_count;
 
     if (mod_count < 2) {
-        if (out_error) *out_error = "Requires at least two modifier keys (e.g. Ctrl+Alt+A)";
+        if (out_error) *out_error = "\xE9\x9C\x80\xE5\x90\x8C\xE6\x97\xB6\xE5\x8C\x85\xE5\x90\xAB\xE4\xB8\xA4\xE4\xB8\xAA\xE4\xBF\xAE\xE9\xA5\xB0\xE9\x94\xAE\xEF\xBC\x88\xE5\xA6\x82 Ctrl+Alt+A\xEF\xBC\x89";
         return false;
     }
     if (spec.vk == 0 || spec.vk == 0x10 || spec.vk == 0x11 || spec.vk == 0x12 ||
         spec.vk == 0x5B || spec.vk == 0x5C || spec.vk == 0xA0 || spec.vk == 0xA1 ||
         spec.vk == 0xA2 || spec.vk == 0xA3 || spec.vk == 0xA4 || spec.vk == 0xA5) {
-        if (out_error) *out_error = "Select a non-modifier primary key";
+        if (out_error) *out_error = "\xE8\xAF\xB7\xE6\x8C\x89\xE4\xB8\x8B\xE4\xB8\xBB\xE6\x8C\x89\xE9\x94\xAE\xEF\xBC\x88\xE4\xB8\x8D\xE8\x83\xBD\xE4\xBB\x85\xE4\xB8\xBA\xE4\xBF\xAE\xE9\xA5\xB0\xE9\x94\xAE\xEF\xBC\x89";
         return false;
     }
     // Reject Ctrl+Alt+Del (VK_DELETE=0x2E) and Win+L (0x4C with Win)
     if ((spec.modifiers & (ZHUO_HOTKEY_MOD_CONTROL | ZHUO_HOTKEY_MOD_ALT)) ==
             (ZHUO_HOTKEY_MOD_CONTROL | ZHUO_HOTKEY_MOD_ALT) &&
         spec.vk == 0x2E) {
-        if (out_error) *out_error = "Reserved system shortcut";
+        if (out_error) *out_error = "\xE8\xAF\xA5\xE7\xBB\x84\xE5\x90\x88\xE9\x94\xAE\xE4\xB8\xBA\xE7\xB3\xBB\xE7\xBB\x9F\xE4\xBF\x9D\xE7\x95\x99\xE5\xBF\xAB\xE6\x8D\xB7\xE9\x94\xAE\xEF\xBC\x8C\xE8\xAF\xB7\xE6\x9B\xB4\xE6\x8D\xA2";
         return false;
     }
     if ((spec.modifiers & ZHUO_HOTKEY_MOD_WIN) && spec.vk == 0x4C) {
-        if (out_error) *out_error = "Reserved system shortcut";
+        if (out_error) *out_error = "\xE8\xAF\xA5\xE7\xBB\x84\xE5\x90\x88\xE9\x94\xAE\xE4\xB8\xBA\xE7\xB3\xBB\xE7\xBB\x9F\xE4\xBF\x9D\xE7\x95\x99\xE5\xBF\xAB\xE6\x8D\xB7\xE9\x94\xAE\xEF\xBC\x8C\xE8\xAF\xB7\xE6\x9B\xB4\xE6\x8D\xA2";
         return false;
     }
     return true;
@@ -222,7 +222,7 @@ uint32_t ParseHexRgbColor(const std::string& hex_rgb, uint32_t fallback_rgba) {
 const std::vector<std::string>& ScreenshotInkPaletteHex() {
     static const std::vector<std::string> palette = {
         "FF3B30", "FF9500", "FFCC00", "34C759",
-        "007AFF", "AF52DE", "FFFFFF", "1C1C1E",
+        "0A84FF", "BF5AF2", "1C1C1E", "FFFFFF",
     };
     return palette;
 }

@@ -37,6 +37,14 @@ struct ScreenshotStatusInfo {
     std::string warning;
 };
 
+struct PrefCardBox {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    std::wstring title;
+};
+
 class PreferencesWindow {
 public:
     struct Callbacks {
@@ -60,6 +68,7 @@ public:
     void ShowImportDialog();
     void RefreshStatsAndStatus();
     void RefreshUpdateUi(const UpdateStateSnapshot& snap);
+    HWND Hwnd() const { return hwnd_; }
 
 private:
     void BuildControls();
@@ -71,8 +80,18 @@ private:
     void ImportLexiconFromPathDialog();
     void ExportUserTsvDialog();
     void RepaintPreview();
+    void AddAsciiDefaultApp();
+    void AddCustomPhrase();
+    void UpdateThemeResources();
+
+    void PaintSidebarItem(const DRAWITEMSTRUCT* dis);
+    void PaintCardPage(HWND page_hwnd, int tab_idx);
+    void PaintOwnerListItem(const DRAWITEMSTRUCT* dis, bool is_phrases);
+    void PaintOwnerButton(const DRAWITEMSTRUCT* dis);
+    void PaintHotkeyRecorder(HWND hwnd);
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK PageWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK HotkeyRecorderProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
@@ -82,20 +101,30 @@ private:
     Callbacks callbacks_{};
     HWND hwnd_ = nullptr;
     HFONT ui_font_ = nullptr;
+    HFONT small_font_ = nullptr;
     HFONT title_font_ = nullptr;
     HFONT mono_font_ = nullptr;
+    bool dark_mode_ = false;
     bool shutting_down_ = false;
     bool loading_ui_ = false;
     float dpi_scale_ = 1.0f;
+
+    HBRUSH canvas_brush_ = nullptr;
+    HBRUSH sidebar_brush_ = nullptr;
+    HBRUSH card_brush_ = nullptr;
+    HBRUSH input_brush_ = nullptr;
 
     PrefTab active_tab_ = PrefTab::General;
     WinAppConfig config_{};
     std::vector<CustomPhraseItem> phrases_{};
     std::string lexicon_status_;
+    bool shot_has_warning_ = false;
 
     // Navigation & Page Containers
     HWND nav_list_ = nullptr;
+    int nav_hover_idx_ = -1;
     HWND page_panels_[7]{};
+    std::vector<PrefCardBox> page_cards_[7]{};
 
     // General controls
     HWND combo_shift_ = nullptr;
@@ -142,8 +171,8 @@ private:
     // Screenshot controls
     HWND chk_shot_enabled_ = nullptr;
     HWND edit_shot_hotkey_ = nullptr;
-    WNDPROC orig_hotkey_edit_proc_ = nullptr;
     bool recording_hotkey_ = false;
+    std::wstring hotkey_live_hint_;
     HWND lbl_shot_status_ = nullptr;
     HWND combo_shot_action_ = nullptr;
     HWND chk_shot_highlight_ = nullptr;

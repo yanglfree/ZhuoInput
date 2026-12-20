@@ -4,6 +4,10 @@ project(ZhuoInputWindows LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 if(WIN32)
     # Match Rust RUSTFLAGS="-C target-feature=+crt-static" to eliminate VCRUNTIME140.dll dependency
     cmake_policy(SET CMP0091 NEW)
@@ -155,7 +159,11 @@ if(WIN32)
         )
         target_link_libraries(ZhuoBroker PRIVATE zhuo_broker_lib)
         if(MSVC)
-            target_link_options(ZhuoBroker PRIVATE "/ENTRY:wWinMainCRTStartup")
+            if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+                target_link_options(ZhuoBroker PRIVATE "/ENTRY:wWinMainCRTStartup")
+            else()
+                target_link_options(ZhuoBroker PRIVATE "/ENTRY:wWinMainCRTStartup" "/MANIFEST:NO")
+            endif()
         endif()
 
         add_executable(ZhuoWinTests
