@@ -120,6 +120,7 @@ if(WIN32)
             src/broker/PreferencesWindow.cpp
             src/broker/ScreenshotOverlay.cpp
             src/broker/AutoUpdater.cpp
+            src/broker/UpdateDialogWindow.cpp
         )
         target_compile_definitions(zhuo_broker_lib PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
         target_include_directories(zhuo_broker_lib PUBLIC

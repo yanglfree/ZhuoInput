@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <sstream>
@@ -589,6 +590,244 @@ std::string FormatUpdateButtonLabel(const UpdateStateSnapshot& snap) {
         default:
             return "\xE6\xA3\x80\xE6\x9F\xA5\xE6\x9B\xB4\xE6\x96\xB0";
     }
+}
+
+namespace {
+
+std::string TrimCopy(const std::string& s) {
+    size_t a = 0;
+    while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) {
+        ++a;
+    }
+    size_t b = s.size();
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) {
+        --b;
+    }
+    return s.substr(a, b - a);
+}
+
+std::string StripNoteListPrefix(std::string line) {
+    line = TrimCopy(line);
+    // Strip leading UTF-8 bullet "•" (\xE2\x80\xA2) or ASCII '-' / '*'
+    if (line.rfind("\xE2\x80\xA2", 0) == 0) {
+        line = TrimCopy(line.substr(3));
+    } else if (!line.empty() && (line[0] == '-' || line[0] == '*')) {
+        line = TrimCopy(line.substr(1));
+    }
+    // Strip leading "1." or "1、" or "1)"
+    size_t d = 0;
+    while (d < line.size() && std::isdigit(static_cast<unsigned char>(line[d]))) {
+        ++d;
+    }
+    if (d > 0 && d < line.size()) {
+        if (line[d] == '.' || line[d] == ')') {
+            line = TrimCopy(line.substr(d + 1));
+        } else if (line.compare(d, 3, "\xE3\x80\x81") == 0) {
+            line = TrimCopy(line.substr(d + 3));
+        }
+    }
+    return line;
+}
+
+} // namespace
+
+std::vector<std::string> ParseUpdateReleaseNotes(const std::string& raw_notes, const std::string& target_version) {
+    std::vector<std::string> out;
+    size_t pos = 0;
+    while (pos <= raw_notes.size()) {
+        const size_t nl = raw_notes.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? raw_notes.substr(pos) : raw_notes.substr(pos, nl - pos);
+        line = StripNoteListPrefix(line);
+        if (!line.empty()) {
+            const size_t idx = out.size() + 1;
+            out.push_back(std::to_string(idx) + "\xE3\x80\x81" + line);
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    if (out.empty()) {
+        if (!target_version.empty()) {
+            out.push_back("1\xE3\x80\x81\xE5\x8D\x87\xE7\xBA\xA7\xE8\x87\xB3 v" + target_version + "\xEF\xBC\x8C\xE4\xBC\x98\xE5\x8C\x96\xE5\x85\xA8\xE6\x8B\xBC\xE4\xB8\x8E\xE7\xAE\x80\xE6\x8B\xBC\xE7\xBB\x84\xE5\x8F\xA5\xE5\x87\x86\xE7\xA1\xAE\xE7\x8E\x87");
+        } else {
+            out.push_back("1\xE3\x80\x81\xE4\xBC\x98\xE5\x8C\x96\xE5\x85\xA8\xE6\x8B\xBC\xE4\xB8\x8E\xE7\xAE\x80\xE6\x8B\xBC\xE7\xBB\x84\xE5\x8F\xA5\xE8\xAF\x86\xE5\x88\xAB\xE5\x87\x86\xE7\xA1\xAE\xE7\x8E\x87");
+        }
+        out.push_back("2\xE3\x80\x81\xE6\x8F\x90\xE5\x8D\x87\xE6\xA1\x8C\xE9\x9D\xA2\xE7\xAB\xAF\xE5\x80\x99\xE9\x80\x89\xE6\xA0\x8F\xE6\xB8\xB2\xE6\x9F\x93\xE4\xB8\x8E\xE4\xBA\xA4\xE4\xBA\x92\xE5\x93\x8D\xE5\xBA\x94\xE9\x80\x9F\xE5\xBA\xA6");
+        out.push_back("3\xE3\x80\x81\xE4\xBF\xAE\xE5\xA4\x8D\xE5\xB7\xB2\xE7\x9F\xA5\xE9\x97\xAE\xE9\xA2\x98\xE5\xB9\xB6\xE5\xA2\x9E\xE5\xBC\xBA\xE5\xBA\x94\xE7\x94\xA8\xE5\x85\xBC\xE5\xAE\xB9\xE6\x80\xA7\xE4\xB8\x8E\xE7\xA8\xB3\xE5\xAE\x9A\xE6\x80\xA7");
+    }
+    return out;
+}
+
+std::string FormatUpdateSizeText(uint64_t total_bytes) {
+    if (total_bytes == 0) return {};
+    char buf[48]{};
+    if (total_bytes >= 1024ULL * 1024ULL) {
+        const double mb = static_cast<double>(total_bytes) / (1024.0 * 1024.0);
+        std::snprintf(buf, sizeof(buf), "%.1f MB", mb);
+    } else if (total_bytes >= 1024ULL) {
+        const double kb = static_cast<double>(total_bytes) / 1024.0;
+        std::snprintf(buf, sizeof(buf), "%.0f KB", kb);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(total_bytes));
+    }
+    return std::string(buf);
+}
+
+UpdateDialogLayout ComputeUpdateDialogLayout(const UpdateStateSnapshot& snap) {
+    UpdateDialogLayout l;
+    l.width = 440.0f;
+    l.height = 368.0f;
+    l.corner_radius = 12.0f;
+    l.header_height = 126.0f;
+
+    l.close_btn_rect = UpdateDialogRectF{l.width - 42.0f, 10.0f, 32.0f, 32.0f};
+    // Centered brand lockup ("卓" icon 22x22 + 8px gap + "卓输入法" ~68px)
+    const float lockup_w = 22.0f + 8.0f + 68.0f;
+    const float lockup_x = (l.width - lockup_w) * 0.5f;
+    l.brand_badge_rect = UpdateDialogRectF{lockup_x, 22.0f, 22.0f, 22.0f};
+    l.brand_title_rect = UpdateDialogRectF{lockup_x + 30.0f, 20.0f, 72.0f, 26.0f};
+
+    l.headline_rect = UpdateDialogRectF{24.0f, 56.0f, l.width - 48.0f, 32.0f};
+    l.subtitle_rect = UpdateDialogRectF{24.0f, 92.0f, l.width - 48.0f, 22.0f};
+
+    const std::string ver_str = !snap.target_version.empty() ? snap.target_version : snap.current_version;
+    const std::string size_str = FormatUpdateSizeText(snap.total_bytes);
+
+    switch (snap.stage) {
+        case UpdateStage::Checking:
+            l.headline_text = "\xE6\xA3\x80\xE6\x9F\xA5\xE6\x9B\xB4\xE6\x96\xB0";
+            l.subtitle_text = "Windows \xE5\xAE\xA2\xE6\x88\xB7\xE7\xAB\xAF \xE5\xBD\x93\xE5\x89\x8D v" + snap.current_version;
+            break;
+        case UpdateStage::UpToDate:
+            l.headline_text = "\xE5\xBD\x93\xE5\x89\x8D\xE5\xB7\xB2\xE6\x98\xAF\xE6\x9C\x80\xE6\x96\xB0\xE7\x89\x88\xE6\x9C\xAC";
+            l.subtitle_text = "Windows \xE5\xAE\xA2\xE6\x88\xB7\xE7\xAB\xAF v" + snap.current_version + "\xE7\x89\x88\xE6\x9C\xAC";
+            break;
+        case UpdateStage::Error:
+            l.headline_text = snap.target_version.empty()
+                ? "\xE6\xA3\x80\xE6\x9F\xA5\xE6\x9B\xB4\xE6\x96\xB0\xE5\xA4\xB1\xE8\xB4\xA5"
+                : "\xE6\x9B\xB4\xE6\x96\xB0\xE9\x81\x87\xE5\x88\xB0\xE9\x97\xAE\xE9\xA2\x98";
+            l.subtitle_text = "Windows \xE5\xAE\xA2\xE6\x88\xB7\xE7\xAB\xAF v" + ver_str + "\xE7\x89\x88\xE6\x9C\xAC";
+            break;
+        case UpdateStage::Idle:
+            l.headline_text = "\xE6\xA3\x80\xE6\x9F\xA5\xE6\x9B\xB4\xE6\x96\xB0";
+            l.subtitle_text = "Windows \xE5\xAE\xA2\xE6\x88\xB7\xE7\xAB\xAF v" + snap.current_version + "\xE7\x89\x88\xE6\x9C\xAC";
+            break;
+        case UpdateStage::Available:
+        case UpdateStage::Downloading:
+        case UpdateStage::ReadyToUpgrade:
+        case UpdateStage::Applying:
+        default:
+            l.headline_text = "\xE5\x8F\x91\xE7\x8E\xB0\xE6\x96\xB0\xE7\x89\x88\xE6\x9C\xAC";
+            l.subtitle_text = "Windows \xE5\xAE\xA2\xE6\x88\xB7\xE7\xAB\xAF v" + ver_str + "\xE7\x89\x88\xE6\x9C\xAC"
+                + (size_str.empty() ? "" : (" \xC2\xB7 " + size_str));
+            break;
+    }
+
+    l.bullet_lines = ParseUpdateReleaseNotes(snap.notes, ver_str);
+
+    const float pad_x = 30.0f;
+    l.notes_heading_rect = UpdateDialogRectF{pad_x, l.header_height + 20.0f, l.width - pad_x * 2.0f, 22.0f};
+    l.notes_viewport_rect = UpdateDialogRectF{pad_x, l.header_height + 48.0f, l.width - pad_x * 2.0f, 114.0f};
+
+    const float footer_top = l.header_height + 174.0f;
+    const float track_w = l.width - 72.0f;
+    const float track_x = (l.width - track_w) * 0.5f;
+
+    switch (snap.stage) {
+        case UpdateStage::Checking: {
+            l.show_progress = true;
+            l.progress_fraction = -1.0f;
+            l.progress_track_rect = UpdateDialogRectF{track_x, footer_top + 10.0f, track_w, 6.0f};
+            l.progress_caption = "\xE6\xAD\xA3\xE5\x9C\xA8\xE6\xA3\x80\xE6\x9F\xA5\xE6\x96\xB0\xE7\x89\x88\xE6\x9C\xAC...";
+            l.progress_caption_rect = UpdateDialogRectF{24.0f, footer_top + 26.0f, l.width - 48.0f, 22.0f};
+            break;
+        }
+        case UpdateStage::Downloading: {
+            l.show_progress = true;
+            const int32_t pct = snap.progress_pct;
+            l.progress_fraction = (pct >= 0) ? static_cast<float>(std::clamp(pct, 0, 100)) / 100.0f : -1.0f;
+            l.progress_track_rect = UpdateDialogRectF{track_x, footer_top + 10.0f, track_w, 6.0f};
+            if (pct >= 0) {
+                l.progress_caption = "\xE5\xAE\x89\xE8\xA3\x85\xE5\x8C\x85\xE4\xB8\x8B\xE8\xBD\xBD\xE4\xB8\xAD...(" +
+                                     std::to_string(std::clamp(pct, 0, 100)) + "%)";
+            } else {
+                l.progress_caption = "\xE5\xAE\x89\xE8\xA3\x85\xE5\x8C\x85\xE4\xB8\x8B\xE8\xBD\xBD\xE4\xB8\xAD...";
+            }
+            l.progress_caption_rect = UpdateDialogRectF{24.0f, footer_top + 26.0f, l.width - 48.0f, 22.0f};
+            break;
+        }
+        case UpdateStage::Applying: {
+            l.show_progress = true;
+            l.progress_fraction = 1.0f;
+            l.progress_track_rect = UpdateDialogRectF{track_x, footer_top + 10.0f, track_w, 6.0f};
+            l.progress_caption = "\xE6\xAD\xA3\xE5\x9C\xA8\xE4\xB8\xBA\xE6\x82\xA8\xE6\x97\xA0\xE6\x84\x9F\xE5\x8D\x87\xE7\xBA\xA7\xEF\xBC\x8C\xE8\xAF\xB7\xE7\xA8\x8D\xE5\x80\x99...";
+            l.progress_caption_rect = UpdateDialogRectF{24.0f, footer_top + 26.0f, l.width - 48.0f, 22.0f};
+            break;
+        }
+        case UpdateStage::Available:
+        case UpdateStage::ReadyToUpgrade: {
+            l.show_primary_btn = true;
+            l.primary_btn_label = (snap.stage == UpdateStage::ReadyToUpgrade)
+                ? "\xE7\xAB\x8B\xE5\x8D\xB3\xE9\x87\x8D\xE5\x90\xAF\xE5\xB9\xB6\xE5\x8D\x87\xE7\xBA\xA7"
+                : "\xE7\xAB\x8B\xE5\x8D\xB3\xE5\x8D\x87\xE7\xBA\xA7";
+            l.show_secondary_btn = true;
+            l.secondary_btn_label = "\xE7\xA8\x8D\xE5\x90\x8E\xE6\x8F\x90\xE9\x86\x92";
+            const float btn_h = 34.0f;
+            const float sec_w = 104.0f;
+            const float pri_w = 156.0f;
+            const float gap = 14.0f;
+            const float start_x = (l.width - (sec_w + gap + pri_w)) * 0.5f;
+            l.secondary_btn_rect = UpdateDialogRectF{start_x, footer_top + 8.0f, sec_w, btn_h};
+            l.primary_btn_rect = UpdateDialogRectF{start_x + sec_w + gap, footer_top + 8.0f, pri_w, btn_h};
+            break;
+        }
+        case UpdateStage::Error: {
+            l.error_text = snap.message.empty() ? "\xE6\xA3\x80\xE6\x9F\xA5\xE6\x9B\xB4\xE6\x96\xB0\xE5\xA4\xB1\xE8\xB4\xA5" : snap.message;
+            l.error_rect = UpdateDialogRectF{pad_x, footer_top - 4.0f, l.width - pad_x * 2.0f, 18.0f};
+            l.show_primary_btn = true;
+            l.primary_btn_label = !snap.download_url.empty()
+                ? "\xE9\x87\x8D\xE8\xAF\x95\xE4\xB8\x8B\xE8\xBD\xBD"
+                : "\xE9\x87\x8D\xE6\x96\xB0\xE6\xA3\x80\xE6\x9F\xA5";
+            l.show_secondary_btn = true;
+            l.secondary_btn_label = "\xE5\x85\xB3\xE9\x97\xAD";
+            const float btn_h = 32.0f;
+            const float sec_w = 96.0f;
+            const float pri_w = 140.0f;
+            const float gap = 14.0f;
+            const float start_x = (l.width - (sec_w + gap + pri_w)) * 0.5f;
+            l.secondary_btn_rect = UpdateDialogRectF{start_x, footer_top + 18.0f, sec_w, btn_h};
+            l.primary_btn_rect = UpdateDialogRectF{start_x + sec_w + gap, footer_top + 18.0f, pri_w, btn_h};
+            break;
+        }
+        case UpdateStage::UpToDate:
+        case UpdateStage::Idle:
+        default: {
+            l.show_primary_btn = true;
+            l.primary_btn_label = (snap.stage == UpdateStage::Idle)
+                ? "\xE6\xA3\x80\xE6\x9F\xA5\xE6\x9B\xB4\xE6\x96\xB0"
+                : "\xE7\x9F\xA5\xE9\x81\x93\xE4\xBA\x86";
+            const float pri_w = 148.0f;
+            l.primary_btn_rect = UpdateDialogRectF{(l.width - pri_w) * 0.5f, footer_top + 8.0f, pri_w, 34.0f};
+            break;
+        }
+    }
+
+    return l;
+}
+
+UpdateDialogHitType HitTestUpdateDialog(const UpdateDialogLayout& layout, float dip_x, float dip_y) {
+    if (layout.close_btn_rect.Contains(dip_x, dip_y)) {
+        return UpdateDialogHitType::Close;
+    }
+    if (layout.show_primary_btn && layout.primary_btn_rect.Contains(dip_x, dip_y)) {
+        return UpdateDialogHitType::PrimaryAction;
+    }
+    if (layout.show_secondary_btn && layout.secondary_btn_rect.Contains(dip_x, dip_y)) {
+        return UpdateDialogHitType::SecondaryAction;
+    }
+    if (dip_x >= 0.0f && dip_x <= layout.width && dip_y >= 0.0f && dip_y <= layout.header_height) {
+        return UpdateDialogHitType::HeaderDrag;
+    }
+    return UpdateDialogHitType::None;
 }
 
 } // namespace zhuo::win

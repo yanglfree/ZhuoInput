@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #ifndef ZHUO_APP_VERSION_STR
 #define ZHUO_APP_VERSION_STR "0.2.1"
@@ -75,5 +76,65 @@ bool ParseReleaseManifestJson(
 std::string FormatUpdateStatusBarPill(const UpdateStateSnapshot& snap);
 std::string FormatUpdatePreferencesText(const UpdateStateSnapshot& snap);
 std::string FormatUpdateButtonLabel(const UpdateStateSnapshot& snap);
+
+struct UpdateDialogRectF {
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+
+    bool Contains(float px, float py) const {
+        return px >= x && px <= (x + width) && py >= y && py <= (y + height);
+    }
+};
+
+enum class UpdateDialogHitType : uint8_t {
+    None = 0,
+    Close = 1,
+    PrimaryAction = 2,
+    SecondaryAction = 3,
+    HeaderDrag = 4,
+};
+
+struct UpdateDialogLayout {
+    float width = 440.0f;
+    float height = 356.0f;
+    float corner_radius = 12.0f;
+    float header_height = 126.0f;
+
+    UpdateDialogRectF close_btn_rect{};
+    UpdateDialogRectF brand_badge_rect{};
+    UpdateDialogRectF brand_title_rect{};
+    UpdateDialogRectF headline_rect{};
+    UpdateDialogRectF subtitle_rect{};
+
+    UpdateDialogRectF notes_heading_rect{};
+    UpdateDialogRectF notes_viewport_rect{};
+    std::string headline_text;
+    std::string subtitle_text;
+    std::vector<std::string> bullet_lines;
+
+    bool show_progress = false;
+    float progress_fraction = 0.0f; // -1.0f for indeterminate
+    UpdateDialogRectF progress_track_rect{};
+    std::string progress_caption;
+    UpdateDialogRectF progress_caption_rect{};
+
+    bool show_primary_btn = false;
+    std::string primary_btn_label;
+    UpdateDialogRectF primary_btn_rect{};
+
+    bool show_secondary_btn = false;
+    std::string secondary_btn_label;
+    UpdateDialogRectF secondary_btn_rect{};
+
+    std::string error_text;
+    UpdateDialogRectF error_rect{};
+};
+
+std::vector<std::string> ParseUpdateReleaseNotes(const std::string& raw_notes, const std::string& target_version);
+std::string FormatUpdateSizeText(uint64_t total_bytes);
+UpdateDialogLayout ComputeUpdateDialogLayout(const UpdateStateSnapshot& snap);
+UpdateDialogHitType HitTestUpdateDialog(const UpdateDialogLayout& layout, float dip_x, float dip_y);
 
 } // namespace zhuo::win

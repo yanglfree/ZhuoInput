@@ -422,6 +422,46 @@ void TestUpdateCoreSemVerAndManifest() {
     snap.stage = UpdateStage::ReadyToUpgrade;
     CHECK(!FormatUpdatePreferencesText(snap).empty());
     CHECK(!FormatUpdateButtonLabel(snap).empty());
+
+    // UpdateDialogWindow layout, release notes normalization & hit testing
+    {
+        UpdateStateSnapshot dlg_snap;
+        dlg_snap.current_version = "0.2.1";
+        dlg_snap.target_version = "0.2.2";
+        dlg_snap.total_bytes = 27093354ULL;
+        dlg_snap.notes = "• 1. 优化全拼纯声母简拼多词组句\n- 2、修复候选框偶发闪烁\n* 3. 提升安装升级体验";
+        dlg_snap.stage = UpdateStage::Available;
+
+        const auto notes = ParseUpdateReleaseNotes(dlg_snap.notes, dlg_snap.target_version);
+        CHECK_EQ(notes.size(), size_t(3));
+        CHECK_EQ(notes[0], std::string("1\xE3\x80\x81\xE4\xBC\x98\xE5\x8C\x96\xE5\x85\xA8\xE6\x8B\xBC\xE7\xBA\xAF\xE5\xA3\xB0\xE6\xAF\x8D\xE7\xAE\x80\xE6\x8B\xBC\xE5\xA4\x9A\xE8\xAF\x8D\xE7\xBB\x84\xE5\x8F\xA5"));
+        CHECK_EQ(notes[1], std::string("2\xE3\x80\x81\xE4\xBF\xAE\xE5\xA4\x8D\xE5\x80\x99\xE9\x80\x89\xE6\xA1\x86\xE5\x81\xB6\xE5\x8F\x91\xE9\x97\xAA\xE7\x83\x81"));
+
+        const UpdateDialogLayout avail_l = ComputeUpdateDialogLayout(dlg_snap);
+        CHECK(!avail_l.show_progress);
+        CHECK(avail_l.show_primary_btn);
+        CHECK(avail_l.show_secondary_btn);
+        CHECK_EQ(
+            HitTestUpdateDialog(avail_l, avail_l.close_btn_rect.x + 8.0f, avail_l.close_btn_rect.y + 8.0f),
+            UpdateDialogHitType::Close
+        );
+        CHECK_EQ(
+            HitTestUpdateDialog(avail_l, avail_l.primary_btn_rect.x + 12.0f, avail_l.primary_btn_rect.y + 12.0f),
+            UpdateDialogHitType::PrimaryAction
+        );
+        CHECK_EQ(
+            HitTestUpdateDialog(avail_l, avail_l.secondary_btn_rect.x + 12.0f, avail_l.secondary_btn_rect.y + 12.0f),
+            UpdateDialogHitType::SecondaryAction
+        );
+        CHECK_EQ(HitTestUpdateDialog(avail_l, 40.0f, 30.0f), UpdateDialogHitType::HeaderDrag);
+
+        dlg_snap.stage = UpdateStage::Downloading;
+        dlg_snap.progress_pct = 22;
+        const UpdateDialogLayout dl_l = ComputeUpdateDialogLayout(dlg_snap);
+        CHECK(dl_l.show_progress);
+        CHECK(!dl_l.show_primary_btn);
+        CHECK(dl_l.progress_caption.find("22%") != std::string::npos);
+    }
 }
 
 void TestBrokerSessionManagerEndToEnd(const std::string& dict_path) {

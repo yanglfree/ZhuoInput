@@ -5,6 +5,7 @@
 #include "../src/broker/PreferencesWindow.h"
 #include "../src/broker/ScreenshotOverlay.h"
 #include "../src/broker/StatusHudWindow.h"
+#include "../src/broker/UpdateDialogWindow.h"
 #include "../src/tip/TipBrokerClient.h"
 #include "ZhuoBrokerProtocol.h"
 #include "ZhuoBrokerSessionManager.h"
@@ -202,6 +203,65 @@ void DumpD2DStatusBarSample(
         rt->SetTransform(D2D1::Matrix3x2F::Translation(pad, pad));
         CandidateWindow::DrawSoftShadow(rt, layout.width, layout.height, layout.corner_radius);
         bar_wnd.PaintTarget(rt, GetCandidatePalette(theme, dark));
+        rt->SetTransform(D2D1::Matrix3x2F::Identity());
+        rt->EndDraw();
+        rt->Release();
+
+        std::vector<uint8_t> png;
+        const size_t nbytes = static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4;
+        std::vector<uint8_t> bgra(nbytes);
+        std::memcpy(bgra.data(), bits, nbytes);
+        for (size_t i = 3; i < nbytes; i += 4) bgra[i] = 255;
+        if (EncodeBgraBufferToPng(bgra.data(), static_cast<uint32_t>(pw), static_cast<uint32_t>(ph), png)) {
+            std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+        }
+        SelectObject(mem, old);
+    }
+    if (bmp) DeleteObject(bmp);
+    if (mem) DeleteDC(mem);
+    if (screen) ReleaseDC(nullptr, screen);
+}
+
+void DumpD2DUpdateDialogSample(
+    ID2D1Factory* d2d,
+    IDWriteFactory* dwrite,
+    const zhuo::win::UpdateStateSnapshot& snap,
+    const std::filesystem::path& out_path
+) {
+    using namespace zhuo::win;
+    const UpdateDialogLayout layout = ComputeUpdateDialogLayout(snap);
+    const float pad = 16.0f;
+    const int pw = static_cast<int>(std::ceil(layout.width + pad * 2.0f));
+    const int ph = static_cast<int>(std::ceil(layout.height + pad * 2.0f));
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = pw;
+    bmi.bmiHeader.biHeight = -ph;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f
+    );
+    ID2D1DCRenderTarget* rt = nullptr;
+    if (mem && bmp && bits && SUCCEEDED(d2d->CreateDCRenderTarget(&props, &rt)) && rt) {
+        HGDIOBJ old = SelectObject(mem, bmp);
+        RECT brc{0, 0, pw, ph};
+        rt->BindDC(mem, &brc);
+        rt->BeginDraw();
+        rt->Clear(D2D1::ColorF(0.11f, 0.13f, 0.17f, 1.0f));
+        rt->SetTransform(D2D1::Matrix3x2F::Translation(pad, pad));
+        CandidateWindow::DrawSoftShadow(rt, layout.width, layout.height, layout.corner_radius);
+        UpdateDialogWindow::PaintIntoTarget(rt, dwrite, layout, snap, false, false, false, 0.0f, 0.35f);
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         rt->EndDraw();
         rt->Release();
@@ -464,6 +524,55 @@ int RunWin32PlatformTests(const std::string& dict_path, const std::string& dump_
         WIN_CHECK(!shot_overlay.EffectiveHotkeyString().empty());
         shot_overlay.Shutdown();
 
+        int dlg_upgrade_clicks = 0;
+        int dlg_dismiss_clicks = 0;
+        UpdateDialogWindow upd_dlg;
+        WIN_CHECK(upd_dlg.Create(
+            hInst,
+            UpdateDialogWindow::Callbacks{
+                [&]() { ++dlg_upgrade_clicks; },
+                []() {},
+                [&]() { ++dlg_dismiss_clicks; }
+            }
+        ));
+        UpdateStateSnapshot dlg_sample;
+        dlg_sample.current_version = "0.2.1";
+        dlg_sample.target_version = "0.2.2";
+        dlg_sample.total_bytes = 27093354ULL;
+        dlg_sample.notes =
+            "1\xE3\x80\x81\xE5\x85\xA8\xE6\x96\xB0\xE6\x94\xAF\xE6\x8C\x81\xE7\xBA\xAF\xE5\xA3\xB0\xE6\xAF\x8D\xE7\xAE\x80\xE6\x8B\xBC\xE5\xA4\x9A\xE8\xAF\x8D\xE7\xBB\x84\xE5\x8F\xA5\xE4\xB8\x8E\xE7\xBF\x98\xE8\x88\x8C\xE5\xA3\xB0\xE6\xAF\x8D\xE8\xBF\x87\xE6\xBB\xA4\n"
+            "2\xE3\x80\x81\xE4\xBC\x98\xE5\x8C\x96\xE5\x80\x99\xE9\x80\x89\xE6\xA1\x86\xE5\x85\x89\xE6\xA0\x87\xE8\xB7\x9F\xE9\x9A\x8F\xE4\xB8\x8E DWM \xE6\x97\xA0\xE9\x97\xAA\xE7\x83\x81\xE6\xB8\xB2\xE6\x9F\x93\n"
+            "3\xE3\x80\x81\xE5\x8D\x87\xE7\xBA\xA7\xE7\xBB\x84\xE4\xBB\xB6\xE6\x94\xAF\xE6\x8C\x81\xE5\x8D\x87\xE7\xBA\xA7\xE5\xBC\xB9\xE6\xA1\x86\xE4\xB8\x8E\xE4\xB8\x8B\xE8\xBD\xBD\xE8\xBF\x9B\xE5\xBA\xA6\xE5\xB1\x95\xE7\xA4\xBA";
+        dlg_sample.stage = UpdateStage::Available;
+        upd_dlg.Show(dlg_sample, false);
+        WIN_CHECK(upd_dlg.IsVisible());
+        {
+            const auto dl = ComputeUpdateDialogLayout(dlg_sample);
+            const UINT ddpi = GetDpiForWindow(upd_dlg.Hwnd());
+            const float dscale = ddpi > 0 ? (static_cast<float>(ddpi) / 96.0f) : 1.0f;
+            const LPARAM p_pri = MAKELPARAM(
+                static_cast<int>(std::lround((dl.primary_btn_rect.x + dl.primary_btn_rect.width * 0.5f + 12.0f) * dscale)),
+                static_cast<int>(std::lround((dl.primary_btn_rect.y + dl.primary_btn_rect.height * 0.5f + 12.0f) * dscale))
+            );
+            SendMessageW(upd_dlg.Hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, p_pri);
+            SendMessageW(upd_dlg.Hwnd(), WM_LBUTTONUP, 0, p_pri);
+            WIN_CHECK(dlg_upgrade_clicks == 1);
+
+            dlg_sample.stage = UpdateStage::Downloading;
+            dlg_sample.progress_pct = 22;
+            upd_dlg.UpdateSnapshot(dlg_sample);
+            WIN_CHECK(upd_dlg.IsVisible());
+
+            const LPARAM p_close = MAKELPARAM(
+                static_cast<int>(std::lround((dl.close_btn_rect.x + dl.close_btn_rect.width * 0.5f + 12.0f) * dscale)),
+                static_cast<int>(std::lround((dl.close_btn_rect.y + dl.close_btn_rect.height * 0.5f + 12.0f) * dscale))
+            );
+            SendMessageW(upd_dlg.Hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, p_close);
+            SendMessageW(upd_dlg.Hwnd(), WM_LBUTTONUP, 0, p_close);
+            WIN_CHECK(!upd_dlg.IsVisible());
+            WIN_CHECK(dlg_dismiss_clicks == 1);
+        }
+
         if (!dump_ui_dir.empty()) {
             const std::filesystem::path dump_dir(dump_ui_dir);
             std::filesystem::create_directories(dump_dir, ec);
@@ -479,6 +588,13 @@ int RunWin32PlatformTests(const std::string& dict_path, const std::string& dump_
                 DumpD2DCandidateSample(d2d, dwrite, sample, grid, CandidateThemePref::SystemVibrancy, CandidateOrientationPref::Horizontal, false, dump_dir / "cand_expanded.png");
                 DumpD2DStatusBarSample(d2d, bar_wnd, bar_st, CandidateThemePref::SystemVibrancy, false, dump_dir / "status_bar_light.png");
                 DumpD2DStatusBarSample(d2d, bar_wnd, bar_st, CandidateThemePref::InkDark, true, dump_dir / "status_bar_dark.png");
+                UpdateStateSnapshot dlg_dl = dlg_sample;
+                dlg_dl.stage = UpdateStage::Downloading;
+                dlg_dl.progress_pct = 22;
+                DumpD2DUpdateDialogSample(d2d, dwrite, dlg_dl, dump_dir / "update_dialog_downloading.png");
+                UpdateStateSnapshot dlg_av = dlg_sample;
+                dlg_av.stage = UpdateStage::Available;
+                DumpD2DUpdateDialogSample(d2d, dwrite, dlg_av, dump_dir / "update_dialog_available.png");
             }
             if (dwrite) dwrite->Release();
             if (d2d) d2d->Release();
@@ -531,6 +647,7 @@ int RunWin32PlatformTests(const std::string& dict_path, const std::string& dump_
             CaptureHwndToPng(prefs_wnd.Hwnd(), dump_dir / "prefs_screenshot.png");
         }
 
+        upd_dlg.Destroy();
         prefs_wnd.Destroy();
         hud_wnd.Destroy();
         bar_wnd.Destroy();

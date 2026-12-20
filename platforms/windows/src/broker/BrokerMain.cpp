@@ -6,6 +6,7 @@
 #include "ScreenshotOverlay.h"
 #include "StatusHudWindow.h"
 #include "TrayController.h"
+#include "UpdateDialogWindow.h"
 #include "ZhuoBrokerProtocol.h"
 #include "ZhuoBrokerSessionManager.h"
 #include "ZhuoGuids.h"
@@ -295,7 +296,10 @@ struct BrokerAppState {
     TrayController tray;
     PreferencesWindow prefs_wnd;
     ScreenshotOverlay screenshot;
+    UpdateDialogWindow update_dialog_wnd;
     AutoUpdater updater;
+    std::string auto_prompted_version_;
+    bool last_update_check_manual_ = false;
 
     void RefreshTrayAndStatusBar() {
         const WinAppConfig cfg = manager.GetConfig();
@@ -353,7 +357,9 @@ struct BrokerAppState {
             manager.SetImeSelected(true);
         }
         if (eff.trigger_update_check) {
+            last_update_check_manual_ = true;
             updater.CheckForUpdatesAsync(true);
+            update_dialog_wnd.Show(updater.Snapshot(), true);
         }
         if (eff.open_lexicon_import) {
             prefs_wnd.ShowImportDialog();
@@ -390,19 +396,31 @@ LRESULT CALLBACK BrokerHostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     if (msg == WM_ZHUO_UPDATE_STATE) {
         const UpdateStateSnapshot upd = app->updater.Snapshot();
         app->prefs_wnd.RefreshUpdateUi(upd);
+        app->update_dialog_wnd.UpdateSnapshot(upd);
         app->RefreshTrayAndStatusBar();
+        if ((upd.stage == UpdateStage::Available || upd.stage == UpdateStage::ReadyToUpgrade) &&
+            !upd.target_version.empty() &&
+            app->auto_prompted_version_ != upd.target_version) {
+            app->auto_prompted_version_ = upd.target_version;
+            app->update_dialog_wnd.Show(upd, app->last_update_check_manual_);
+            app->last_update_check_manual_ = false;
+        } else if (upd.stage == UpdateStage::UpToDate || upd.stage == UpdateStage::Error) {
+            app->last_update_check_manual_ = false;
+        }
         return 0;
     }
     if (msg == WM_TIMER) {
         if (wParam == kUpdateStartupTimerId) {
             KillTimer(hwnd, kUpdateStartupTimerId);
             if (app->manager.GetConfig().auto_check_updates) {
+                app->last_update_check_manual_ = false;
                 app->updater.CheckForUpdatesAsync(false);
             }
             return 0;
         }
         if (wParam == kUpdatePeriodicTimerId) {
             if (app->manager.GetConfig().auto_check_updates) {
+                app->last_update_check_manual_ = false;
                 app->updater.CheckForUpdatesAsync(false);
             }
             return 0;
@@ -657,6 +675,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
     );
     app.hud_wnd.Create(hInstance);
+    app.update_dialog_wnd.Create(
+        hInstance,
+        UpdateDialogWindow::Callbacks{
+            [&app]() {
+                app.updater.StartSeamlessUpgrade();
+            },
+            [&app]() {
+                app.last_update_check_manual_ = true;
+                app.updater.CheckForUpdatesAsync(true);
+            },
+            []() {}
+        }
+    );
 
     app.status_bar_wnd.Create(
         hInstance,
@@ -688,7 +719,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                         app.prefs_wnd.Show(PrefTab::General);
                         break;
                     case StatusBarButtonId::UpdateAction:
-                        app.updater.StartSeamlessUpgrade();
+                        app.update_dialog_wnd.Show(app.updater.Snapshot(), true);
                         break;
                     case StatusBarButtonId::BrandGrip:
                     case StatusBarButtonId::None:
@@ -766,9 +797,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 return info;
             },
             [&app]() {
+                app.last_update_check_manual_ = true;
                 app.updater.CheckForUpdatesAsync(true);
             },
             [&app]() {
+                app.update_dialog_wnd.Show(app.updater.Snapshot(), true);
                 app.updater.StartSeamlessUpgrade();
             },
             [&app]() {
@@ -810,12 +843,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 break;
             case ID_TRAY_CHECK_UPDATE: {
                 const UpdateStateSnapshot upd = app.updater.Snapshot();
-                if ((upd.stage == UpdateStage::Available || upd.stage == UpdateStage::ReadyToUpgrade || upd.stage == UpdateStage::Error) &&
-                    !upd.download_url.empty()) {
-                    app.updater.StartSeamlessUpgrade();
-                } else {
+                app.update_dialog_wnd.Show(upd, true);
+                if (upd.stage == UpdateStage::Idle ||
+                    upd.stage == UpdateStage::UpToDate ||
+                    (upd.stage == UpdateStage::Error && upd.download_url.empty())) {
+                    app.last_update_check_manual_ = true;
                     app.updater.CheckForUpdatesAsync(true);
-                    app.prefs_wnd.Show(PrefTab::General);
                 }
                 break;
             }
@@ -866,6 +899,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     app.tray.Destroy();
     app.screenshot.Shutdown();
     app.prefs_wnd.Destroy();
+    app.update_dialog_wnd.Destroy();
     app.status_bar_wnd.Destroy();
     app.hud_wnd.Destroy();
     app.candidate_wnd.Destroy();
