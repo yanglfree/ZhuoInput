@@ -672,7 +672,59 @@ impl SystemDict {
         steps: &[SyllableStep],
         limit: usize,
     ) -> Vec<DictEntryRef<'_>> {
-        if steps.len() < 2 || limit == 0 || self.header.trie_node_count == 0 {
+        if steps.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        if steps.len() == 1 {
+            return match steps[0] {
+                SyllableStep::Exact(sid) => self.lookup_single(sid, limit),
+                SyllableStep::Mask(mask) => {
+                    let mut out: Vec<DictEntryRef<'_>> = Vec::with_capacity(limit + 1);
+                    let buf = self.bytes();
+                    for (word_idx, &word_bits) in mask.bits.iter().enumerate() {
+                        let mut bits = word_bits;
+                        while bits != 0 {
+                            let bit = bits.trailing_zeros() as usize;
+                            bits &= bits - 1;
+                            let sid = (word_idx << 6) + bit;
+                            if sid == 0 || sid >= SINGLE_SYL_SLOTS {
+                                continue;
+                            }
+                            let slot_off = self.header.single_offset as usize + sid * 8;
+                            let start = get_u32(buf, slot_off);
+                            let count = get_u32(buf, slot_off + 4) as usize;
+                            if count == 0 {
+                                continue;
+                            }
+                            let take = count.min(limit);
+                            for i in 0..take {
+                                let Some(entry) = self.get_entry(start + i as u32) else {
+                                    break;
+                                };
+                                if out.len() >= limit
+                                    && entry.unigram_q8 <= out[limit - 1].unigram_q8
+                                {
+                                    break;
+                                }
+                                let pos = out.partition_point(|existing| {
+                                    existing.unigram_q8 > entry.unigram_q8
+                                        || (existing.unigram_q8 == entry.unigram_q8
+                                            && existing.entry_id < entry.entry_id)
+                                });
+                                if pos < limit {
+                                    out.insert(pos, entry);
+                                    if out.len() > limit {
+                                        out.pop();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    out
+                }
+            };
+        }
+        if self.header.trie_node_count == 0 {
             return Vec::new();
         }
         // Fast path when every step is Exact.
@@ -786,7 +838,17 @@ impl SystemDict {
                             get_u16(buf, off + 8) > 0
                         };
                         if viable {
-                            heap.push((child_max_q8, next_depth, child_id));
+                            let push_bound = if is_leaf_step {
+                                let estart = get_u32(buf, off + 12);
+                                self.get_entry(estart)
+                                    .map(|e| e.unigram_q8)
+                                    .unwrap_or(child_max_q8)
+                            } else {
+                                child_max_q8
+                            };
+                            if min_q8.is_none_or(|m| push_bound > m) {
+                                heap.push((push_bound, next_depth, child_id));
+                            }
                         }
                     }
                 }

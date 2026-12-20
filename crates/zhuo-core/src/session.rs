@@ -4701,7 +4701,16 @@ mod tests {
         let mut s = InputSession::new(eng);
 
         // Full Pinyin mixed recall on the real 666k-entry v2 dictionary.
-        for (raw, expected) in [("wans", "晚上"), ("wansh", "晚上"), ("weism", "为什么")] {
+        for (raw, expected) in [
+            ("wans", "晚上"),
+            ("wansh", "晚上"),
+            ("weism", "为什么"),
+            ("weishm", "为什么"),
+            ("gansm", "干什么"),
+            ("ganshm", "干什么"),
+            ("meism", "没什么"),
+            ("meishm", "没什么"),
+        ] {
             s.reset_composition();
             let out = type_chars(&mut s, raw);
             let page1: Vec<&str> = out.candidates.iter().take(7).map(|c| c.text.as_str()).collect();
@@ -4742,6 +4751,61 @@ mod tests {
             "real-dict T9 `9267` must rank `晚上` in top 3 (preedit={:?}), got {:?}",
             r9267.preedit_text,
             r9267.candidates.iter().take(7).map(|c| c.text.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn real_system_dict_pure_abbrev_sentences_and_prefixes() {
+        let sys_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/compiled/system.zdict");
+        if !sys_path.exists() {
+            return;
+        }
+        let sys = zhuo_dict::SystemDict::open_mmap(&sys_path).unwrap();
+        if !sys.has_syllable_trie() {
+            return;
+        }
+        let eng = Arc::new(ZhuoEngineCore::new(
+            sys,
+            UserLexicon::in_memory(),
+            EngineConfig::default(),
+        ));
+        let mut s = InputSession::new(eng);
+
+        for (raw, expected) in [
+            ("wszgr", "我是中国人"),
+            ("jtwscsm", "今天晚上吃什么"),
+            ("wfcxhn", "我非常喜欢你"),
+            ("wsmzyd", "为什么这样的"),
+            ("wzjtml", "我最近太忙了"),
+            ("tashism", "他是什么"),
+            ("woshizgr", "我是中国人"),
+            ("jintianwsm", "今天为什么"),
+            ("world", "world"),
+        ] {
+            s.reset_composition();
+            let out = type_chars(&mut s, raw);
+            let page1: Vec<&str> = out.candidates.iter().take(7).map(|c| c.text.as_str()).collect();
+            assert_eq!(
+                page1.first().copied(),
+                Some(expected),
+                "real-dict pure/mixed abbrev `{raw}` expected `{expected}` #1, got {page1:?}"
+            );
+        }
+
+        // Digraph precision (`zhgr` must not surface `z*` `在个人`).
+        s.reset_composition();
+        let zhgr = type_chars(&mut s, "zhgr");
+        assert_eq!(zhgr.candidates.first().map(|c| c.text.as_str()), Some("中国人"));
+        assert!(zhgr.candidates.iter().all(|c| c.text != "在个人"));
+
+        // Long unsegmentable abbrev (`wsmqwert`) surfaces `为什么` on Page 1 for progressive lock.
+        s.reset_composition();
+        let pref = type_chars(&mut s, "wsmqwert");
+        assert!(
+            pref.candidates.iter().take(7).any(|c| c.text == "为什么"),
+            "expected `为什么` on Page 1 for `wsmqwert`, got {:?}",
+            pref.candidates.iter().take(7).map(|c| c.text.as_str()).collect::<Vec<_>>()
         );
     }
 }

@@ -946,6 +946,52 @@ mod tests {
     }
 
     #[test]
+    fn depth1_lookup_syllable_pattern_supports_exact_and_mask() {
+        use crate::{SyllableMask, SyllableStep};
+
+        let mut b = DictBuilder::new();
+        b.add_entries([
+            RawWordEntry {
+                word: "我".into(),
+                syllables: vec![lookup_syllable("wo").unwrap()],
+                weight: 500_000.0,
+            },
+            RawWordEntry {
+                word: "为".into(),
+                syllables: vec![lookup_syllable("wei").unwrap()],
+                weight: 300_000.0,
+            },
+            RawWordEntry {
+                word: "你".into(),
+                syllables: vec![lookup_syllable("ni").unwrap()],
+                weight: 400_000.0,
+            },
+            RawWordEntry {
+                word: "我是".into(),
+                syllables: vec![lookup_syllable("wo").unwrap(), lookup_syllable("shi").unwrap()],
+                weight: 900_000.0,
+            },
+        ]);
+        let dict = SystemDict::from_bytes(b.build_bytes().unwrap()).unwrap();
+        let mask_w = dict.lookup_syllable_pattern(
+            &[SyllableStep::Mask(SyllableMask::from_initial_letter(b'w'))],
+            4,
+        );
+        assert_eq!(
+            mask_w.iter().map(|e| e.word).collect::<Vec<_>>(),
+            vec!["我", "为"]
+        );
+        let exact_ni = dict.lookup_syllable_pattern(
+            &[SyllableStep::Exact(lookup_syllable("ni").unwrap())],
+            4,
+        );
+        assert_eq!(
+            exact_ni.iter().map(|e| e.word).collect::<Vec<_>>(),
+            vec!["你"]
+        );
+    }
+
+    #[test]
     fn system_dict_reads_legacy_v1_format_backward_compatibly() {
         use crate::format::{
             hash_syllables, put_i16, put_u16, put_u32, ZdictHeader, ENTRY_RECORD_SIZE,
